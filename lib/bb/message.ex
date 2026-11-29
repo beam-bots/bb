@@ -45,6 +45,21 @@ defmodule BB.Message do
   - Generate a `new/2` helper function
 
   Note: `defstruct` must be defined before `use BB.Message`.
+
+  ## Checks across fields
+
+  A schema validates each field on its own. A payload whose fields constrain
+  one another - a buffer whose size follows from its dimensions, say - also
+  implements `c:validate/1`, which `new/4` calls with the built payload, so
+  the check holds however the message is constructed.
+
+  ## When the reading was taken
+
+  `new/4` stamps the envelope with the time it is called. A sensor that knows
+  when its reading was actually taken - a hardware timestamp, or a frame that
+  spent time in a pipe before it could be parsed - passes `:monotonic_time`
+  and `:wall_time` instead, since those are what consumers measure age and
+  latency against.
   """
 
   defstruct [:monotonic_time, :wall_time, :node, :frame_id, :payload, :robot, :arm_epoch]
@@ -61,6 +76,27 @@ defmodule BB.Message do
 
   @doc "Returns a compiled Spark.Options schema for this payload type"
   @callback schema() :: Spark.Options.t()
+
+  @doc """
+  Check a payload's fields against one another, once each has passed the
+  schema. Return an exception on failure, as the schema does.
+  """
+  @callback validate(payload :: struct()) :: :ok | {:error, Exception.t()}
+
+  @optional_callbacks validate: 1
+
+  @envelope_schema Spark.Options.new!(
+                     monotonic_time: [
+                       type: :integer,
+                       doc:
+                         "When the reading was taken, from `System.monotonic_time(:nanosecond)`. Defaults to now."
+                     ],
+                     wall_time: [
+                       type: :integer,
+                       doc:
+                         "When the reading was taken, from `System.system_time(:nanosecond)`. Defaults to now."
+                     ]
+                   )
 
   @doc false
   defmacro __using__(opts) do
@@ -84,10 +120,16 @@ defmodule BB.Message do
   @doc """
   Create a new message with validated payload.
 
-  Validates the attributes against the payload module's schema, then wraps
-  the resulting struct in a message envelope. The envelope is stamped with
-  the current monotonic time, wall-clock time, and the local node name,
-  so messages remain interpretable across nodes and after recording.
+  Validates the attributes against the payload module's schema, and with
+  its `c:validate/1` if it has one, then wraps the resulting struct in a
+  message envelope. The envelope is stamped with the local node name, and
+  with the current monotonic and wall-clock times unless `opts` says when
+  the reading was taken, so messages remain interpretable across nodes and
+  after recording.
+
+  ## Options
+
+  #{Spark.Options.docs(@envelope_schema)}
 
   ## Examples
 
@@ -98,27 +140,26 @@ defmodule BB.Message do
         transform: Transform.identity()
       ])
   """
-  @spec new(module(), atom(), keyword()) :: {:ok, t()} | {:error, term()}
-  def new(payload_module, frame_id, attrs)
-      when is_atom(payload_module) and is_atom(frame_id) and is_list(attrs) do
-    case Spark.Options.validate(attrs, payload_module.schema()) do
-      {:ok, validated} ->
-        {:ok,
-         %__MODULE__{
-           monotonic_time: System.monotonic_time(:nanosecond),
-           wall_time: System.system_time(:nanosecond),
-           node: Node.self(),
-           frame_id: frame_id,
-           payload: struct(payload_module, validated)
-         }}
-
-      {:error, _} = err ->
-        err
+  @spec new(module(), atom(), keyword(), keyword()) :: {:ok, t()} | {:error, term()}
+  def new(payload_module, frame_id, attrs, opts \\ [])
+      when is_atom(payload_module) and is_atom(frame_id) and is_list(attrs) and is_list(opts) do
+    with {:ok, opts} <- Spark.Options.validate(opts, @envelope_schema),
+         {:ok, validated} <- Spark.Options.validate(attrs, payload_module.schema()),
+         payload = struct(payload_module, validated),
+         :ok <- validate_payload(payload_module, payload) do
+      {:ok,
+       %__MODULE__{
+         monotonic_time: Keyword.get_lazy(opts, :monotonic_time, &monotonic_now/0),
+         wall_time: Keyword.get_lazy(opts, :wall_time, &wall_now/0),
+         node: Node.self(),
+         frame_id: frame_id,
+         payload: payload
+       }}
     end
   end
 
   @doc """
-  Like `new/3` but raises on validation error.
+  Like `new/4` but raises on validation error.
 
   ## Examples
 
@@ -126,9 +167,9 @@ defmodule BB.Message do
         transform: Transform.identity()
       ])
   """
-  @spec new!(module(), atom(), keyword()) :: t()
-  def new!(payload_module, frame_id, attrs) do
-    case new(payload_module, frame_id, attrs) do
+  @spec new!(module(), atom(), keyword(), keyword()) :: t()
+  def new!(payload_module, frame_id, attrs, opts \\ []) do
+    case new(payload_module, frame_id, attrs, opts) do
       {:ok, msg} -> msg
       {:error, err} -> raise err
     end
@@ -143,4 +184,13 @@ defmodule BB.Message do
   """
   @spec schema(t()) :: Spark.Options.t()
   def schema(%__MODULE__{payload: payload}), do: payload.__struct__.schema()
+
+  defp validate_payload(payload_module, payload) do
+    if function_exported?(payload_module, :validate, 1),
+      do: payload_module.validate(payload),
+      else: :ok
+  end
+
+  defp monotonic_now, do: System.monotonic_time(:nanosecond)
+  defp wall_now, do: System.system_time(:nanosecond)
 end
