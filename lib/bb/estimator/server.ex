@@ -12,26 +12,25 @@ defmodule BB.Estimator.Server do
     changes (mirroring `BB.Sensor.Server` / `BB.Controller.Server`).
   - Subscribes to each input through its `BB.Estimator.Source`, and asks
     the source for the next input each time it has finished with the last.
-    Inputs are `BB.PubSub` messages unless a sensor-nested estimator's
-    parent sensor names another source.
-  - Rejects any input produced on a node other than the local one before
-    its timestamp is compared against anything, since monotonic clocks are
-    node-local. A rejected input is dropped with reason `:cross_node` and
-    is not retained, so a multi-input alias whose newest input came from
-    another node stays missing until a local one arrives.
-  - Dispatches inputs to the callback module via
+    Inputs are messages published on `BB.PubSub` unless a sensor-nested
+    estimator's parent sensor names another source.
+  - Rejects any envelope stamped with a `node` other than the local one
+    before it is compared against another envelope's timestamp, since
+    monotonic clocks are node-local. A rejected envelope is dropped with
+    reason `:cross_node` and is not retained, so a multi-input alias whose
+    newest envelope came from another node stays missing until a local one
+    arrives.
+  - Dispatches incoming input messages to the callback module via
     `c:BB.Estimator.handle_input/2`. Single-input estimators receive the
-    bare input - a `%BB.Message{}` from PubSub, whatever the source yields
-    otherwise; multi-input estimators receive a
+    bare `%BB.Message{}`; multi-input estimators receive a
     `%{input_name => %BB.Message{}}` map gathered when the driver input
     arrives.
-  - Enforces `max_input_age`: an input older than its budget, by the
-    timestamp its source supplied, is discarded before `handle_input/2` is
-    called, and the estimator transitions to `:degraded` with reason
-    `:stale_input`. Retained non-driver inputs are re-checked when the
-    driver arrives, since they can age past their budget while they wait.
-    This is independent of `latency_budget`, which measures callback
-    execution time.
+  - Enforces `max_input_age`: an envelope older than its input's budget is
+    discarded before `handle_input/2` is called, and the estimator
+    transitions to `:degraded` with reason `:stale_input`. Retained
+    non-driver envelopes are re-checked when the driver arrives, since they
+    can age past their budget while they wait. This is independent of
+    `latency_budget`, which measures callback execution time.
   - Transitions to `:lost` with reason `:source_failed` when a source
     reports that what feeds it has failed, and asks it again, so inputs
     resuming recover the estimator as they would after `lost_after`.
@@ -54,7 +53,7 @@ defmodule BB.Estimator.Server do
     cannot mask a driver that has stopped publishing.
   - Emits `:input`, `:output`, `:latency`, `:dropped`, and `:transition`
     telemetry. Every timing measurement is in nanoseconds, the same unit as
-    the `monotonic_time` a source supplies.
+    `%BB.Message{}.monotonic_time`.
 
   ## Init args
 
@@ -103,7 +102,7 @@ defmodule BB.Estimator.Server do
     :max_input_age_ns,
     :sync_tolerance_ns,
     :outputs,
-    :last_inputs,
+    :last_messages,
     :user_state,
     :latency_budget_ns,
     :lost_after_ns,
@@ -131,8 +130,6 @@ defmodule BB.Estimator.Server do
           state: BB.Estimator.Source.state()
         }
 
-  @type arrival :: %{input: term(), monotonic_time: integer()}
-
   @type health_state :: :healthy | :degraded | :lost
 
   @type t :: %__MODULE__{
@@ -149,7 +146,7 @@ defmodule BB.Estimator.Server do
           max_input_age_ns: %{atom() => integer() | nil},
           sync_tolerance_ns: integer() | nil,
           outputs: %{atom() => [atom()]},
-          last_inputs: %{atom() => arrival()},
+          last_messages: %{atom() => Message.t()},
           user_state: term(),
           latency_budget_ns: integer() | nil,
           lost_after_ns: integer() | nil,
@@ -225,7 +222,7 @@ defmodule BB.Estimator.Server do
         max_input_age_ns: max_input_age_ns,
         sync_tolerance_ns: Map.get(input_config, :sync_tolerance_ns),
         outputs: outputs,
-        last_inputs: %{},
+        last_messages: %{},
         latency_budget_ns: health.latency_budget_ns,
         lost_after_ns: health.lost_after_ns,
         recover_after: health.recover_after,
@@ -331,10 +328,9 @@ defmodule BB.Estimator.Server do
     end)
   end
 
-  defp handle_source_event(state, source, {:input, input, monotonic_time, input_node}) do
+  defp handle_source_event(state, source, {:input, %Message{} = message}) do
     emit_input_telemetry(state, source.path)
-    arrival = %{input: input, monotonic_time: monotonic_time}
-    result = accept_input(state, source.name, arrival, input_node, source.path)
+    result = accept_input(state, source.name, message, source.path)
     request_input(source)
     result
   end
@@ -360,11 +356,11 @@ defmodule BB.Estimator.Server do
 
   defp request_input(source), do: source.module.request(source.state)
 
-  defp accept_input(state, input_name, arrival, input_node, source_path) do
-    case check_intake(state, input_name, arrival, input_node) do
+  defp accept_input(state, input_name, message, source_path) do
+    case check_intake(state, input_name, message) do
       :ok ->
         state = maybe_reset_lost_timer(state, input_name)
-        dispatch_input(state, input_name, arrival, source_path)
+        dispatch_input(state, input_name, message, source_path)
 
       {:reject, reason} ->
         emit_dropped_telemetry(state, input_name, reason)
@@ -372,43 +368,43 @@ defmodule BB.Estimator.Server do
     end
   end
 
-  # Monotonic clocks are node-local, so a remote input's `monotonic_time`
+  # Monotonic clocks are node-local, so a remote envelope's `monotonic_time`
   # cannot be compared with anything this node has recorded.
-  defp check_intake(_state, _input_name, _arrival, input_node) when input_node != node(),
-    do: {:reject, :cross_node}
+  defp check_intake(_state, _input_name, %Message{node: message_node})
+       when message_node != node(),
+       do: {:reject, :cross_node}
 
-  defp check_intake(state, input_name, arrival, _input_node) do
-    if stale?(state, input_name, arrival), do: {:reject, :stale_input}, else: :ok
+  defp check_intake(state, input_name, message) do
+    if stale?(state, input_name, message), do: {:reject, :stale_input}, else: :ok
   end
 
-  defp stale?(state, input_name, arrival) do
+  defp stale?(state, input_name, message) do
     case Map.get(state.max_input_age_ns, input_name) do
       nil -> false
-      max_age_ns -> System.monotonic_time(:nanosecond) - arrival.monotonic_time > max_age_ns
+      max_age_ns -> System.monotonic_time(:nanosecond) - message.monotonic_time > max_age_ns
     end
   end
 
-  defp dispatch_input(%{mode: :single} = state, _input_name, arrival, source_path) do
-    invoke_handle_input(state, arrival.input, arrival, source_path)
+  defp dispatch_input(%{mode: :single} = state, _input_name, message, source_path) do
+    invoke_handle_input(state, message, message, source_path)
   end
 
-  defp dispatch_input(%{mode: :multi} = state, input_name, arrival, source_path) do
-    state = %{state | last_inputs: Map.put(state.last_inputs, input_name, arrival)}
+  defp dispatch_input(%{mode: :multi} = state, input_name, message, source_path) do
+    state = %{state | last_messages: Map.put(state.last_messages, input_name, message)}
 
     if input_name == state.driver_input do
-      maybe_dispatch_multi(state, arrival, source_path)
+      maybe_dispatch_multi(state, message, source_path)
     else
       {:noreply, state}
     end
   end
 
-  defp maybe_dispatch_multi(state, driver_arrival, source_path) do
-    snapshot = build_input_snapshot(state, driver_arrival)
+  defp maybe_dispatch_multi(state, driver_message, source_path) do
+    snapshot = build_input_snapshot(state, driver_message)
 
-    case check_sync(state, driver_arrival, snapshot) do
+    case check_sync(state, driver_message, snapshot) do
       :ok ->
-        inputs = Map.new(snapshot, fn {name, arrival} -> {name, arrival.input} end)
-        invoke_handle_input(state, inputs, driver_arrival, source_path)
+        invoke_handle_input(state, snapshot, driver_message, source_path)
 
       {reason, rejected_input} ->
         emit_dropped_telemetry(state, rejected_input, reason)
@@ -416,20 +412,20 @@ defmodule BB.Estimator.Server do
     end
   end
 
-  defp build_input_snapshot(state, driver_arrival) do
+  defp build_input_snapshot(state, driver_message) do
     Enum.reduce(state.inputs, %{}, fn %{name: name}, acc ->
       cond do
-        name == state.driver_input -> Map.put(acc, name, driver_arrival)
-        Map.has_key?(state.last_inputs, name) -> Map.put(acc, name, state.last_inputs[name])
+        name == state.driver_input -> Map.put(acc, name, driver_message)
+        Map.has_key?(state.last_messages, name) -> Map.put(acc, name, state.last_messages[name])
         true -> acc
       end
     end)
   end
 
-  defp check_sync(state, driver_arrival, snapshot) do
+  defp check_sync(state, driver_message, snapshot) do
     with :ok <- check_complete(state, snapshot),
          :ok <- check_freshness(state, snapshot) do
-      check_tolerance(snapshot, driver_arrival, state.sync_tolerance_ns, state.driver_input)
+      check_tolerance(snapshot, driver_message, state.sync_tolerance_ns, state.driver_input)
     end
   end
 
@@ -438,11 +434,11 @@ defmodule BB.Estimator.Server do
 
   defp check_complete(_state, _snapshot), do: :ok
 
-  # A retained non-driver input can age past its budget while it waits for
+  # A retained non-driver envelope can age past its budget while it waits for
   # the next driver arrival, so the snapshot is re-checked at dispatch.
   defp check_freshness(state, snapshot) do
-    Enum.reduce_while(snapshot, :ok, fn {name, arrival}, :ok ->
-      if stale?(state, name, arrival),
+    Enum.reduce_while(snapshot, :ok, fn {name, message}, :ok ->
+      if stale?(state, name, message),
         do: {:halt, {:stale_input, name}},
         else: {:cont, :ok}
     end)
@@ -454,26 +450,26 @@ defmodule BB.Estimator.Server do
     end)
   end
 
-  defp check_tolerance(_snapshot, _driver_arrival, nil, _driver_name), do: :ok
+  defp check_tolerance(_snapshot, _driver_message, nil, _driver_name), do: :ok
 
-  defp check_tolerance(snapshot, driver_arrival, tolerance_ns, driver_name) do
+  defp check_tolerance(snapshot, driver_message, tolerance_ns, driver_name) do
     Enum.reduce_while(snapshot, :ok, fn
-      {^driver_name, _arrival}, :ok ->
+      {^driver_name, _msg}, :ok ->
         {:cont, :ok}
 
-      {name, arrival}, :ok ->
-        gap = abs(driver_arrival.monotonic_time - arrival.monotonic_time)
+      {name, msg}, :ok ->
+        gap = abs(driver_message.monotonic_time - msg.monotonic_time)
         if gap <= tolerance_ns, do: {:cont, :ok}, else: {:halt, {:sync_miss, name}}
     end)
   end
 
-  defp invoke_handle_input(state, input, driver_arrival, source_path) do
+  defp invoke_handle_input(state, input, driver_message, source_path) do
     start_time_ns = System.monotonic_time(:nanosecond)
     result = state.callback_module.handle_input(input, state.user_state)
     duration_ns = System.monotonic_time(:nanosecond) - start_time_ns
 
     state = record_dispatch_outcome(state, duration_ns, source_path)
-    handle_callback_result(result, state, driver_arrival: driver_arrival, duration: duration_ns)
+    handle_callback_result(result, state, driver_message: driver_message, duration: duration_ns)
   end
 
   defp record_dispatch_outcome(%{latency_budget_ns: nil} = state, _duration_ns, _source_path),
@@ -645,13 +641,13 @@ defmodule BB.Estimator.Server do
   end
 
   defp maybe_emit_latency_telemetry(state, output_name, _message, ctx) do
-    with driver_arrival when not is_nil(driver_arrival) <- Keyword.get(ctx, :driver_arrival),
+    with driver_message when not is_nil(driver_message) <- Keyword.get(ctx, :driver_message),
          duration when is_integer(duration) <- Keyword.get(ctx, :duration) do
       :telemetry.execute(
         [:bb, :estimator, :latency],
         %{
           duration: duration,
-          input_to_output: System.monotonic_time(:nanosecond) - driver_arrival.monotonic_time
+          input_to_output: System.monotonic_time(:nanosecond) - driver_message.monotonic_time
         },
         %{
           robot: state.bb.robot,

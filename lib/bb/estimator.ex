@@ -84,8 +84,8 @@ defmodule BB.Estimator do
 
   A sensor whose readings don't travel over `BB.PubSub` - a camera, say -
   names a `BB.Estimator.Source` with `c:BB.Sensor.estimator_source/0`, and
-  estimators nested inside it receive whatever that source yields instead of
-  a `%BB.Message{}`.
+  estimators nested inside it receive the messages that source yields
+  instead of the ones published at the sensor's path.
 
   ### Auto-injected Options
 
@@ -100,12 +100,8 @@ defmodule BB.Estimator do
   @typedoc "An emitted output: `{output_name, message}`. `:out` is the conventional name for single-output estimators."
   @type output :: {atom(), Message.t()}
 
-  @typedoc """
-  Input delivered to `handle_input/2`. Single-input estimators receive the
-  bare message, or whatever their parent sensor's `BB.Estimator.Source`
-  yields; multi-input estimators receive a map keyed by input name.
-  """
-  @type input :: Message.t() | %{atom() => Message.t()} | term()
+  @typedoc "Input delivered to `handle_input/2`. Single-input estimators receive the bare message; multi-input estimators receive a map keyed by input name."
+  @type input :: Message.t() | %{atom() => Message.t()}
 
   # ----------------------------------------------------------------------------
   # Behaviour

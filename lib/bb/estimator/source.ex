@@ -34,11 +34,12 @@ defmodule BB.Estimator.Source do
   @typedoc """
   What a message received by the estimator's process means to a source.
 
-  - `{:input, input, monotonic_time, node}` - an input, handed to
-    `c:BB.Estimator.handle_input/2` as `input`. `monotonic_time` is when it
-    was produced, in `System.monotonic_time(:nanosecond)` on `node`; the
-    server measures `max_input_age` and latency from it, and refuses an input
-    from another node because monotonic clocks are node-local.
+  - `{:input, message}` - an input, handed to `c:BB.Estimator.handle_input/2`.
+    The server measures `max_input_age` and latency from the envelope's
+    `monotonic_time`, so a source whose messages are built some time after
+    the reading was taken should stamp the time the reading was taken there.
+    It refuses a message whose envelope names another `node`, because
+    monotonic clocks are node-local.
   - `:no_input` - the source's own message, carrying no input and leaving
     the outstanding request where it was. The server does nothing with it.
   - `:spent` - the source's own message, which answered the outstanding
@@ -59,7 +60,7 @@ defmodule BB.Estimator.Source do
   - `nil` - not this source's message.
   """
   @type event ::
-          {:input, input :: term(), monotonic_time :: integer(), node()}
+          {:input, BB.Message.t()}
           | :no_input
           | :spent
           | {:failed, reason :: term()}

@@ -12,8 +12,8 @@ defmodule BB.Test.RecordingEstimator do
       :persistent_term.put({BB.Test.RecordingEstimator, MyRobot}, self())
 
   The estimator looks up the recipient at init and sends
-  `{:received, :input, input}` for each call to `handle_input/2`, whatever its
-  source delivered - a `%BB.Message{}`, a multi-input map, or anything else.
+  `{:received, :input, input}` for each call to `handle_input/2` - a
+  `%BB.Message{}`, or a multi-input map of them.
 
   Pass `gated: true` to have it hold each input until the test sends the
   estimator's process `:release`, standing in for an estimator doing slow

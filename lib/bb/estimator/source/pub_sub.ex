@@ -22,8 +22,7 @@ defmodule BB.Estimator.Source.PubSub do
   end
 
   @impl BB.Estimator.Source
-  def input_event(path, {:bb, path, %Message{} = message}),
-    do: {:input, message, message.monotonic_time, message.node}
+  def input_event(path, {:bb, path, %Message{} = message}), do: {:input, message}
 
   def input_event(_path, _message), do: nil
 

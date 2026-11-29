@@ -19,8 +19,7 @@ defmodule BB.Estimator.SourceTest.FakeSource do
   end
 
   @impl BB.Estimator.Source
-  def input_event(_recipient, {__MODULE__, :input, input, monotonic_time, node}),
-    do: {:input, input, monotonic_time, node}
+  def input_event(_recipient, {__MODULE__, :input, message}), do: {:input, message}
 
   def input_event(_recipient, {__MODULE__, :no_input}), do: :no_input
   def input_event(_recipient, {__MODULE__, :spent}), do: :spent
@@ -223,13 +222,14 @@ defmodule BB.Estimator.SourceTest do
       assert_receive {FakeSource, :requested, ^pid}
     end
 
-    test "handle_input receives whatever the source yields, not a message" do
+    test "handle_input receives the message the source yields" do
       start_supervised!(RecordingRobot)
       pid = await_started()
+      message = imu_message()
 
-      send(pid, {FakeSource, :input, :a_frame, now(), node()})
+      send(pid, {FakeSource, :input, message})
 
-      assert_receive {:received, :input, :a_frame}
+      assert_receive {:received, :input, ^message}
     end
 
     test "a message published at the sensor's path is not an input" do
@@ -248,9 +248,10 @@ defmodule BB.Estimator.SourceTest do
       start_supervised!(RecordingRobot)
       pid = await_started()
 
-      send(pid, {FakeSource, :input, :a_frame, now(), node()})
+      message = imu_message()
+      send(pid, {FakeSource, :input, message})
 
-      assert_receive {:received, :input, :a_frame}
+      assert_receive {:received, :input, ^message}
       assert_receive {FakeSource, :requested, ^pid}
     end
 
@@ -279,15 +280,16 @@ defmodule BB.Estimator.SourceTest do
       start_supervised!(GatedRobot)
       pid = await_started()
 
-      send(pid, {FakeSource, :input, :first, now(), node()})
-      assert_receive {:received, :holding, :first}
+      message = imu_message()
+      send(pid, {FakeSource, :input, message})
+      assert_receive {:received, :holding, ^message}
 
       # The request and the holding report both come from the estimator's
       # process, so a request made before the hold would already be here.
       refute_received {FakeSource, :requested, ^pid}
 
       send(pid, :release)
-      assert_receive {:received, :input, :first}
+      assert_receive {:received, :input, ^message}
       assert_receive {FakeSource, :requested, ^pid}
     end
 
@@ -332,9 +334,10 @@ defmodule BB.Estimator.SourceTest do
       assert_receive {:telemetry, :transition, %{to: :lost, reason: :source_failed}}
       assert_receive {FakeSource, :requested, ^pid}
 
-      send(pid, {FakeSource, :input, :a_frame, now(), node()})
+      message = imu_message()
+      send(pid, {FakeSource, :input, message})
 
-      assert_receive {:received, :input, :a_frame}
+      assert_receive {:received, :input, ^message}
       assert_receive {:telemetry, :transition, %{from: :lost, to: :degraded, reason: :recovered}}
     end
   end
@@ -434,15 +437,14 @@ defmodule BB.Estimator.SourceTest do
     end
   end
 
-  describe "health is measured from the source's timestamp" do
-    test "an input older than max_input_age by the source's clock is dropped" do
+  describe "health is measured from the envelope a source yields" do
+    test "a message older than max_input_age is dropped" do
       attach_telemetry(EchoRobot, [[:bb, :estimator, :dropped], [:bb, :estimator, :transition]])
       start_supervised!(EchoRobot)
       pid = await_started()
       {:ok, _} = BB.subscribe(EchoRobot, @sensor_path ++ [:echo])
 
-      fresh_message = imu_message()
-      send(pid, {FakeSource, :input, fresh_message, now() - 1_000_000_000, node()})
+      send(pid, {FakeSource, :input, imu_message(monotonic_time: now() - 1_000_000_000)})
 
       assert_receive {:telemetry, :dropped, %{reason: :stale_input, source_input: :parent}}
       assert_receive {:telemetry, :transition, %{to: :degraded, reason: :stale_input}}
@@ -450,35 +452,35 @@ defmodule BB.Estimator.SourceTest do
       refute_received {:bb, _, %Message{}}
     end
 
-    test "an input fresh by the source's clock is dispatched" do
+    test "a message within max_input_age is dispatched" do
       start_supervised!(EchoRobot)
       pid = await_started()
       {:ok, _} = BB.subscribe(EchoRobot, @sensor_path ++ [:echo])
 
-      send(pid, {FakeSource, :input, imu_message(), now(), node()})
+      send(pid, {FakeSource, :input, imu_message()})
 
       assert_receive {:bb, _, %Message{payload: %Imu{}}}
     end
 
-    test "an input produced on another node is refused" do
+    test "a message stamped on another node is refused" do
       attach_telemetry(RecordingRobot, [[:bb, :estimator, :dropped]])
       start_supervised!(RecordingRobot)
       pid = await_started()
 
-      send(pid, {FakeSource, :input, :a_frame, now(), :other@nowhere})
+      send(pid, {FakeSource, :input, imu_message(node: :other@nowhere)})
 
       assert_receive {:telemetry, :dropped, %{reason: :cross_node}}
       :sys.get_state(pid)
       refute_received {:received, :input, _}
     end
 
-    test "latency is measured from the source's timestamp" do
+    test "latency is measured from the envelope's timestamp" do
       attach_telemetry(EchoRobot, [[:bb, :estimator, :latency]])
       start_supervised!(EchoRobot)
       pid = await_started()
 
       age_ns = 50_000_000
-      send(pid, {FakeSource, :input, imu_message(), now() - age_ns, node()})
+      send(pid, {FakeSource, :input, imu_message(monotonic_time: now() - age_ns)})
 
       assert_receive {:telemetry, :latency, %{input_to_output: input_to_output}}
       assert input_to_output >= age_ns
@@ -491,9 +493,10 @@ defmodule BB.Estimator.SourceTest do
 
       assert_receive {:telemetry, :transition, %{to: :lost}}
 
-      send(pid, {FakeSource, :input, :a_frame, now(), node()})
+      message = imu_message()
+      send(pid, {FakeSource, :input, message})
 
-      assert_receive {:received, :input, :a_frame}
+      assert_receive {:received, :input, ^message}
       assert_receive {:telemetry, :transition, %{from: :lost, to: :degraded, reason: :recovered}}
     end
   end
@@ -542,7 +545,7 @@ defmodule BB.Estimator.SourceTest do
 
   defp now, do: System.monotonic_time(:nanosecond)
 
-  defp imu_message do
+  defp imu_message(envelope \\ []) do
     {:ok, message} =
       Imu.new(:eye,
         orientation: Quaternion.identity(),
@@ -550,6 +553,6 @@ defmodule BB.Estimator.SourceTest do
         linear_acceleration: Vec3.zero()
       )
 
-    message
+    struct!(message, envelope)
   end
 end
