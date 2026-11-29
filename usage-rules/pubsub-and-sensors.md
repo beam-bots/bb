@@ -58,7 +58,7 @@ the existing convention rather than inventing a suffix:
 
 - **`*State`** — a multi-field snapshot of an entity's current condition
   (`BatteryState`, `JointState`, `PowerState`).
-- **A naked noun** — a single reading that *is* the sample (`Image`, `Range`,
+- **A naked noun** — a single reading that *is* the sample (`Range`,
   `LaserScan`, `Imu`).
 - **`VerbObject`** — an event or notification (`BeginMotion`).
 

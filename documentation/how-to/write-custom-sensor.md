@@ -257,7 +257,7 @@ defp publish_battery(state) do
 end
 ```
 
-### `Range`, `LaserScan`, `Image`
+### `Range`, `LaserScan`
 
 All follow the same shape — build a `Message`, then `BB.publish/3` it to `[:sensor | state.bb.path]`. See `lib/bb/message/sensor/` for available types.
 
