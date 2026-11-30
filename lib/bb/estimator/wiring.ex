@@ -38,8 +38,8 @@ defmodule BB.Estimator.Wiring do
   sequence of link names leading to the parent link (e.g.
   `[:base_link, :arm]`).
   """
-  @spec link_nested_child_spec(module(), Estimator.t(), parent_path(), Keyword.t()) :: map()
-  def link_nested_child_spec(robot_module, %Estimator{} = est, link_path, opts) do
+  @spec link_nested_child_spec(module(), Estimator.t(), parent_path()) :: map()
+  def link_nested_child_spec(robot_module, %Estimator{} = est, link_path) do
     estimator_path = link_path ++ [est.name]
     full_path = [:estimator | estimator_path]
     target_frame = List.last(link_path)
@@ -55,7 +55,7 @@ defmodule BB.Estimator.Wiring do
       transforms: %{}
     }
 
-    build_child_spec(robot_module, est, full_path, inputs, outputs, context, health, opts)
+    build_child_spec(robot_module, est, full_path, inputs, outputs, context, health)
   end
 
   @doc """
@@ -67,15 +67,13 @@ defmodule BB.Estimator.Wiring do
           module(),
           Estimator.t(),
           parent_sensor_path(),
-          atom(),
-          Keyword.t()
+          atom()
         ) :: map()
   def sensor_nested_child_spec(
         robot_module,
         %Estimator{} = est,
         parent_sensor_path,
-        target_frame,
-        opts
+        target_frame
       ) do
     full_path = parent_sensor_path ++ [est.name]
 
@@ -102,7 +100,7 @@ defmodule BB.Estimator.Wiring do
       transforms: %{}
     }
 
-    build_child_spec(robot_module, est, full_path, inputs, outputs, context, health, opts)
+    build_child_spec(robot_module, est, full_path, inputs, outputs, context, health)
   end
 
   # ----------------------------------------------------------------------------
@@ -157,8 +155,7 @@ defmodule BB.Estimator.Wiring do
          inputs,
          outputs,
          context,
-         health,
-         opts
+         health
        ) do
     {callback_module, user_args} = normalise(est.child_spec)
     estimator_name = est.name
@@ -171,7 +168,6 @@ defmodule BB.Estimator.Wiring do
       |> Keyword.put(:__estimator_inputs__, inputs)
       |> Keyword.put(:__estimator_outputs__, outputs)
       |> Keyword.put(:__estimator_health__, health)
-      |> Keyword.merge(passthrough_opts(opts))
 
     %{
       id: estimator_name,
@@ -183,12 +179,4 @@ defmodule BB.Estimator.Wiring do
 
   defp normalise(module) when is_atom(module), do: {module, []}
   defp normalise({module, args}) when is_atom(module), do: {module, args}
-
-  # Pass through known process-level opts (e.g. `:simulation`). Filters out
-  # robot-level keys that would otherwise leak into the user module's
-  # resolved opts.
-  defp passthrough_opts(opts) do
-    opts
-    |> Keyword.take([:simulation])
-  end
 end

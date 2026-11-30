@@ -382,4 +382,40 @@ defmodule BB.Sim.SimulationTest do
       Supervisor.stop(pid)
     end
   end
+
+  describe "estimators in simulation mode" do
+    defmodule GainEstimator do
+      @moduledoc false
+      use BB.Estimator, options_schema: [gain: [type: :float, required: true]]
+
+      @impl BB.Estimator
+      def init(opts), do: {:ok, %{gain: Keyword.fetch!(opts, :gain)}}
+
+      @impl BB.Estimator
+      def handle_input(_message, state), do: {:noreply, state}
+    end
+
+    defmodule SimEstimatorRobot do
+      @moduledoc false
+      use BB
+
+      topology do
+        link :base_link do
+          sensor :imu, ImuSensor do
+            estimator(:filter, {GainEstimator, gain: 0.5})
+          end
+        end
+      end
+    end
+
+    # `:simulation` is the robot's option, not the estimator's, so an estimator
+    # that validates its options must never be handed it.
+    test "an estimator with an options schema starts" do
+      {:ok, pid} = SimEstimatorRobot.start_link(simulation: :kinematic)
+
+      assert is_pid(BB.Process.whereis(SimEstimatorRobot, :filter))
+
+      Supervisor.stop(pid)
+    end
+  end
 end
