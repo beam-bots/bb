@@ -32,7 +32,7 @@ Wire an estimator's `latency_budget` / `lost_after` / `recover_after` timing con
 | No input for `lost_after` | any → `:lost` | Reason `:lost`; reset by the driver input only |
 | Source reports `{:failed, reason}` | any → `:lost` | Reason `:source_failed`; requests another input |
 | Source reports `{:ended, reason}` | any → `:lost` | Reason `:source_ended`; stops requesting from the ended source |
-| First in-budget dispatch after `:lost` | `:lost → :degraded` | Reason `:recovered`; counter resets to 0 |
+| First in-budget dispatch after `:lost` | `:lost → :degraded` | Reason `:recovered`; that dispatch counts as the first towards `recover_after` |
 | `recover_after` consecutive in-budget dispatches | `:degraded → :healthy` | Reason `:recovered`; hysteresis prevents flapping |
 
 Transitions emit `[:bb, :estimator, :transition]` telemetry whether or not a command is configured.
