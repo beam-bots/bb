@@ -42,7 +42,7 @@ end
 ```
 
 - **Frame**: inherited from the parent sensor.
-- **Input**: implicit — the parent sensor's published messages.
+- **Input**: implicit — messages supplied by the parent sensor's estimator source, using PubSub by default.
 - **Output path**: `[:sensor, link_name, ..., sensor_name, estimator_name]`.
 
 The verifier rejects `input` blocks here because they'd be meaningless.
@@ -68,6 +68,42 @@ end
 
 Same DSL keyword, two entity definitions in the underlying Spark extension. Trying to declare `input` inside a sensor-nested estimator is a compile error before the verifier even runs.
 
+## Where inputs come from
+
+Some sensors produce readings too large or too fast for PubSub fan-out. If a
+consumer takes longer to process each reading than the sensor takes to produce
+it, publishing every reading gives that consumer an ever-growing backlog.
+For perception, the useful next reading is usually the newest one.
+
+`BB.Estimator.Source` separates delivery from the algorithm. The server asks
+for an input when it starts, then requests the next one after each dispatch
+completes (or after rejecting an input). A source that supports demand can
+therefore keep delivery bounded while the estimator works. The callback still
+receives a `BB.Message`; age and latency come from its envelope.
+
+`BB.Estimator.Source.PubSub` is the default. It subscribes to the input path,
+and its request operation does nothing: PubSub has no backpressure, so this
+source does not prevent a slow estimator's mailbox growing. A sensor can name
+another source through `c:BB.Sensor.estimator_source/0`; its nested estimators
+use that source automatically. Explicit inputs on link-nested estimators
+continue to use PubSub.
+
+Cameras illustrate the distinction. In [`bb_camera`](https://hexdocs.pm/bb_camera),
+a hub keeps the latest frame and delivers it only on demand. A nested estimator
+gets a frame when it is ready, skipping frames captured while it was busy.
+The hub never publishes those frames on PubSub. The estimator can publish its
+smaller semantic results there for other components to consume.
+
+Sources also distinguish a pause from a failure. `:no_input` is an auxiliary
+message that leaves the outstanding request in place. `:spent` answers that
+request without a reading, so the server asks again; neither event changes
+health directly. `{:failed, reason}` moves the estimator to `:lost` with
+`:source_failed` and requests again, allowing recovery when readings resume.
+`{:ended, reason}` moves it to `:lost` with `:source_ended` and stops requesting
+from that source. The estimator does not stop itself: when its sensor restarts,
+supervision restarts the estimator after it to establish a new subscription.
+The `lost_after` timer still detects silence when no explicit failure arrives.
+
 ## Frame semantics
 
 The output frame is determined by *where the estimator sits in the topology*, not declared separately. This is the single most important property of the design.
@@ -83,7 +119,7 @@ Sensors on different links across a *moving* joint (rare in v1 use cases) requir
 `handle_input/2` and the other GenServer-style callbacks return `{:reply, outputs, state}` rather than calling `BB.PubSub.publish/3` directly. Three reasons:
 
 1. **Output paths aren't the user's problem.** The framework knows where each output should go (auto-derived from the entity's placement, or from an explicit `output :name, path: ...` block). The user names the output, the framework routes it.
-2. **Telemetry hooks at the right boundary.** Latency from input-arrival to output-emission, output counts, payload types — all observable in one place rather than scattered through user code.
+2. **Telemetry hooks at the right boundary.** Latency from the input envelope's capture time to output emission, output counts, payload types — all observable in one place rather than scattered through user code.
 3. **Multiple outputs are uniform.** A Kalman filter that emits both a pose and a velocity returns `{:reply, [pose: pose_msg, velocity: vel_msg], state}` — no different in shape from a single-output estimator returning `{:reply, [out: msg], state}`.
 
 `{:reply, [], state}` is legal and useful — accumulators that consume many inputs before producing one output emit nothing on the in-between dispatches. `{:noreply, state}` is also accepted and behaves the same.
@@ -97,7 +133,7 @@ Multi-input estimators need a strategy for "I have a new message on input A — 
 1. **Driver-triggered dispatch.** Exactly one input is marked `driver?: true`. The driver's arrival triggers `handle_input/2`.
 2. **Last-known fan-in.** Non-driver inputs are sourced from a per-input "last known" cache the server maintains. On each driver arrival, the server snapshots that cache and builds a `%{input_name => message}` map.
 3. **Intake freshness.** Each envelope is checked against its input's `max_input_age` on arrival, and again when the driver fans it in — a cached non-driver envelope can age out while it waits. Over-age envelopes are discarded with reason `:stale_input`. Age is an absolute budget per source; `sync_tolerance` is a relative one between sources.
-4. **Sync tolerance.** If any non-driver input's `monotonic_time` is older than the driver's by more than `sync_tolerance`, the dispatch is dropped instead of fired with a stale snapshot. The framework emits `[:bb, :estimator, :dropped]` telemetry with reason `:sync_miss`.
+4. **Sync tolerance.** If any non-driver input's `monotonic_time` differs from the driver's by more than `sync_tolerance`, the dispatch is dropped instead of fired with a stale snapshot. The framework emits `[:bb, :estimator, :dropped]` telemetry with reason `:sync_miss`.
 
 The driver choice is a policy decision. Pick the input with the most reliable cadence (an IMU sampling at 200 Hz is a better driver than an odom topic that may stall when wheels stop). The non-driver inputs are then implicitly interpolated by "use the most recent reading you have" — a deliberately simple choice. Algorithms that need cleverer interpolation (linear interpolation between samples bracketing the driver's timestamp, for example) can implement that themselves on top of the raw inputs.
 
@@ -105,8 +141,8 @@ The driver choice is a policy decision. Pick the input with the most reliable ca
 
 The proposal explicitly avoided introducing a structured "health" payload or a separate health-monitoring process. Instead, three configurable transition commands fire on hysteresis-debounced state changes:
 
-- `on_degraded` — fires when the estimator transitions from `:healthy` to `:degraded` (latency overrun, sync miss, stale input, algorithm-reported divergence).
-- `on_lost` — fires when no driver input arrives within `lost_after`.
+- `on_degraded` — fires when the estimator enters `:degraded` (latency overrun, sync miss, stale input, cross-node input, or initial recovery from `:lost`).
+- `on_lost` — fires when the estimator enters `:lost`, after `lost_after` without an accepted driver input or when a source fails or ends.
 - `on_recovered` — fires after `recover_after` consecutive in-budget completions return the estimator to `:healthy`.
 
 This shape is deliberate. Two reasons:
@@ -126,7 +162,8 @@ The configured command receives the transition context as its args:
 ```elixir
 %{
   estimator: :pose,
-  reason: :latency_overrun | :sync_miss | :lost | :recovered,
+  reason: :latency_overrun | :stale_input | :sync_miss | :cross_node |
+    :lost | :source_failed | :source_ended | :recovered,
   source_path: [atom] | nil,
   previous_state: :healthy | :degraded | :lost,
   new_state: :healthy | :degraded | :lost
@@ -137,11 +174,16 @@ If the command's `allowed_states` rejects the dispatch (e.g. `on_lost` tries to 
 
 ## Where estimators sit in supervision
 
-Sensor-nested estimators are started by the same supervisor as the parent sensor — the link supervisor (for link-attached sensors), the joint supervisor (for joint-attached sensors), or the robot-level sensor supervisor (for `sensors do … end` declarations). They appear as siblings to the parent sensor in the supervision tree, not as children.
+A sensor with nested estimators gets a small supervisor of its own, `BB.SensorEstimatorSupervisor`, which starts the sensor first and then a `:one_for_one` supervisor holding its estimators, with strategy `:rest_for_one`. That supervisor takes the sensor's place under the link supervisor (for link-attached sensors), the joint supervisor (for joint-attached sensors), or the robot-level sensor supervisor (for `sensors do … end` declarations). A sensor without nested estimators stays a direct child of that supervisor.
+
+When the sensor crashes, its estimators are stopped and started again after it, so each one subscribes to what the new sensor provides. That matters for a sensor whose readings don't travel over `BB.PubSub` - a camera, whose frames come from a hub that dies with it - and it applies to every sensor-nested estimator alike: an IMU crashing restarts the filter nested inside it, which starts again from its initial state.
+
+The robot settings `sensor_max_restarts` and `sensor_max_seconds` set this supervisor's restart budget. Repeated sensor failures spend that budget before escalating
+to the parent supervisor.
 
 Link-nested estimators are started by the link supervisor.
 
-This means an estimator crash isolates the same way a sensor crash isolates: the supervisor restarts it, the rest of the robot keeps running. An estimator whose algorithm encounters something pathological (NaN in the input, for example) can `{:stop, reason, state}` and OTP will bring it back to a clean initial state.
+An estimator crashing restarts only itself: not its sensor, and not the other estimators nested in the same sensor, which share a `:one_for_one` supervisor of their own. An estimator whose algorithm encounters something pathological (NaN in the input, for example) can `{:stop, reason, state}` and OTP will bring it back to a clean initial state.
 
 ## What estimators are not
 

@@ -233,8 +233,10 @@ BB includes common sensor message types:
 | `BB.Message.Sensor.JointState` | Joint positions, velocities, efforts |
 | `BB.Message.Sensor.LaserScan` | Lidar range data |
 | `BB.Message.Sensor.Range` | Single distance measurement |
-| `BB.Message.Sensor.Image` | Camera images |
 | `BB.Message.Sensor.BatteryState` | Battery status |
+
+Cameras are the exception: image data is too large to fan out over PubSub, so
+the `bb_camera` package serves frames through a bounded interface of its own.
 
 And geometry types for transforms and motion:
 

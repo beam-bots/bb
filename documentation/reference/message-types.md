@@ -144,23 +144,6 @@ Single distance measurement.
 
 **Published to:** `[:sensor, sensor_name]`
 
-### Image
-
-Camera image data.
-
-**Module:** `BB.Message.Sensor.Image`
-
-**Fields:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `height` | `integer` | Yes | Image height in pixels |
-| `width` | `integer` | Yes | Image width in pixels |
-| `encoding` | `string` | Yes | Pixel encoding (e.g., "rgb8", "mono8") |
-| `data` | `binary` | Yes | Raw image data |
-
-**Published to:** `[:sensor, :camera]` or custom path
-
 ## Actuator Messages
 
 ### BeginMotion

@@ -10,7 +10,10 @@ defmodule BB.Estimator.Server do
 
   - Resolves parameter references in opts at startup and on parameter
     changes (mirroring `BB.Sensor.Server` / `BB.Controller.Server`).
-  - Subscribes to the estimator's declared input paths.
+  - Subscribes to each input through its `BB.Estimator.Source`, and asks
+    the source for the next input each time it has finished with the last.
+    Inputs are messages published on `BB.PubSub` unless a sensor-nested
+    estimator's parent sensor names another source.
   - Rejects any envelope stamped with a `node` other than the local one
     before it is compared against another envelope's timestamp, since
     monotonic clocks are node-local. A rejected envelope is dropped with
@@ -28,6 +31,14 @@ defmodule BB.Estimator.Server do
     non-driver envelopes are re-checked when the driver arrives, since they
     can age past their budget while they wait. This is independent of
     `latency_budget`, which measures callback execution time.
+  - Transitions to `:lost` with reason `:source_failed` when a source
+    reports that what feeds it has failed, and asks it again, so inputs
+    resuming recover the estimator as they would after `lost_after`.
+  - Transitions to `:lost` with reason `:source_ended` when a source
+    reports it will deliver nothing more, and stops asking it. The server
+    doesn't stop itself: a sensor-nested estimator is restarted with its
+    sensor by `BB.SensorEstimatorSupervisor`, against the new sensor's
+    source.
   - For multi-input estimators, enforces `sync_tolerance`: if any
     non-driver input is stale relative to the driver by more than the
     configured tolerance, the dispatch is dropped (with
@@ -55,8 +66,8 @@ defmodule BB.Estimator.Server do
   - `:__callback_module__` - the user's estimator module.
   - `:__estimator_inputs__` - `%{mode: :single | :multi, inputs: [...],
     sync_tolerance_ns: integer() | nil}` describing the input wiring. Each
-    input spec carries `:name`, `:path`, `:driver?` and a resolved
-    `:max_input_age_ns`.
+    input spec carries `:name`, `:path`, `:driver?`, a resolved
+    `:max_input_age_ns` and the `{source_module, args}` it is read through.
   - `:__estimator_outputs__` - `%{output_name => [atom()]}` mapping output
     names to their full pubsub paths.
   - `:bb` - `%{robot: module, path: [atom]}`, the per-process context.
@@ -87,7 +98,7 @@ defmodule BB.Estimator.Server do
     :mode,
     :inputs,
     :driver_input,
-    :input_name_by_path,
+    :sources,
     :max_input_age_ns,
     :sync_tolerance_ns,
     :outputs,
@@ -108,7 +119,15 @@ defmodule BB.Estimator.Server do
           required(:name) => atom(),
           required(:path) => [atom()],
           required(:driver?) => boolean(),
-          optional(:max_input_age_ns) => integer() | nil
+          optional(:max_input_age_ns) => integer() | nil,
+          required(:source) => {module(), keyword()}
+        }
+
+  @type source :: %{
+          name: atom(),
+          path: [atom()],
+          module: module(),
+          state: BB.Estimator.Source.state()
         }
 
   @type health_state :: :healthy | :degraded | :lost
@@ -123,7 +142,7 @@ defmodule BB.Estimator.Server do
           mode: :single | :multi,
           inputs: [input_spec()],
           driver_input: atom() | nil,
-          input_name_by_path: %{[atom()] => atom()},
+          sources: [source()],
           max_input_age_ns: %{atom() => integer() | nil},
           sync_tolerance_ns: integer() | nil,
           outputs: %{atom() => [atom()]},
@@ -175,11 +194,6 @@ defmodule BB.Estimator.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
 
-    input_name_by_path =
-      input_config.inputs
-      |> Enum.map(fn input -> {input.path, input.name} end)
-      |> Map.new()
-
     max_input_age_ns =
       Map.new(input_config.inputs, fn input ->
         {input.name, Map.get(input, :max_input_age_ns)}
@@ -191,55 +205,68 @@ defmodule BB.Estimator.Server do
         _ -> nil
       end)
 
-    Enum.each(input_config.inputs, fn %{path: path} ->
-      BB.PubSub.subscribe(bb.robot, path)
-    end)
+    with {:ok, sources} <- subscribe_sources(input_config.inputs, bb.robot),
+         {:ok, resolved_opts} <-
+           OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
+      base = %__MODULE__{
+        callback_module: callback_module,
+        resolved_opts: resolved_opts,
+        raw_opts: raw_opts,
+        param_subscriptions: param_subscriptions,
+        bb: bb,
+        context: context,
+        mode: input_config.mode,
+        inputs: input_config.inputs,
+        driver_input: driver_input,
+        sources: sources,
+        max_input_age_ns: max_input_age_ns,
+        sync_tolerance_ns: Map.get(input_config, :sync_tolerance_ns),
+        outputs: outputs,
+        last_messages: %{},
+        latency_budget_ns: health.latency_budget_ns,
+        lost_after_ns: health.lost_after_ns,
+        recover_after: health.recover_after,
+        on_degraded: health.on_degraded,
+        on_lost: health.on_lost,
+        on_recovered: health.on_recovered,
+        health_state: :healthy,
+        consecutive_ok: 0,
+        lost_timer_ref: nil
+      }
 
-    case OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      {:error, error} ->
-        {:stop, error}
+      case callback_module.init(resolved_opts) do
+        {:ok, user_state} ->
+          Enum.each(sources, &request_input/1)
+          {:ok, reset_lost_timer(%{base | user_state: user_state})}
 
-      {:ok, resolved_opts} ->
-        base = %__MODULE__{
-          callback_module: callback_module,
-          resolved_opts: resolved_opts,
-          raw_opts: raw_opts,
-          param_subscriptions: param_subscriptions,
-          bb: bb,
-          context: context,
-          mode: input_config.mode,
-          inputs: input_config.inputs,
-          driver_input: driver_input,
-          input_name_by_path: input_name_by_path,
-          max_input_age_ns: max_input_age_ns,
-          sync_tolerance_ns: Map.get(input_config, :sync_tolerance_ns),
-          outputs: outputs,
-          last_messages: %{},
-          latency_budget_ns: health.latency_budget_ns,
-          lost_after_ns: health.lost_after_ns,
-          recover_after: health.recover_after,
-          on_degraded: health.on_degraded,
-          on_lost: health.on_lost,
-          on_recovered: health.on_recovered,
-          health_state: :healthy,
-          consecutive_ok: 0,
-          lost_timer_ref: nil
-        }
+        {:ok, user_state, timeout_or_continue} ->
+          Enum.each(sources, &request_input/1)
+          {:ok, reset_lost_timer(%{base | user_state: user_state}), timeout_or_continue}
 
-        case callback_module.init(resolved_opts) do
-          {:ok, user_state} ->
-            {:ok, reset_lost_timer(%{base | user_state: user_state})}
+        {:stop, reason} ->
+          {:stop, reason}
 
-          {:ok, user_state, timeout_or_continue} ->
-            {:ok, reset_lost_timer(%{base | user_state: user_state}), timeout_or_continue}
-
-          {:stop, reason} ->
-            {:stop, reason}
-
-          :ignore ->
-            :ignore
-        end
+        :ignore ->
+          :ignore
+      end
+    else
+      {:error, error} -> {:stop, error}
     end
+  end
+
+  defp subscribe_sources(inputs, robot) do
+    Enum.reduce_while(inputs, {:ok, []}, fn input, {:ok, sources} ->
+      {module, args} = input.source
+
+      case module.subscribe(robot, input.path, args) do
+        {:ok, source_state} ->
+          source = %{name: input.name, path: input.path, module: module, state: source_state}
+          {:cont, {:ok, sources ++ [source]}}
+
+        {:error, error} ->
+          {:halt, {:error, error}}
+      end
+    end)
   end
 
   defp default_health do
@@ -285,20 +312,49 @@ defmodule BB.Estimator.Server do
     {:noreply, transition_to(state, :lost, :lost, nil)}
   end
 
-  def handle_info({:bb, source_path, %Message{} = message}, state) do
-    case Map.fetch(state.input_name_by_path, source_path) do
-      {:ok, input_name} ->
-        emit_input_telemetry(state, source_path)
-        accept_input(state, input_name, message, source_path)
-
-      :error ->
-        delegate_handle_info({:bb, source_path, message}, state)
+  def handle_info(msg, state) do
+    case source_event(state.sources, msg) do
+      nil -> delegate_handle_info(msg, state)
+      {source, event} -> handle_source_event(state, source, event)
     end
   end
 
-  def handle_info(msg, state) do
-    delegate_handle_info(msg, state)
+  defp source_event(sources, msg) do
+    Enum.find_value(sources, fn source ->
+      case source.module.input_event(source.state, msg) do
+        nil -> nil
+        event -> {source, event}
+      end
+    end)
   end
+
+  defp handle_source_event(state, source, {:input, %Message{} = message}) do
+    emit_input_telemetry(state, source.path)
+    result = accept_input(state, source.name, message, source.path)
+    request_input(source)
+    result
+  end
+
+  defp handle_source_event(state, _source, :no_input), do: {:noreply, state}
+
+  defp handle_source_event(state, source, :spent) do
+    request_input(source)
+    {:noreply, state}
+  end
+
+  defp handle_source_event(state, source, {:failed, _reason}) do
+    request_input(source)
+    {:noreply, transition_to(state, :lost, :source_failed, source.path)}
+  end
+
+  # The source can't be asked for anything more. A sensor-nested estimator is
+  # restarted with its sensor, which is what brings a new source into being,
+  # so stopping here would only race that restart.
+  defp handle_source_event(state, source, {:ended, _reason}) do
+    {:noreply, transition_to(state, :lost, :source_ended, source.path)}
+  end
+
+  defp request_input(source), do: source.module.request(source.state)
 
   defp accept_input(state, input_name, message, source_path) do
     case check_intake(state, input_name, message) do

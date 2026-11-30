@@ -74,7 +74,8 @@ defmodule MySensor do
         range: distance_metres,
         min_range: 0.02,
         max_range: 4.0,
-        radiation_type: :ultrasound
+        radiation_type: :ultrasound,
+        field_of_view: 0.26
       )
 
     BB.publish(state.bb.robot, [:sensor | state.bb.path], msg)
@@ -85,6 +86,42 @@ end
 ```
 
 The `:bb` key in `opts` contains `%{robot: module, path: [atom]}`. Use `state.bb.robot` (not `state.bb.robot_module` — that key doesn't exist) when calling `BB.publish/3`, `BB.subscribe/2`, etc.
+
+## Stamp when the reading was taken
+
+If the device supplies a timestamp, or a reading waits in a pipe before you
+parse it, pass the reading's capture time to `BB.Message.new/4`:
+
+```elixir
+{:ok, message} =
+  BB.Message.new(
+    BB.Message.Sensor.Range,
+    List.last(state.bb.path),
+    [range: distance_metres, min_range: 0.02, max_range: 4.0,
+     radiation_type: :ultrasound, field_of_view: 0.26],
+    monotonic_time: captured_at,
+    wall_time: captured_at_wall
+  )
+
+BB.publish(state.bb.robot, [:sensor | state.bb.path], message)
+```
+
+Both timestamps are integer nanoseconds: `captured_at` uses the local BEAM's
+`System.monotonic_time(:nanosecond)` clock, and `captured_at_wall` uses
+`System.system_time(:nanosecond)`. Convert hardware timestamps into those clock
+domains before passing them; do not pass a device's raw counter as BEAM time.
+Omitted timestamps default independently to now. Estimator `max_input_age`
+and input-to-output latency are measured from `monotonic_time`, so stamping at
+construction would hide the delay before the message was built.
+
+## Deliver readings outside PubSub
+
+For readings too large or fast to publish, provide a bounded delivery interface
+and name a `BB.Estimator.Source` through the optional
+`c:BB.Sensor.estimator_source/0` callback. Estimators nested under the sensor
+then consume messages through that source. See `BB.Estimator.Source` for the
+contract and [Where inputs come from](../topics/understanding-estimators.md#where-inputs-come-from)
+for the delivery model; the sensor does not need a separate estimator API.
 
 ## Step 2: Use it in a robot definition
 
@@ -257,7 +294,7 @@ defp publish_battery(state) do
 end
 ```
 
-### `Range`, `LaserScan`, `Image`
+### `Range`, `LaserScan`
 
 All follow the same shape — build a `Message`, then `BB.publish/3` it to `[:sensor | state.bb.path]`. See `lib/bb/message/sensor/` for available types.
 

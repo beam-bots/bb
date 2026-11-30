@@ -82,6 +82,11 @@ defmodule BB.Estimator do
   the `input` declaration name, populated by the framework when the driver
   input arrives.
 
+  A sensor whose readings don't travel over `BB.PubSub` - a camera, say -
+  names a `BB.Estimator.Source` with `c:BB.Sensor.estimator_source/0`, and
+  estimators nested inside it receive the messages that source yields
+  instead of the ones published at the sensor's path.
+
   ### Auto-injected Options
 
   The `:bb` and `:estimator_context` options are auto-injected by the framework
