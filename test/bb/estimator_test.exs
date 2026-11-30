@@ -674,6 +674,21 @@ defmodule BB.EstimatorTest do
       end
     end
 
+    defmodule SlowRecoveryRobot do
+      @moduledoc false
+      use BB
+
+      topology do
+        link :base_link do
+          sensor :imu, MySensor do
+            estimator :orientation, EchoEstimator do
+              recover_after(2)
+            end
+          end
+        end
+      end
+    end
+
     defmodule DriverLivenessRobot do
       @moduledoc false
       use BB
@@ -828,6 +843,38 @@ defmodule BB.EstimatorTest do
 
         assert_receive {:transition, %{from: :lost, to: :degraded, reason: :recovered}}, 500
         assert_receive {:transition, %{from: :degraded, to: :healthy, reason: :recovered}}, 500
+      after
+        :telemetry.detach(handler_id)
+      end
+    end
+
+    test "the input that ends :lost counts towards recover_after" do
+      handler_id = "recover-count-#{:erlang.unique_integer([:positive])}"
+      test_pid = self()
+
+      :telemetry.attach(
+        handler_id,
+        [:bb, :estimator, :transition],
+        fn _event, _meas, metadata, _ -> send(test_pid, {:transition, metadata}) end,
+        nil
+      )
+
+      try do
+        start_supervised!({SlowRecoveryRobot, []})
+        estimator = BB.Process.whereis(SlowRecoveryRobot, :orientation)
+
+        send(estimator, :bb_estimator_lost_check)
+
+        for _ <- 1..2 do
+          {:ok, msg} = build_imu_message()
+          BB.publish(SlowRecoveryRobot, [:sensor, :base_link, :imu], msg)
+        end
+
+        :sys.get_state(estimator)
+
+        assert_received {:transition, %{from: :healthy, to: :lost}}
+        assert_received {:transition, %{from: :lost, to: :degraded, reason: :recovered}}
+        assert_received {:transition, %{from: :degraded, to: :healthy, reason: :recovered}}
       after
         :telemetry.detach(handler_id)
       end
