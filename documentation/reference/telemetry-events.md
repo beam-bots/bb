@@ -134,7 +134,7 @@ Command execution span.
 
 ### `[:bb, :estimator, :input]`
 
-Counter emitted each time a `BB.Estimator` server receives a message on one of its declared input paths.
+Counter emitted each time a `BB.Estimator` server receives an input message from a source, before the node and age checks.
 
 **Measurements:**
 
@@ -148,7 +148,7 @@ Counter emitted each time a `BB.Estimator` server receives a message on one of i
 |-----|------|-------------|
 | `robot` | `atom` | Robot module |
 | `estimator` | `atom` | The estimator's name (final atom in its path) |
-| `source_path` | `[atom]` | The pubsub path the message arrived on |
+| `source_path` | `[atom]` | The input source path; delivery need not use PubSub |
 
 ### `[:bb, :estimator, :output]`
 
@@ -171,7 +171,7 @@ Counter emitted each time a `BB.Estimator` server publishes an output message (o
 
 ### `[:bb, :estimator, :latency]`
 
-Duration from a driver-input message arriving to the estimator emitting its output(s). Useful for monitoring estimator performance and tuning `latency_budget`.
+Emitted for each output from `handle_input/2`. Records both callback execution time (`duration`, compared against `latency_budget`) and elapsed time from the driver message's capture timestamp to output emission (`input_to_output`). Outputs from other callbacks do not emit this event.
 
 **Measurements:**
 
@@ -204,8 +204,8 @@ Counter emitted when an input is rejected at intake, or a dispatch is dropped in
 |-----|------|-------------|
 | `robot` | `atom` | Robot module |
 | `estimator` | `atom` | The estimator's name |
-| `source_input` | `atom` | The input that triggered the drop (`nil` if not input-specific) |
-| `reason` | `atom` | `:sync_miss` (multi-input fan-in: an input missing, or older than `sync_tolerance`) or `:cross_node` (the envelope was stamped with another node) |
+| `source_input` | `atom` | The rejected input alias (`:parent` for a sensor-nested estimator) |
+| `reason` | `atom` | `:sync_miss` (an input missing, or timestamps separated by more than `sync_tolerance`), `:stale_input` (an envelope exceeds `max_input_age` at intake or fan-in), or `:cross_node` (the envelope was stamped with another node) |
 
 ### `[:bb, :estimator, :transition]`
 
@@ -225,7 +225,7 @@ Counter emitted on every health state transition. Fires whether or not an `on_*`
 | `estimator` | `atom` | The estimator's name |
 | `from` | `:healthy \| :degraded \| :lost` | Previous health state |
 | `to` | `:healthy \| :degraded \| :lost` | New health state |
-| `reason` | `atom` | `:latency_overrun`, `:sync_miss`, `:cross_node`, `:lost`, or `:recovered` |
+| `reason` | `atom` | `:latency_overrun`, `:stale_input`, `:sync_miss`, `:cross_node`, `:lost`, `:source_failed`, `:source_ended`, or `:recovered` |
 
 ## Diagnostic Events
 

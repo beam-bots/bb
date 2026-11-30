@@ -214,6 +214,8 @@ BB uses SI everywhere: rad/s for angular velocity, m/s² for linear acceleration
 
 ## Next steps
 
+- [Run an estimator on camera frames](https://hexdocs.pm/bb_camera/run-an-estimator-on-camera-frames.html) to consume frames through a camera source.
+
 - The [understanding-estimators](../topics/understanding-estimators.md) topic explains the design choices behind the behaviour and DSL — single vs multi-input, frame semantics, why the reply shape, where estimators sit in the supervision tree.
 - The [configure estimator health](../how-to/configure-estimator-health.md) how-to covers `latency_budget`, `lost_after`, and the `on_degraded`/`on_lost`/`on_recovered` command-as-policy mechanism.
 - The [`bb_estimator_ahrs`](https://github.com/beam-bots/bb_estimator_ahrs) sibling package is a real-world example: three IMU fusion algorithms (Madgwick, Mahony, Complementary), each implemented as a `BB.Estimator`. Skim the source for patterns to copy.

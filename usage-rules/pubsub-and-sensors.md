@@ -40,7 +40,10 @@ for you — you never write a `child_spec`. Publish readings under
 
 ```elixir
 def handle_info(:read, %{bb: %{robot: robot, path: path}} = state) do
-  {:ok, message} = BB.Message.Sensor.Range.new(:range, range: read_hardware())
+  {:ok, message} = BB.Message.Sensor.Range.new(:range,
+    range: read_hardware(), radiation_type: :ultrasound,
+    field_of_view: 0.26, min_range: 0.02, max_range: 4.0
+  )
   BB.PubSub.publish(robot, [:sensor | path], message)
   {:noreply, state}
 end
@@ -50,6 +53,16 @@ Build a payload with its module's generated `new/2` — `Module.new(frame_id,
 attrs)` validates against the payload schema and returns
 `{:ok, %BB.Message{}}`. The first argument is the frame id (an atom naming the
 coordinate frame, conventionally the sensor's own name).
+
+For a reading captured before message construction, use `BB.Message.new/4`
+with `:monotonic_time` and `:wall_time` in nanoseconds. Estimator input age and
+input-to-output latency use the envelope's capture time.
+
+Readings too large or fast for PubSub need a bounded delivery interface. A
+sensor selects that interface for its nested estimators with the optional
+`estimator_source/0` callback; `BB.Estimator.Source.PubSub` is the default.
+Camera frames use the demand interface in `bb_camera` and are never published
+by its hub. A `BB.Message` envelope does not imply PubSub delivery.
 
 ## Message naming
 

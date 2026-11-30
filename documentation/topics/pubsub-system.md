@@ -339,6 +339,15 @@ The PubSub system copies messages to each subscriber. For large payloads:
 - Publish only changed data
 - Compress if over network
 
+For streams too large or fast for fan-out, delivery needs demand and a bounded
+buffer. Sharing a large binary avoids copying its bytes, but every queued
+message still keeps that binary alive. The camera hub in
+[`bb_camera`](https://hexdocs.pm/bb_camera) keeps only the newest frame and
+hands it to each consumer when requested; it never publishes frames on PubSub.
+Estimators consume such streams through `BB.Estimator.Source`, selected by the
+sensor's `c:BB.Sensor.estimator_source/0`. See
+[Where inputs come from](understanding-estimators.md#where-inputs-come-from).
+
 ## Debugging
 
 ### See All Messages
