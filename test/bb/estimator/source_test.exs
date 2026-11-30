@@ -181,6 +181,20 @@ defmodule BB.Estimator.SourceTest do
     end
   end
 
+  defmodule TwoEstimatorRobot do
+    @moduledoc false
+    use BB
+
+    topology do
+      link :base_link do
+        sensor :imu, MySensor do
+          estimator :first, RecordingEstimator
+          estimator :second, RecordingEstimator
+        end
+      end
+    end
+  end
+
   @robots [
     RecordingRobot,
     GatedRobot,
@@ -188,7 +202,8 @@ defmodule BB.Estimator.SourceTest do
     LostRobot,
     OnLostRobot,
     PubSubRobot,
-    GivingUpRobot
+    GivingUpRobot,
+    TwoEstimatorRobot
   ]
 
   setup do
@@ -421,6 +436,29 @@ defmodule BB.Estimator.SourceTest do
       new_group = sensor_group(GivingUpRobot, :base_link, :eye)
       assert new_group != group
       await_started()
+    end
+
+    test "an estimator crash restarts only that estimator" do
+      start_supervised!(TwoEstimatorRobot)
+      first = BB.Process.whereis(TwoEstimatorRobot, :first)
+      second = BB.Process.whereis(TwoEstimatorRobot, :second)
+      sensor = BB.Process.whereis(TwoEstimatorRobot, :imu)
+      first_monitor = Process.monitor(first)
+
+      Process.exit(first, :kill)
+      assert_receive {:DOWN, ^first_monitor, :process, ^first, :killed}
+
+      # The estimators' supervisor restarts `:first` while handling its exit,
+      # so a call to it lands after the replacement has started.
+      TwoEstimatorRobot
+      |> sensor_group(:base_link, :imu)
+      |> child_pid(:estimators)
+      |> :sys.get_state()
+
+      new_first = BB.Process.whereis(TwoEstimatorRobot, :first)
+      assert is_pid(new_first) and new_first != first
+      assert BB.Process.whereis(TwoEstimatorRobot, :second) == second
+      assert BB.Process.whereis(TwoEstimatorRobot, :imu) == sensor
     end
 
     test "the restarted estimator subscribes once the new sensor is running" do

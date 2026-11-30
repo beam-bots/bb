@@ -127,7 +127,7 @@ end
 
 Robot-level sensors and controllers are grouped under their own subsystem supervisors (`SensorSupervisor`, `ControllerSupervisor`) which sit under the topology supervisor alongside the link tree.
 
-A sensor with estimators nested inside it - at robot level or in the topology - is wrapped in a `SensorEstimatorSupervisor` with strategy `:rest_for_one`, the sensor first, so a sensor crash restarts its estimators after it. See [Understanding Estimators](understanding-estimators.md#where-estimators-sit-in-supervision).
+A sensor with estimators nested inside it - at robot level or in the topology - is wrapped in a `SensorEstimatorSupervisor` with strategy `:rest_for_one`: the sensor first, then a `:one_for_one` supervisor holding its estimators. A sensor crash restarts its estimators after it, and an estimator crash restarts only that estimator. See [Understanding Estimators](understanding-estimators.md#where-estimators-sit-in-supervision).
 
 ## The Runtime Process
 

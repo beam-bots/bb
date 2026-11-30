@@ -29,7 +29,8 @@ defmodule BB.Supervisor do
           ├── LinkSensor (link sensors)
           ├── BB.SensorEstimatorSupervisor(:imu, :rest_for_one)
           │   ├── ImuSensor (a sensor with nested estimators)
-          │   └── ImuEstimator
+          │   └── estimators (:one_for_one)
+          │       └── ImuEstimator
           └── BB.JointSupervisor(:shoulder, :one_for_one)
               ├── JointSensor
               ├── JointActuator
