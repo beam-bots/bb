@@ -441,8 +441,10 @@ defmodule BB.Estimator.Server do
           %{state | consecutive_ok: new_count}
         end
 
+      # The input that ends `:lost` is itself in budget, so it counts towards
+      # `recover_after`. Set after the transition, which zeroes the count.
       :lost ->
-        transition_to(%{state | consecutive_ok: 1}, :degraded, :recovered, nil)
+        %{transition_to(state, :degraded, :recovered, nil) | consecutive_ok: 1}
     end
   end
 
