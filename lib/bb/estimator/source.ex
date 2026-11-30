@@ -20,12 +20,11 @@ defmodule BB.Estimator.Source do
   PubSub, makes `c:request/1` a no-op.
 
   The server requests again only for an input, a `:spent` event or a
-  `{:failed, reason}` event, so a source
-  must tell the message that answers a request from one that merely
-  accompanies it. Requesting on a message that arrives alongside an input -
-  ahead of it in the mailbox - would leave a second request outstanding by the
-  time the input is dispatched, and the estimator would be handed an input it
-  hadn't yet asked for.
+  `{:failed, reason}` event, so a source must tell the message that answers a
+  request from one that merely accompanies it. Requesting on a message that
+  arrives alongside an input - ahead of it in the mailbox - would leave a
+  second request outstanding by the time the input is dispatched, and the
+  estimator would be handed an input it hadn't yet asked for.
   """
 
   @typedoc "Whatever a source needs to recognise its own messages. Opaque to the server."
