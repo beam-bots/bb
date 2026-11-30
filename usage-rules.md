@@ -44,7 +44,9 @@ Consult the focused rules for the area you are working in:
 | `bb:actuators` | Commanding motion; joint-space vs motor-space |
 | `bb:kinematics` | Forward kinematics and inverse kinematics |
 | `bb:parameters` | Runtime-adjustable configuration and bridges |
+| `bb:estimators` | Deriving state from sensor streams: inputs, health, supervision |
 | `bb:simulation` | Running a robot without hardware |
+| `bb:testing` | Event-driven tests and the test doubles `bb` ships |
 | `bb:anti-patterns` | The mistakes assistants make most often |
 
 Pull them into your project with `mix usage_rules.sync <file> bb:all`.
