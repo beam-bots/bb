@@ -11,6 +11,12 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.34.1](https://github.com/beam-bots/bb/compare/v0.34.0...v0.34.1) (2026-11-30)
+
+
+* docs: Update usage-rules to reflect new framework features.
+
+
 ## [v0.34.0](https://github.com/beam-bots/bb/compare/v0.33.2...v0.34.0) (2026-11-30)
 ### Breaking Changes:
 
