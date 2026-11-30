@@ -11,6 +11,19 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.34.0](https://github.com/beam-bots/bb/compare/v0.33.2...v0.34.0) (2026-11-30)
+### Breaking Changes:
+
+* estimator: pluggable estimator input sources, sensor-nested supervision and message capture times (#338) by James Harton
+
+
+
+### Bug Fixes:
+
+* estimator: count the input that ends `:lost` towards `recover_after` (#339) by James Harton
+
+* estimator: stop handing the robot's `:simulation` option to estimators (#337) by James Harton
+
 ## [v0.33.2](https://github.com/beam-bots/bb/compare/v0.33.1...v0.33.2) (2026-11-24)
 
 
