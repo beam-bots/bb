@@ -40,8 +40,7 @@ defmodule BB.SensorSupervisor do
             robot_module,
             estimator,
             sensor_path,
-            sensor.name,
-            opts
+            sensor.name
           )
         end)
       end)

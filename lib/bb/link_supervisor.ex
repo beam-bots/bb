@@ -67,15 +67,14 @@ defmodule BB.LinkSupervisor do
             robot_module,
             estimator,
             sensor_path,
-            sensor.name,
-            opts
+            sensor.name
           )
         end)
       end)
 
     estimator_children =
       Enum.map(link.estimators, fn estimator ->
-        Wiring.link_nested_child_spec(robot_module, estimator, link_path, opts)
+        Wiring.link_nested_child_spec(robot_module, estimator, link_path)
       end)
 
     joint_children =
