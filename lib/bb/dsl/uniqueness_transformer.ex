@@ -4,13 +4,19 @@
 
 defmodule BB.Dsl.UniquenessTransformer do
   @moduledoc """
-  Validates that all entity names are globally unique across the robot.
+  Validates that entity names don't collide.
 
-  This includes links, joints, sensors, actuators, controllers, and bridges - all
-  entities that get registered in the process registry. Commands are not included
-  since they're not registered processes.
+  Links, joints, sensors, actuators, controllers and bridges are all registered
+  in the robot's process registry by name, so their names must be unique across
+  the whole robot. Commands are not included since they're not registered
+  processes.
+
+  Parameters and parameter groups are not processes; they are addressed by their
+  full path (`[:config, :shoulder_pid, :kp]`). Their names only need to be unique
+  among their siblings, so that no two of them share a path.
   """
   use Spark.Dsl.Transformer
+  alias BB.Dsl.{Bridge, Param, ParamGroup}
   alias Spark.Dsl.Transformer
   alias Spark.Error.DslError
 
@@ -27,13 +33,26 @@ defmodule BB.Dsl.UniquenessTransformer do
   @doc false
   @impl true
   def transform(dsl) do
+    with :ok <- validate_registered_names(dsl),
+         :ok <- validate_parameter_paths(dsl) do
+      {:ok, dsl}
+    end
+  end
+
+  defp validate_registered_names(dsl) do
+    bridges =
+      dsl
+      |> Transformer.get_entities([:parameters])
+      |> Enum.filter(&is_struct(&1, Bridge))
+
     names =
-      [[:sensors], [:controllers], [:topology], [:parameters]]
+      [[:sensors], [:controllers], [:topology]]
       |> Enum.reduce(%{}, fn path, names ->
         dsl
         |> Transformer.get_entities(path)
         |> retrieve_names(path, names)
       end)
+      |> then(&retrieve_names(bridges, [:parameters], &1))
 
     dupes =
       names
@@ -44,7 +63,7 @@ defmodule BB.Dsl.UniquenessTransformer do
       end)
 
     if Enum.empty?(dupes) do
-      {:ok, dsl}
+      :ok
     else
       dupes =
         dupes
@@ -67,6 +86,46 @@ defmodule BB.Dsl.UniquenessTransformer do
          """
        )}
     end
+  end
+
+  defp validate_parameter_paths(dsl) do
+    dupes =
+      dsl
+      |> Transformer.get_entities([:parameters])
+      |> parameter_paths([])
+      |> Enum.frequencies()
+      |> Enum.filter(fn {_path, count} -> count > 1 end)
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.sort()
+
+    if Enum.empty?(dupes) do
+      :ok
+    else
+      {:error,
+       DslError.exception(
+         module: Transformer.get_persisted(dsl, :module),
+         path: [:parameters],
+         message: """
+         Parameters or parameter groups with duplicate paths found:
+
+         #{Enum.map_join(dupes, "\n", &" - `#{inspect(&1)}`")}
+         """
+       )}
+    end
+  end
+
+  defp parameter_paths(entities, prefix) do
+    Enum.flat_map(entities, fn
+      %Param{name: name} ->
+        [prefix ++ [name]]
+
+      %ParamGroup{name: name} = group ->
+        path = prefix ++ [name]
+        [path | parameter_paths(group.params ++ group.groups, path)]
+
+      _bridge ->
+        []
+    end)
   end
 
   # `Localize.Unit` and `Decimal` structs carry a `:name` field that is not a
