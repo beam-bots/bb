@@ -263,6 +263,12 @@ defmodule BB.Motion do
   must move together. Each target is solved independently and all actuator
   commands are sent together.
 
+  Each target commands only the joints in its own chain, from `:source_link`
+  down to the target link, so a solver's answer for joints elsewhere in the
+  robot is ignored. Where two chains share a joint below `:source_link`, that
+  joint is sent one target's solution and which one is unspecified, so choose
+  targets whose chains don't overlap.
+
   If any target fails to solve, the operation stops and returns an error
   with information about which target failed. Targets solved before the
   failure are included in the results.
@@ -331,9 +337,10 @@ defmodule BB.Motion do
     with {:ok, results} <- solve_only_multi(robot_or_context, targets, opts) do
       delivery = Keyword.get(opts, :delivery, :pubsub)
       actuator_opts = extract_actuator_opts(opts)
+      source_link = Keyword.fetch!(opts, :source_link)
       {robot_module, robot, _robot_state} = extract_context(robot_or_context)
 
-      all_positions = merge_all_positions(results)
+      all_positions = merge_chain_positions(robot, source_link, results)
 
       case send_positions_to_actuators(
              robot_module,
@@ -413,9 +420,13 @@ defmodule BB.Motion do
     end)
   end
 
-  defp merge_all_positions(results) do
-    Enum.reduce(results, %{}, fn {_link, {:ok, positions, _meta}}, acc ->
-      Map.merge(acc, positions)
+  # Solvers may answer for every joint in the robot, leaving those outside the
+  # chain at their current values. Merging those would let one limb's
+  # unchanged joints overwrite another limb's solution.
+  defp merge_chain_positions(robot, source_link, results) do
+    Enum.reduce(results, %{}, fn {target_link, {:ok, positions, _meta}}, acc ->
+      {:ok, chain} = BB.Robot.path_between(robot, source_link, target_link)
+      Map.merge(acc, Map.take(positions, chain))
     end)
   end
 
