@@ -15,44 +15,42 @@ defmodule BB.Motion.Tracker do
 
   ## Implementing a Tracker
 
-  Trackers are typically GenServers that:
-  1. Run a periodic solve loop at a configurable rate
-  2. Accept target updates via `update_target/2`
-  3. Send actuator commands on each successful solve
-  4. Report status including tracking error and solve statistics
+  A tracker is a process, so every callback but `c:start_link/1` takes the
+  tracker as a `t:GenServer.server/0` - a pid or a registered name. A tracker
+  typically:
 
-  ## Callbacks
+  1. Runs a periodic solve loop at a configurable rate (see `BB.Loop`)
+  2. Accepts target updates via `c:update_target/2`
+  3. Sends actuator commands on each successful solve
+  4. Reports status including tracking error and solve statistics
 
-  - `start_tracking/5` - Begin tracking a target link
-  - `update_target/2` - Update the current target position
-  - `status/1` - Get current tracking status
-  - `stop_tracking/2` - Stop tracking and optionally return final positions
-
-  ## Example Implementation
-
-  See `BB.IK.FABRIK.Tracker` for a reference implementation.
+  `BB.IK.FABRIK.Tracker` (in `bb_ik_fabrik`) and `BB.IK.DLS.Tracker` (in
+  `bb_ik_dls`) are the reference implementations.
 
   ## Usage Pattern
 
+      alias BB.Math.Vec3
+
       # Start tracking
-      {:ok, tracker} = BB.IK.FABRIK.Tracker.start_link(
-        robot: MyRobot,
-        target_link: :gripper,
-        initial_target: {0.3, 0.2, 0.1},
-        update_rate: 30
-      )
+      {:ok, tracker} =
+        BB.IK.FABRIK.Tracker.start_link(
+          robot: MyRobot,
+          target_link: :gripper,
+          source_link: :base_link,
+          initial_target: Vec3.new(0.3, 0.2, 0.1),
+          update_rate: 30
+        )
 
       # Update target from vision callback
-      BB.IK.FABRIK.Tracker.update_target(tracker, new_target)
+      :ok = BB.IK.FABRIK.Tracker.update_target(tracker, Vec3.new(0.35, 0.25, 0.15))
 
       # Check status
-      %{residual: 0.001, tracking: true} = BB.IK.FABRIK.Tracker.status(tracker)
+      %{residual: residual, tracking: true} = BB.IK.FABRIK.Tracker.status(tracker)
 
       # Stop and get final positions
-      {:ok, positions} = BB.IK.FABRIK.Tracker.stop(tracker)
+      {:ok, positions} = BB.IK.FABRIK.Tracker.stop(tracker, [])
   """
 
-  @type tracker_state :: term()
   @type target :: BB.IK.Solver.target()
   @type positions :: BB.IK.Solver.positions()
 
@@ -66,46 +64,38 @@ defmodule BB.Motion.Tracker do
         }
 
   @doc """
-  Start tracking a target link.
+  Start a tracker process.
 
   ## Options
 
   Required:
-  - `:robot` - Robot module or struct
+  - `:robot` - Robot module
   - `:target_link` - Name of the link to track
-  - `:initial_target` - Starting target position
+  - `:source_link` - The link the chain starts at. No default, for the same
+    reason `c:BB.IK.Solver.solve/6` has none
+  - `:initial_target` - Starting target
 
   Optional:
   - `:update_rate` - Solve frequency in Hz (default: 20)
   - `:delivery` - Actuator command delivery mode (default: `:direct`)
+  - `:timeout` - How long to wait for each actuator under `delivery: :pubsub`,
+    in milliseconds
   - `:max_iterations` - Maximum solver iterations per update
-  - `:tolerance` - Convergence tolerance
+  - `:tolerance` - Convergence tolerance in metres
+  - `:respect_limits` - Whether to clamp to joint limits
+  - `:name` - Name to register the tracker process under
 
-  ## Returns
-
-  - `{:ok, state}` - Tracking started
-  - `{:error, reason}` - Failed to start
+  A tracker may accept options specific to its solver as well.
   """
-  @callback start_tracking(
-              robot :: module() | BB.Robot.t(),
-              robot_state :: BB.Robot.State.t(),
-              target_link :: atom(),
-              initial_target :: target(),
-              opts :: keyword()
-            ) :: {:ok, tracker_state()} | {:error, term()}
+  @callback start_link(opts :: keyword()) :: GenServer.on_start()
 
   @doc """
-  Update the current target position.
+  Update the current target.
 
-  The tracker will solve for the new target on its next update cycle.
-
-  ## Returns
-
-  - `{:ok, state}` - Target updated
-  - `{:error, reason}` - Update failed (e.g., tracker stopped)
+  Returns once the tracker holds the new target, which its next solve aims
+  for.
   """
-  @callback update_target(state :: tracker_state(), target :: target()) ::
-              {:ok, tracker_state()} | {:error, term()}
+  @callback update_target(tracker :: GenServer.server(), target :: target()) :: :ok
 
   @doc """
   Get current tracking status.
@@ -114,16 +104,16 @@ defmodule BB.Motion.Tracker do
 
   Status map containing:
   - `tracking` - Whether actively tracking
-  - `target` - Current target position
-  - `residual` - Distance from end-effector to target
-  - `iterations` - Solver iterations on last update
-  - `update_rate` - Current update frequency
-  - `last_update` - Timestamp of last successful solve
+  - `target` - Current target
+  - `residual` - Distance from end-effector to target after the last solve
+  - `iterations` - Solver iterations on the last solve
+  - `update_rate` - Solve frequency in Hz
+  - `last_update` - Timestamp of the last successful solve
   """
-  @callback status(state :: tracker_state()) :: status()
+  @callback status(tracker :: GenServer.server()) :: status()
 
   @doc """
-  Stop tracking.
+  Stop tracking, ending the tracker process.
 
   ## Options
 
@@ -131,9 +121,8 @@ defmodule BB.Motion.Tracker do
 
   ## Returns
 
-  - `{:ok, positions}` - Final joint positions
-  - `{:error, reason}` - Stop failed
+  `{:ok, positions}` - the joint positions the last solve arrived at, or an
+  empty map if no solve succeeded.
   """
-  @callback stop_tracking(state :: tracker_state(), opts :: keyword()) ::
-              {:ok, positions()} | {:error, term()}
+  @callback stop(tracker :: GenServer.server(), opts :: keyword()) :: {:ok, positions()}
 end
