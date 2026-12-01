@@ -172,7 +172,7 @@ Add Beam Bots to your dependencies:
 ```elixir
 def deps do
   [
-    {:bb, "~> 0.1"}
+    {:bb, "~> 0.34"}
   ]
 end
 ```
