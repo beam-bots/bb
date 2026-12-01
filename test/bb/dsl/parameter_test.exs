@@ -662,4 +662,132 @@ defmodule BB.Dsl.ParameterTest do
       assert %Spark.Options.ValidationError{} = reason
     end
   end
+
+  describe "name uniqueness" do
+    defmodule PidController do
+      @moduledoc false
+      use BB.Controller
+
+      @impl BB.Controller
+      def init(opts), do: {:ok, opts}
+    end
+
+    test "a parameter group may share a name with a controller" do
+      defmodule GroupNamedLikeController do
+        @moduledoc false
+        use BB
+
+        controllers do
+          controller :shoulder_pid, PidController
+        end
+
+        parameters do
+          group :config do
+            group :shoulder_pid do
+              param :kp, type: :float, default: 1.0
+            end
+          end
+        end
+
+        topology do
+          link :base_link
+        end
+      end
+
+      assert [{[:config, :shoulder_pid, :kp], _}] =
+               GroupNamedLikeController.__bb_parameter_schema__()
+    end
+
+    test "the same parameter name may appear in different groups" do
+      defmodule SameParamInTwoGroups do
+        @moduledoc false
+        use BB
+
+        parameters do
+          group :config do
+            group :shoulder_pid do
+              param :kp, type: :float, default: 1.0
+            end
+
+            group :elbow_pid do
+              param :kp, type: :float, default: 2.0
+            end
+          end
+        end
+
+        topology do
+          link :base_link
+        end
+      end
+
+      assert [{[:config, :elbow_pid, :kp], 2.0}, {[:config, :shoulder_pid, :kp], 1.0}] =
+               Enum.sort(SameParamInTwoGroups.__bb_default_parameters__())
+    end
+
+    test "rejects two parameters with the same name in the same group" do
+      assert_raise Spark.Error.DslError, ~r/duplicate paths.*\[:pid, :kp\]/s, fn ->
+        defmodule DuplicateSiblingParams do
+          @moduledoc false
+          use BB
+
+          parameters do
+            group :pid do
+              param :kp, type: :float
+              param :kp, type: :float
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+      end
+    end
+
+    test "rejects two groups with the same name in the same parent" do
+      assert_raise Spark.Error.DslError, ~r/duplicate paths.*\[:config\]/s, fn ->
+        defmodule DuplicateSiblingGroups do
+          @moduledoc false
+          use BB
+
+          parameters do
+            group :config do
+              param :a, type: :float
+            end
+
+            group :config do
+              param :b, type: :float
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+      end
+    end
+
+    test "rejects a parameter and a group with the same name in the same parent" do
+      assert_raise Spark.Error.DslError, ~r/duplicate paths.*\[:pid, :gains\]/s, fn ->
+        defmodule ParamAndGroupSameName do
+          @moduledoc false
+          use BB
+
+          parameters do
+            group :pid do
+              param :gains, type: :float
+
+              group :gains do
+                param :kp, type: :float
+              end
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+      end
+    end
+  end
 end
