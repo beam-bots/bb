@@ -38,11 +38,13 @@ iex> positions = %{
 ...>   tilt_joint: :math.pi() / 6
 ...> }
 
-iex> {x, y, z} = Kinematics.link_position(robot, positions, :camera_link)
-{0.021213203435596423, 0.021213203435596423, 0.10598076211353316}
+iex> Kinematics.link_position(robot, positions, :camera_link)
+{0.0, 0.0, 0.08}
 ```
 
-The result is in metres, relative to the base link's origin.
+The result is an `{x, y, z}` tuple in metres, relative to the base link's origin.
+
+A link's position is the position of its frame's origin, which sits on the joint that moves it. `:camera_link`'s origin is on the tilt axis, which is directly above the pan axis, so it stays at (0, 0, 0.08) whatever the joint angles. The joints change which way the camera faces. To see that, look at its orientation, or at a point on the camera away from its origin. Both are covered below.
 
 Positions are in **radians** for revolute joints and **metres** for prismatic joints.
 
@@ -57,47 +59,59 @@ iex> configurations = BB.Robot.Runtime.configurations(MyRobot.Robot)
 %{pan_joint: 0.0, tilt_joint: 0.0}
 
 iex> robot = MyRobot.Robot.robot()
-iex> {x, y, z} = Kinematics.link_position(robot, configurations, :camera_link)
+iex> Kinematics.link_position(robot, configurations, :camera_link)
+{0.0, 0.0, 0.08}
 ```
 
 The Runtime maintains joint positions based on sensor feedback. See [Commands and State Machine](05-commands.md) for how sensors update positions.
 
 ## Getting the Full Transform
 
-For orientation as well as position, get the full 4x4 transform:
+For orientation as well as position, get the link's full transform, a `BB.Math.Transform`:
 
 ```elixir
-iex> positions = %{pan_joint: :math.pi() / 4, tilt_joint: 0.0}
+iex> positions = %{pan_joint: :math.pi() / 4, tilt_joint: :math.pi() / 6}
 iex> transform = Kinematics.forward_kinematics(robot, positions, :camera_link)
-#Nx.Tensor<
-  f64[4][4]
-  ...
->
+%BB.Math.Transform{
+  m: {0.6123724356957946, -0.7071067811865475, 0.35355339059327373, 0.0,
+   0.6123724356957945, 0.7071067811865476, 0.3535533905932737, 0.0,
+   -0.49999999999999994, 8.203578021122312e-18, 0.8660254037844387, 0.08, 0.0,
+   0.0, 0.0, 1.0}
+}
 ```
 
 Extract components:
 
 ```elixir
-iex> alias BB.Math.Transform
+iex> alias BB.Math.{Transform, Vec3}
 
 # Get position
-iex> {x, y, z} = Transform.get_translation(transform)
+iex> Transform.get_translation(transform)
+BB.Math.Vec3.new(0.0, 0.0, 0.08)
 
-# Get rotation matrix (3x3)
+# Get rotation matrix (3x3 Nx tensor)
 iex> rotation = Transform.get_rotation(transform)
 ```
+
+`Transform.apply_to_point/2` takes a point in the link's frame and returns where it is in the base frame. The camera's box is 5 cm long in X, so its lens is 2.5 cm in front of the link's origin:
+
+```elixir
+iex> Transform.apply_to_point(transform, Vec3.new(0.025, 0.0, 0.0))
+BB.Math.Vec3.new(0.015309310892394866, 0.015309310892394862, 0.0675)
+```
+
+The pan has turned the lens 45° towards Y, and the tilt has pointed it 30° down.
 
 ## All Link Transforms
 
 Compute transforms for every link at once:
 
 ```elixir
-iex> positions = %{pan_joint: :math.pi() / 4, tilt_joint: :math.pi() / 6}
 iex> transforms = Kinematics.all_link_transforms(robot, positions)
 %{
-  base_link: #Nx.Tensor<...>,
-  pan_link: #Nx.Tensor<...>,
-  camera_link: #Nx.Tensor<...>
+  base_link: %BB.Math.Transform{...},
+  pan_link: %BB.Math.Transform{...},
+  camera_link: %BB.Math.Transform{...}
 }
 ```
 
@@ -108,44 +122,59 @@ This is more efficient than calling `forward_kinematics/3` multiple times.
 Transforms are 4x4 homogeneous matrices. Here are common operations:
 
 ```elixir
-alias BB.Math.Transform
+alias BB.Math.{Transform, Vec3}
 
 # Identity transform (no translation, no rotation)
 identity = Transform.identity()
 
 # Create from position
-t1 = Transform.from_translation(0.1, 0.0, 0.5)
+t1 = Transform.translation(Vec3.new(0.1, 0.0, 0.5))
 
 # Create rotation around Z axis
-t2 = Transform.from_rotation_z(:math.pi() / 4)
+t2 = Transform.rotation_z(:math.pi() / 4)
 
-# Compose transforms (apply t2 then t1)
+# Compose transforms: the matrix product t1 · t2, so t2 is applied to a point first
 combined = Transform.compose(t1, t2)
 
 # Invert a transform
 inverse = Transform.inverse(transform)
 ```
 
-> **For Roboticists:** These are standard SE(3) operations. The transforms follow the DH convention internally but are exposed through a cleaner API.
+Applying `combined` to a point rotates it 45° about Z, then moves it by (0.1, 0, 0.5):
+
+```elixir
+iex> Transform.apply_to_point(combined, Vec3.new(1.0, 0.0, 0.0))
+BB.Math.Vec3.new(0.8071067811865476, 0.7071067811865475, 0.5)
+```
+
+> **For Roboticists:** These are standard SE(3) operations on homogeneous transforms. Each joint's transform comes from its `origin` and `axis`, as in URDF.
 
 ## Practical Example: Sweeping Joint Angles
 
-Here's a complete example that tracks the camera position as we sweep through joint angles:
+Here's a complete example that tracks the camera's lens as we sweep the pan joint:
 
 ```elixir
 defmodule KinematicsDemo do
+  alias BB.Math.{Transform, Vec3}
   alias BB.Robot.Kinematics
 
+  @lens Vec3.new(0.025, 0.0, 0.0)
+
   def sweep_pan(robot) do
-    # Sweep pan joint from -90° to +90°
-    for angle <- -90..90//10 do
+    for angle <- -90..90//30 do
       radians = angle * :math.pi() / 180
       positions = %{pan_joint: radians, tilt_joint: 0.0}
 
-      {x, y, z} = Kinematics.link_position(robot, positions, :camera_link)
-      IO.puts("Pan #{angle}°: x=#{Float.round(x, 3)}, y=#{Float.round(y, 3)}, z=#{Float.round(z, 3)}")
+      lens =
+        robot
+        |> Kinematics.forward_kinematics(positions, :camera_link)
+        |> Transform.apply_to_point(@lens)
+
+      IO.puts("Pan #{angle}°: x=#{round_mm(lens.x)}, y=#{round_mm(lens.y)}, z=#{round_mm(lens.z)}")
     end
   end
+
+  defp round_mm(metres), do: Float.round(metres, 3)
 end
 
 # Run it
@@ -156,12 +185,13 @@ KinematicsDemo.sweep_pan(robot)
 Output:
 
 ```
-Pan -90°: x=-0.03, y=0.0, z=0.08
-Pan -80°: x=-0.03, y=0.005, z=0.08
-...
-Pan 0°: x=0.0, y=0.03, z=0.08
-...
-Pan 90°: x=0.03, y=0.0, z=0.08
+Pan -90°: x=0.0, y=-0.025, z=0.08
+Pan -60°: x=0.013, y=-0.022, z=0.08
+Pan -30°: x=0.022, y=-0.012, z=0.08
+Pan 0°: x=0.025, y=0.0, z=0.08
+Pan 30°: x=0.022, y=0.012, z=0.08
+Pan 60°: x=0.013, y=0.022, z=0.08
+Pan 90°: x=0.0, y=0.025, z=0.08
 ```
 
 ## Unit Conventions

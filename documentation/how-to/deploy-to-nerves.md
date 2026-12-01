@@ -50,7 +50,7 @@ Or manually add to `mix.exs`:
 defp deps do
   [
     # ... existing deps ...
-    {:bb_servo_pca9685, "~> 0.1"}
+    {:bb_servo_pca9685, "~> 0.10"}
   ]
 end
 ```

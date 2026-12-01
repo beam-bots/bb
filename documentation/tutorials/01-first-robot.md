@@ -45,7 +45,7 @@ If you prefer to create the module manually, add Beam Bots to your dependencies:
 # mix.exs
 def deps do
   [
-    {:bb, "~> 0.1"}
+    {:bb, "~> 0.34"}
   ]
 end
 ```
