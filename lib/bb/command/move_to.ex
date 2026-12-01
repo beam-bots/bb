@@ -94,7 +94,6 @@ defmodule BB.Command.MoveTo do
   use BB.Command
 
   alias BB.Error.Invalid.Command, as: InvalidCommand
-  alias BB.Math.Vec3
   alias BB.Message.Geometry.Point3D
   alias BB.Motion
 
@@ -140,6 +139,7 @@ defmodule BB.Command.MoveTo do
          {:ok, solver} <- fetch_required(goal, :solver),
          {:ok, source_link} <- fetch_required(goal, :source_link) do
       opts = build_opts(goal, source_link, solver)
+      targets = Map.new(targets, fn {link, target} -> {link, normalize_target(target)} end)
 
       Motion.move_to_multi(context, targets, opts)
     end
@@ -170,6 +170,12 @@ defmodule BB.Command.MoveTo do
     |> Keyword.reject(fn {_k, v} -> is_nil(v) end)
   end
 
-  defp normalize_target(%Vec3{} = target), do: target
+  # A `Point3D` payload is accepted as a position; every other target form goes
+  # to `BB.Motion` as given.
   defp normalize_target(%Point3D{} = point), do: Point3D.to_vec3(point)
+
+  defp normalize_target({%Point3D{} = point, orientation}),
+    do: {Point3D.to_vec3(point), orientation}
+
+  defp normalize_target(target), do: target
 end
