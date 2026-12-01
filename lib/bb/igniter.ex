@@ -79,20 +79,17 @@ if Code.ensure_loaded?(Igniter) do
     `param ...` declarations) as a string.
 
     The `parameters` section and intermediate groups are created as needed.
-    Idempotent: if the full group path already exists, the body is not added a
-    second time (so manually-edited param contents are preserved).
+    Groups which already exist along the path are reused, so installers sharing
+    a parent group (e.g. `[:config, :feetech]` and `[:config, :shoulder_pid]`)
+    end up with a single `group :config`. Idempotent: if the full group path
+    already exists, the body is not added a second time (so manually-edited
+    param contents are preserved).
     """
     @spec add_param_group(Igniter.t(), module(), [atom(), ...], String.t()) :: Igniter.t()
     def add_param_group(igniter, robot_module, group_path, body_code)
         when is_list(group_path) and group_path != [] do
-      code = wrap_in_groups(group_path, body_code)
-
       Spark.Igniter.update_dsl(igniter, robot_module, [{:section, :parameters}], nil, fn zipper ->
-        if group_path_exists?(zipper, group_path) do
-          {:ok, zipper}
-        else
-          {:ok, Common.add_code(zipper, code)}
-        end
+        add_missing_groups(zipper, group_path, body_code)
       end)
     end
 
@@ -241,52 +238,33 @@ if Code.ensure_loaded?(Igniter) do
 
     defp add_named_dsl_entity(igniter, robot_module, section, entity, name, code) do
       Spark.Igniter.update_dsl(igniter, robot_module, [{:section, section}], nil, fn zipper ->
-        if entity_with_name_exists?(zipper, entity, name) do
-          {:ok, zipper}
-        else
-          {:ok, Common.add_code(zipper, code)}
+        case find_named_entity(zipper, entity, name) do
+          {:ok, _entity_zipper} -> {:ok, zipper}
+          :error -> {:ok, Common.add_code(zipper, code)}
         end
       end)
     end
 
-    defp entity_with_name_exists?(zipper, entity, name) do
-      case Function.move_to_function_call_in_current_scope(
-             zipper,
-             entity,
-             [2, 3],
-             &Function.argument_equals?(&1, 0, name)
-           ) do
-        {:ok, _} -> true
-        _ -> false
-      end
-    end
+    defp add_missing_groups(zipper, [], _body_code), do: {:ok, zipper}
 
-    defp group_path_exists?(_zipper, []), do: true
-
-    defp group_path_exists?(zipper, [name | rest]) do
-      with {:ok, group_zipper} <-
-             Function.move_to_function_call_in_current_scope(
-               zipper,
-               :group,
-               [2, 3],
-               &Function.argument_equals?(&1, 0, name)
-             ),
+    defp add_missing_groups(zipper, [name | rest] = group_path, body_code) do
+      with {:ok, group_zipper} <- find_named_entity(zipper, :group, name),
            {:ok, group_body} <- Common.move_to_do_block(group_zipper) do
-        group_path_exists?(group_body, rest)
+        add_missing_groups(group_body, rest, body_code)
       else
-        _ -> false
+        :error -> {:ok, Common.add_code(zipper, wrap_in_groups(group_path, body_code))}
       end
     end
 
     defp descend_to_link_body(zipper, [name]) do
-      case find_named_link(zipper, name) do
+      case find_named_entity(zipper, :link, name) do
         {:ok, link_zipper} -> Common.move_to_do_block(link_zipper)
         :error -> :error
       end
     end
 
     defp descend_to_link_body(zipper, [name | rest]) do
-      with {:ok, link_zipper} <- find_named_link(zipper, name),
+      with {:ok, link_zipper} <- find_named_entity(zipper, :link, name),
            {:ok, body_zipper} <- Common.move_to_do_block(link_zipper) do
         descend_to_link_body(body_zipper, rest)
       else
@@ -294,14 +272,14 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
-    defp find_named_link(zipper, name) do
+    defp find_named_entity(zipper, entity, name) do
       case Function.move_to_function_call_in_current_scope(
              zipper,
-             :link,
+             entity,
              [2, 3],
              &Function.argument_equals?(&1, 0, name)
            ) do
-        {:ok, link_zipper} -> {:ok, link_zipper}
+        {:ok, entity_zipper} -> {:ok, entity_zipper}
         _ -> :error
       end
     end
