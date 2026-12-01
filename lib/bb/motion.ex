@@ -34,32 +34,39 @@ defmodule BB.Motion do
 
   ## Examples
 
+      alias BB.Math.Vec3
+
       # Single target
-      case BB.Motion.move_to(MyRobot, :gripper, {0.3, 0.2, 0.1},
+      target = Vec3.new(0.3, 0.2, 0.1)
+
+      case BB.Motion.move_to(MyRobot, :gripper, target,
              source_link: :base_link, solver: BB.IK.FABRIK) do
-        {:ok, meta} -> IO.puts("Reached target in \#{meta.iterations} iterations")
+        {:ok, meta} -> IO.puts("Solved in \#{meta.iterations} iterations")
         {:error, %{class: :kinematics} = error} -> IO.puts("Failed: \#{Exception.message(error)}")
       end
 
       # Multiple targets (for gait, coordinated motion)
-      targets = %{left_foot: {0.1, 0.0, 0.0}, right_foot: {-0.1, 0.0, 0.0}}
+      targets = %{left_foot: Vec3.new(0.1, 0.0, 0.0), right_foot: Vec3.new(-0.1, 0.0, 0.0)}
       case BB.Motion.move_to_multi(MyRobot, targets,
              source_link: :body, solver: BB.IK.FABRIK) do
-        {:ok, results} -> IO.puts("All targets reached")
+        {:ok, results} -> IO.puts("All targets solved")
         {:error, error} -> IO.puts("Failed: \#{Exception.message(error)}")
       end
 
-      # In a custom command handler
-      def handle_command(%{target: target}, context) do
-        case BB.Motion.move_to(context, :gripper, target,
-               source_link: :base_link, solver: BB.IK.FABRIK) do
-          {:ok, meta} -> {:ok, %{residual: meta.residual}}
-          {:error, error} -> {:error, error}
-        end
+      # In a custom command handler (`use BB.Command`)
+      def handle_command(%{target: target}, context, state) do
+        result =
+          case BB.Motion.move_to(context, :gripper, target,
+                 source_link: :base_link, solver: BB.IK.FABRIK) do
+            {:ok, meta} -> {:ok, %{residual: meta.residual}}
+            {:error, error} -> {:error, error}
+          end
+
+        {:stop, :normal, %{state | result: result}}
       end
 
       # Just solve without moving (for validation)
-      case BB.Motion.solve_only(MyRobot, :gripper, {0.3, 0.2, 0.1},
+      case BB.Motion.solve_only(MyRobot, :gripper, target,
              source_link: :base_link, solver: BB.IK.FABRIK) do
         {:ok, positions, meta} -> IO.inspect(positions, label: "Would set")
         {:error, %BB.Error.Kinematics.Unreachable{}} -> IO.puts("Cannot reach target")
@@ -150,7 +157,7 @@ defmodule BB.Motion do
 
   ## Examples
 
-      BB.Motion.move_to(MyRobot, :gripper, {0.3, 0.2, 0.1},
+      BB.Motion.move_to(MyRobot, :gripper, BB.Math.Vec3.new(0.3, 0.2, 0.1),
         source_link: :base_link,
         solver: BB.IK.FABRIK
       )
@@ -310,8 +317,8 @@ defmodule BB.Motion do
   ## Examples
 
       targets = %{
-        left_foot: {0.1, 0.0, 0.0},
-        right_foot: {-0.1, 0.0, 0.0}
+        left_foot: BB.Math.Vec3.new(0.1, 0.0, 0.0),
+        right_foot: BB.Math.Vec3.new(-0.1, 0.0, 0.0)
       }
 
       case BB.Motion.move_to_multi(MyRobot, targets,
@@ -372,7 +379,10 @@ defmodule BB.Motion do
 
   ## Examples
 
-      targets = %{left_foot: {0.1, 0.0, 0.0}, right_foot: {-0.1, 0.0, 0.0}}
+      targets = %{
+        left_foot: BB.Math.Vec3.new(0.1, 0.0, 0.0),
+        right_foot: BB.Math.Vec3.new(-0.1, 0.0, 0.0)
+      }
 
       case BB.Motion.solve_only_multi(MyRobot, targets,
              source_link: :body, solver: BB.IK.FABRIK) do

@@ -16,7 +16,8 @@ defmodule BB.Command.MoveTo do
   ### Single Target Mode
 
   Required:
-  - `target` - Target position as `BB.Vec3.t()` in metres
+  - `target` - Target position in metres, as a `BB.Math.Vec3` or a
+    `BB.Message.Geometry.Point3D`. Orientation targets are not accepted here
   - `target_link` - Name of the link to move (end-effector)
   - `source_link` - Name of the link the chain starts at
   - `solver` - Module implementing `BB.IK.Solver` behaviour
@@ -24,7 +25,8 @@ defmodule BB.Command.MoveTo do
   ### Multi-Target Mode
 
   Required:
-  - `targets` - Map of link names to target positions: `%{link: BB.Vec3.t()}`
+  - `targets` - Map of link names to targets, each a `t:BB.IK.Solver.target/0`
+    (for example `%{left_foot: BB.Math.Vec3.new(0.1, 0.0, 0.0)}`)
   - `source_link` - Name of the link the chain starts at
   - `solver` - Module implementing `BB.IK.Solver` behaviour
 
@@ -46,7 +48,7 @@ defmodule BB.Command.MoveTo do
 
   ### Single Target
 
-      alias BB.Vec3
+      alias BB.Math.Vec3
 
       {:ok, cmd} = MyRobot.move_to(%{
         target: Vec3.new(0.3, 0.2, 0.1),
@@ -75,19 +77,22 @@ defmodule BB.Command.MoveTo do
   On success, returns metadata from the IK solver:
 
       %{
-        iterations: 12,
-        residual: 0.00003,
-        reached: true,
-        reason: :converged
+        iterations: 8,
+        residual: 6.9e-5,
+        orientation_residual: nil,
+        reached: true
       }
+
+  `reached: false` means the solver stopped short of the target, by `residual`
+  metres, and the joints were still sent its best effort.
 
   ### Multiple Targets
 
   On success, returns a map of link → result:
 
       %{
-        left_foot: {:ok, %{joint1: 0.5}, %{iterations: 10, ...}},
-        right_foot: {:ok, %{joint2: 0.3}, %{iterations: 8, ...}}
+        left_foot: {:ok, %{left_hip: 0.34, left_knee: -1.32, ...}, %{iterations: 8, ...}},
+        right_foot: {:ok, %{right_hip: 0.98, right_knee: -1.32, ...}, %{iterations: 10, ...}}
       }
 
   """

@@ -495,7 +495,7 @@ case BB.Motion.move_to_multi(MyRobot.Robot, targets,
 end
 ```
 
-Targets are solved in parallel using `Task.async_stream`.
+Each target is solved on its own, in parallel. The joints from every solution are then commanded together, so both legs move at once. `results` maps each foot to its `{:ok, positions, meta}`. If any target fails to solve, nothing is sent, and the error names the link that failed.
 
 ### Continuous Tracking
 
