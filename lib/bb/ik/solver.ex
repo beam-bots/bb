@@ -145,7 +145,8 @@ defmodule BB.IK.Solver do
   - `state_or_configurations` - Either a BB.Robot.State or a map of joint configurations
   - `source_link` - The link the chain starts at; must be an ancestor of `target_link`
   - `target_link` - The name of the link to position (end-effector)
-  - `target` - Target position `{x, y, z}` or 4x4 pose transform
+  - `target` - A `BB.Math.Vec3` position, a `{Vec3, orientation}` tuple or a
+    `BB.Math.Transform` pose; see `t:target/0`
   - `opts` - Solver options
 
   ## Returns

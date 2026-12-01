@@ -12,6 +12,8 @@ Beam Bots supports running robots in simulation mode, allowing you to develop an
 
 Complete [Your First Robot](01-first-robot.md) and [Starting and Stopping](02-starting-and-stopping.md) first.
 
+The examples move an actuator, so they use the three-joint arm from [Inverse Kinematics](09-inverse-kinematics.md). Its `:shoulder` joint is driven by `:shoulder_motor`, and an `OpenLoopPositionEstimator` called `:shoulder_position` reports where the joint is.
+
 ## Starting in Simulation Mode
 
 Your robot's child spec calls the generated `robot_opts/0` (in `application.ex`), which boots it in kinematic simulation when the `SIMULATE` environment variable is set (see [Starting and Stopping](02-starting-and-stopping.md)). So to run the whole app in simulation, set it when you launch:
@@ -63,10 +65,13 @@ With your robot running in simulation (see [Starting in Simulation Mode](#starti
 
 # Send a position command
 :ok = BB.Actuator.set_position(MyRobot.Robot, :shoulder_motor, 1.57)
+```
 
-# The OpenLoopPositionEstimator will estimate position over time
-Process.sleep(500)
-position = BB.Robot.Runtime.joint_position(MyRobot.Robot, :shoulder)
+The shoulder's velocity limit is 90°/s, so the move takes about a second. The `OpenLoopPositionEstimator` reports the joint's position as it goes, and the Runtime records it:
+
+```elixir
+BB.Robot.Runtime.configurations(MyRobot.Robot).shoulder
+# => 1.57
 ```
 
 ## Controller Behaviour in Simulation
@@ -146,18 +151,7 @@ This is sufficient for:
 
 ## Future Simulation Modes
 
-The `simulation` option is an atom to allow future expansion:
-
-```elixir
-# Current: kinematic simulation
-config :my_robot, MyRobot.Robot, simulation: :kinematic
-
-# Future: external physics engine
-config :my_robot, MyRobot.Robot, simulation: :external
-
-# Future: built-in physics
-config :my_robot, MyRobot.Robot, simulation: :physics
-```
+The `simulation` option is an atom so that other modes can be added later, such as an external physics engine (`:external`) or built-in physics (`:physics`). Only `:kinematic` exists today. Any other atom is accepted and reported by `BB.Robot.Runtime.simulation_mode/1`, but the robot behaves exactly as it does under `:kinematic`.
 
 ## Environment-Based Mode Selection
 
@@ -172,6 +166,15 @@ config :my_robot, MyRobot.Robot, simulation: :kinematic
 # config/prod.exs (or target.exs for Nerves) — hardware is the default
 ```
 
+A project made with `mix igniter.new` has no `config/` directory. Create `config/config.exs` that loads the file for the current environment, then add `dev.exs`, `test.exs` and `prod.exs` beside it, each starting with `import Config`:
+
+```elixir
+# config/config.exs
+import Config
+
+import_config "#{config_env()}.exs"
+```
+
 If you need richer logic, edit `robot_opts/0` in `application.ex` directly.
 
 ## Testing with Simulation
@@ -183,24 +186,35 @@ Run your robot in simulation for integration tests by selecting the mode in `con
 config :my_robot, MyRobot.Robot, simulation: :kinematic
 ```
 
-Your application then starts the robot in simulation for the test run, so tests drive the already-running robot:
+Your application then starts the robot in simulation for the test run, so tests drive the already-running robot.
+
+Don't wait a fixed time for a joint to arrive. Subscribe to its position sensor and wait for the reading that shows it got there:
 
 ```elixir
 defmodule MyRobotTest do
   use ExUnit.Case
 
-  test "robot moves to home position" do
-    :ok = BB.Safety.arm(MyRobot.Robot)
-    :ok = BB.Command.execute(MyRobot.Robot, :home)
+  alias BB.Message
+  alias BB.Message.Sensor.JointState
 
-    # Verify the robot reached home position
-    assert_eventually(fn ->
-      pos = BB.Robot.Runtime.joint_position(MyRobot.Robot, :shoulder)
-      abs(pos - 0.0) < 0.01
-    end)
+  setup do
+    on_exit(fn -> BB.Safety.disarm(MyRobot.Robot) end)
+  end
+
+  test "the shoulder moves to its target" do
+    BB.subscribe(MyRobot.Robot, [:sensor])
+    :ok = BB.Safety.arm(MyRobot.Robot)
+
+    :ok = BB.Actuator.set_position(MyRobot.Robot, :shoulder_motor, 1.0)
+
+    assert_receive {:bb, _path,
+                    %Message{payload: %JointState{names: [:shoulder], positions: [1.0]}}},
+                   5_000
   end
 end
 ```
+
+The estimator publishes positions throughout the move, and the exact target once the joint arrives. The 5 second timeout is an upper bound, not a guess at how long the move takes, and the test passes as soon as the final reading arrives.
 
 ## Subscribing to Simulated Motion
 
@@ -208,18 +222,21 @@ You can subscribe to motion messages from simulated actuators:
 
 ```elixir
 # Subscribe to actuator messages
-BB.PubSub.subscribe(MyRobot.Robot, [:actuator, :base_link, :shoulder, :motor])
+BB.subscribe(MyRobot.Robot, [:actuator, :base_link, :waist, :turret, :shoulder, :shoulder_motor])
 
 # Send a command
-:ok = BB.Actuator.set_position(MyRobot.Robot, :motor, 1.0)
+:ok = BB.Actuator.set_position(MyRobot.Robot, :shoulder_motor, 1.0)
 
 # Receive the BeginMotion message
 receive do
   {:bb, _path, %BB.Message{payload: %BB.Message.Actuator.BeginMotion{} = motion}} ->
+    arrives_in = motion.expected_arrival - System.monotonic_time(:millisecond)
     IO.puts("Moving from #{motion.initial_position} to #{motion.target_position}")
-    IO.puts("Expected arrival: #{motion.expected_arrival}ms")
+    IO.puts("Arriving in #{arrives_in}ms")
 end
 ```
+
+An actuator's path is the chain of links and joints above it, followed by its name. The same topic also carries the position command itself, which the `receive` above skips. `expected_arrival` is a monotonic timestamp in milliseconds, so subtract the current monotonic time to get how long the move will take.
 
 ## Limitations
 

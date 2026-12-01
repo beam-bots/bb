@@ -31,7 +31,7 @@ The two shapes share the same actuator-side patterns; the controller-plus-actuat
 # mix.exs
 defp deps do
   [
-    {:bb, "~> 0.17"}
+    {:bb, "~> 0.34"}
   ]
 end
 ```
