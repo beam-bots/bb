@@ -4,11 +4,31 @@
 
 defmodule Mix.Tasks.Bb.InstallTest do
   use ExUnit.Case
+  use Mimic
   import Igniter.Test
 
   @moduletag :igniter
 
-  test "creates a robot module with default name" do
+  setup do
+    previous_shell = Mix.shell()
+    Mix.shell(Mix.Shell.Process)
+    on_exit(fn -> Mix.shell(previous_shell) end)
+  end
+
+  # `import_deps: [:bb]` resolves through `Mix.Project.deps_paths/0`, and bb
+  # isn't a dependency of itself, so point it at this checkout so the
+  # generated project formats with bb's exported `locals_without_parens`.
+  setup do
+    stub(Mix.Project, :deps_paths, fn ->
+      Mix.Project
+      |> call_original(:deps_paths, [])
+      |> Map.put(:bb, File.cwd!())
+    end)
+
+    :ok
+  end
+
+  test "creates a robot module formatted with bb's formatter rules" do
     test_project()
     |> Igniter.compose_task("bb.install")
     |> assert_creates("lib/test/robot.ex", """
@@ -17,13 +37,13 @@ defmodule Mix.Tasks.Bb.InstallTest do
 
       commands do
         command :arm do
-          handler(BB.Command.Arm)
-          allowed_states([:disarmed])
+          handler BB.Command.Arm
+          allowed_states [:disarmed]
         end
 
         command :disarm do
-          handler(BB.Command.Disarm)
-          allowed_states([:idle])
+          handler BB.Command.Disarm
+          allowed_states [:idle]
         end
       end
 
@@ -74,5 +94,35 @@ defmodule Mix.Tasks.Bb.InstallTest do
 
     {_, mix} = Rewrite.source(igniter.rewrite, "mix.exs")
     assert mix.content =~ ~r/\{:exla, "~> [0-9.]+"\}/
+  end
+
+  describe "flags given to bb.add_nx_backend" do
+    setup do
+      test_pid = self()
+
+      expect(Mix.Tasks.Bb.AddNxBackend, :igniter, fn igniter ->
+        send(test_pid, {:add_nx_backend_options, igniter.args.options})
+        call_original(Mix.Tasks.Bb.AddNxBackend, :igniter, [igniter])
+      end)
+
+      :ok
+    end
+
+    test "include --yes" do
+      test_project()
+      |> Igniter.compose_task("bb.install", ["--yes"])
+
+      assert_received {:add_nx_backend_options, options}
+      assert options[:yes]
+    end
+
+    test "include --backend alongside --yes" do
+      test_project()
+      |> Igniter.compose_task("bb.install", ["--yes", "--backend", "binary"])
+
+      assert_received {:add_nx_backend_options, options}
+      assert options[:yes]
+      assert options[:backend] == "binary"
+    end
   end
 end

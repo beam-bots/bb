@@ -57,13 +57,13 @@ if Code.ensure_loaded?(Igniter) do
 
       commands do
         command :arm do
-          handler(BB.Command.Arm)
-          allowed_states([:disarmed])
+          handler BB.Command.Arm
+          allowed_states [:disarmed]
         end
 
         command :disarm do
-          handler(BB.Command.Disarm)
-          allowed_states([:idle])
+          handler BB.Command.Disarm
+          allowed_states [:idle]
         end
       end
 

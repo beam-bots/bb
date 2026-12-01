@@ -21,9 +21,9 @@ if Code.ensure_loaded?(Igniter) do
     ## Options
 
     * `--robot` - The module name for the robot (defaults to `{AppPrefix}.Robot`).
-    * `--backend` - Nx backend to install: `exla`, `torchx`, or `binary`.
-      If omitted, the user is prompted (defaults to `exla` in non-interactive
-      runs).
+    * `--backend` - Nx backend to install: `exla`, `torchx`, `eigen`, or
+      `binary`. If omitted, the user is prompted (defaults to `exla` with
+      `--yes`).
     """
 
     use Igniter.Mix.Task
@@ -46,14 +46,7 @@ if Code.ensure_loaded?(Igniter) do
       igniter
       |> Formatter.import_dep(:bb)
       |> Igniter.compose_task("bb.add_robot", ["--robot", inspect(robot_module)])
-      |> Igniter.compose_task("bb.add_nx_backend", nx_backend_argv(igniter))
-    end
-
-    defp nx_backend_argv(igniter) do
-      case Keyword.get(igniter.args.options, :backend) do
-        nil -> []
-        backend -> ["--backend", backend]
-      end
+      |> Igniter.compose_task("bb.add_nx_backend")
     end
   end
 else

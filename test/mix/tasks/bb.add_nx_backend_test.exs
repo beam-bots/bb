@@ -4,9 +4,16 @@
 
 defmodule Mix.Tasks.Bb.AddNxBackendTest do
   use ExUnit.Case
+  use Mimic
   import Igniter.Test
 
   @moduletag :igniter
+
+  setup do
+    previous_shell = Mix.shell()
+    Mix.shell(Mix.Shell.Process)
+    on_exit(fn -> Mix.shell(previous_shell) end)
+  end
 
   defp assert_dep_added(igniter, package) do
     {_, source} = Rewrite.source(igniter.rewrite, "mix.exs")
@@ -85,11 +92,51 @@ defmodule Mix.Tasks.Bb.AddNxBackendTest do
     end
   end
 
+  # Outside `Igniter.Test` there is no `test_mode?` assign, so only `--yes`
+  # stops the prompt. The config files are supplied so that, with test mode
+  # off, Igniter doesn't fall back to reading this repository's own config.
+  # Igniter also forces `--yes` when stdin isn't a terminal (as under
+  # `mix check`), so pretend it is one.
+  defp outside_test_mode do
+    stub(Igniter.Mix.Task, :tty?, fn -> true end)
+
+    test_project(
+      files: %{
+        "config/config.exs" => "import Config\n",
+        "config/runtime.exs" => "import Config\n"
+      }
+    )
+    |> Igniter.assign(:test_mode?, false)
+  end
+
   describe "non-interactive default" do
-    test "with --yes defaults to exla" do
-      test_project()
+    test "with --yes defaults to exla without prompting" do
+      outside_test_mode()
       |> Igniter.compose_task("bb.add_nx_backend", ["--yes"])
       |> assert_dep_added("exla")
+
+      refute_received {:mix_shell, :prompt, _}
+    end
+
+    test "under Igniter.Test defaults to exla without prompting" do
+      test_project()
+      |> Igniter.compose_task("bb.add_nx_backend", [])
+      |> assert_dep_added("exla")
+
+      refute_received {:mix_shell, :prompt, _}
+    end
+  end
+
+  describe "interactive" do
+    test "without --yes or --backend, prompts for the backend" do
+      send(self(), {:mix_shell_input, :prompt, "2"})
+
+      igniter =
+        outside_test_mode()
+        |> Igniter.compose_task("bb.add_nx_backend", [])
+
+      assert_received {:mix_shell, :prompt, ["Which Nx backend would you like to use?" <> _]}
+      assert_dep_added(igniter, "nx_eigen")
     end
   end
 

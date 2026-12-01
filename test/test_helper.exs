@@ -9,3 +9,6 @@ Application.ensure_all_started(:mimic)
 ExUnit.start(capture_log: true)
 
 Mimic.copy(BB.PubSub)
+Mimic.copy(Igniter.Mix.Task)
+Mimic.copy(Mix.Project)
+Mimic.copy(Mix.Tasks.Bb.AddNxBackend)
