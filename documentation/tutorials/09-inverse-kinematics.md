@@ -28,18 +28,31 @@ This is harder than forward kinematics because:
 
 ## Installing bb_ik_fabrik
 
-Add the FABRIK solver to your dependencies:
+FABRIK (Forward And Backward Reaching Inverse Kinematics) is an iterative algorithm that works well for serial chains like robot arms. It ships in its own package, `bb_ik_fabrik`.
+
+Add it to your project with Igniter:
+
+```bash
+mix igniter.install bb_ik_fabrik
+```
+
+This adds `bb_ik_fabrik` to your dependencies and fetches it. It doesn't change your robot module, because a solver isn't part of the robot definition. You choose one where you use it: call `BB.IK.FABRIK` directly, or pass `solver: BB.IK.FABRIK` to `BB.Motion`. The installer prints a short reminder of this.
+
+### Manual Installation
+
+If you prefer not to use Igniter, add the package to your dependencies:
 
 ```elixir
+# mix.exs
 def deps do
   [
-    {:bb, "~> 0.1.0"},
-    {:bb_ik_fabrik, "~> 0.1.0"}
+    # ... existing deps ...
+    {:bb_ik_fabrik, "~> 0.8"}
   ]
 end
 ```
 
-FABRIK (Forward And Backward Reaching Inverse Kinematics) is an iterative algorithm that works well for serial chains like robot arms.
+Then run `mix deps.get`.
 
 ## Basic Usage
 
