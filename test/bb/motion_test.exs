@@ -210,6 +210,60 @@ defmodule BB.MotionTest do
     end
   end
 
+  defmodule TwoLeggedRobot do
+    @moduledoc false
+    use BB
+
+    topology do
+      link :body do
+        joint :left_hip do
+          type(:revolute)
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(90 degree_per_second))
+          end
+
+          actuator :left_hip_servo, BB.Test.MockActuator
+          link(:left_foot)
+        end
+
+        joint :right_hip do
+          type(:revolute)
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(90 degree_per_second))
+          end
+
+          actuator :right_hip_servo, BB.Test.MockActuator
+          link(:right_foot)
+        end
+      end
+    end
+  end
+
+  defmodule SolvesWholeRobot do
+    @moduledoc false
+    @behaviour BB.IK.Solver
+
+    # Answers the way the real solvers do: a configuration for every joint in
+    # the robot, with the joints outside the chain left where they are. Each
+    # chain's joints are set to the target's x coordinate.
+    def solve(robot, robot_state, source_link, target_link, {x, _y, _z}, _opts) do
+      {:ok, chain} = BB.Robot.path_between(robot, source_link, target_link)
+
+      configurations =
+        robot_state
+        |> RobotState.get_all_configurations()
+        |> Map.new(fn {joint, current} ->
+          if joint in chain, do: {joint, x}, else: {joint, current}
+        end)
+
+      {:ok, configurations, %{iterations: 1, residual: 0.0, reached: true}}
+    end
+  end
+
   describe "solve_only/4" do
     test "calls solver with correct arguments" do
       robot = MotionTestRobot.robot()
@@ -739,6 +793,31 @@ defmodule BB.MotionTest do
                  source_link: :base_link,
                  solver: SolvesShoulder
                )
+    end
+
+    test "commands each limb with its own solution, not another limb's unchanged joints" do
+      start_supervised!(TwoLeggedRobot)
+      :ok = BB.Safety.arm(TwoLeggedRobot)
+      BB.subscribe(TwoLeggedRobot, [:actuator])
+
+      robot = TwoLeggedRobot.robot()
+      {:ok, left_path} = BB.Robot.actuator_path(robot, :left_hip_servo)
+      {:ok, right_path} = BB.Robot.actuator_path(robot, :right_hip_servo)
+      left_topic = [:actuator | left_path]
+      right_topic = [:actuator | right_path]
+
+      targets = %{left_foot: {0.3, 0.0, 0.0}, right_foot: {-0.4, 0.0, 0.0}}
+
+      {:ok, _results} =
+        Motion.move_to_multi(TwoLeggedRobot, targets,
+          source_link: :body,
+          solver: SolvesWholeRobot
+        )
+
+      assert_receive {:bb, ^left_topic, %{payload: %{position: left_position}}}
+      assert_receive {:bb, ^right_topic, %{payload: %{position: right_position}}}
+      assert left_position == 0.3
+      assert right_position == -0.4
     end
   end
 

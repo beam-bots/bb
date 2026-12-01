@@ -270,7 +270,7 @@ defmodule BB.Command.Server do
     # Cancel timeout timer
     if state.timeout_ref, do: Process.cancel_timer(state.timeout_ref)
 
-    result = extract_result(state)
+    result = extract_result(reason, state)
 
     # Store result in cache for callers who haven't awaited yet
     ResultCache.store(self(), result)
@@ -296,7 +296,14 @@ defmodule BB.Command.Server do
     :ok
   end
 
-  defp extract_result(state) do
+  # A callback that raised never got to record a result, so `result/1` would
+  # describe a command that hadn't finished rather than the crash.
+  defp extract_result({exception, stacktrace}, state)
+       when is_exception(exception) and is_list(stacktrace) do
+    {:error, CommandCrashed.exception(command: state.callback_module, exception: exception)}
+  end
+
+  defp extract_result(_reason, state) do
     validate_result(state.callback_module.result(state.user_state), state.callback_module)
   rescue
     e ->

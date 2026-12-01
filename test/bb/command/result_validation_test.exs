@@ -15,6 +15,17 @@ defmodule BB.Command.ResultValidationTest do
 
   @moduletag :capture_log
 
+  defmodule CrashingCommand do
+    @moduledoc false
+    use BB.Command
+
+    @impl BB.Command
+    def handle_command(_goal, _context, _state), do: raise("handler blew up")
+
+    @impl BB.Command
+    def result(%{result: result}), do: result
+  end
+
   defmodule Robot do
     @moduledoc false
     use BB
@@ -36,6 +47,11 @@ defmodule BB.Command.ResultValidationTest do
 
       command :bad do
         handler BB.Test.BadResultCommand
+        allowed_states [:idle]
+      end
+
+      command :crashing do
+        handler BB.Command.ResultValidationTest.CrashingCommand
         allowed_states [:idle]
       end
     end
@@ -79,6 +95,20 @@ defmodule BB.Command.ResultValidationTest do
     test "is reported as a command crash" do
       assert {:error, %CommandCrashed{} = error} = run(%{raise: true})
       assert error.command == BB.Test.BadResultCommand
+    end
+  end
+
+  describe "a raising handle_command/3" do
+    test "reaches a caller who awaits after the crash as the crash, not as result/1's answer" do
+      {:ok, command} = Runtime.execute(Robot, :crashing, %{})
+      ref = Process.monitor(command)
+      assert_receive {:bb, [:command, :crashing, _], %{payload: %{status: :failed}}}, 1_000
+      assert_receive {:DOWN, ^ref, :process, ^command, _}, 1_000
+
+      assert {:error, %CommandCrashed{command: CrashingCommand} = error} =
+               BB.Command.await(command)
+
+      assert Exception.message(error) =~ "handler blew up"
     end
   end
 

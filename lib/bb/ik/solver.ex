@@ -154,6 +154,13 @@ defmodule BB.IK.Solver do
   - `{:ok, configurations, meta}` - Successfully solved; configurations map and metadata
   - `{:error, error}` - Failed to solve; error struct contains all metadata
 
+  `configurations` must hold every movable joint between `source_link` and
+  `target_link`. It may also hold the robot's other joints at the values the
+  solver was given, so returning the whole robot is fine. Don't rely on those
+  other joints being used: `BB.Motion.move_to_multi/3` takes only each target's
+  chain from its configurations, since another target's chain holds the
+  solution for them.
+
   Error structs include `:positions` with best-effort joint values when applicable.
 
   ## Why `source_link` has no default

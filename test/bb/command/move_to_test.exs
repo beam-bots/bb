@@ -9,7 +9,9 @@ defmodule BB.Command.MoveToTest do
   alias BB.Command.MoveTo
   alias BB.Error.Invalid.Command, as: InvalidCommand
   alias BB.Error.Kinematics.Unreachable
+  alias BB.Math.Transform
   alias BB.Math.Vec3
+  alias BB.Message.Geometry.Point3D
   alias BB.Robot.State, as: RobotState
   alias BB.Test.MockSolver
 
@@ -51,10 +53,35 @@ defmodule BB.Command.MoveToTest do
     end
   end
 
+  defmodule ReportsTargetSolver do
+    @moduledoc false
+    @behaviour BB.IK.Solver
+
+    # Each multi-target solve runs in its own task, so this reports the target
+    # it was given to the process that started the task.
+    def solve(_robot, _state, _source_link, target_link, target, _opts) do
+      [caller | _] = Process.get(:"$callers")
+      send(caller, {:solved, target_link, target})
+      {:ok, %{}, %{iterations: 1, residual: 0.0, reached: true}}
+    end
+  end
+
   # Helper to call handle_command/3 and extract result
   defp call_command(goal, context) do
     {:stop, :normal, state} = MoveTo.handle_command(goal, context, %{result: nil})
     MoveTo.result(state)
+  end
+
+  defp context do
+    robot = MoveToTestRobot.robot()
+    {:ok, robot_state} = RobotState.new(robot)
+
+    %Context{
+      robot_module: MoveToTestRobot,
+      robot: robot,
+      robot_state: robot_state,
+      execution_id: make_ref()
+    }
   end
 
   describe "handle_command/3" do
@@ -257,6 +284,53 @@ defmodule BB.Command.MoveToTest do
 
       assert Map.has_key?(results, :tip)
       assert {:ok, _positions, _meta} = results[:tip]
+    end
+
+    test "passes every target form BB.Motion accepts to the solver in single-target mode" do
+      context = context()
+      position = Vec3.new(0.3, 0.0, 0.1)
+      pointing_down = {:axis, Vec3.new(0.0, 0.0, -1.0)}
+
+      for target <- [position, {position, pointing_down}, Transform.translation(position)] do
+        goal = %{target: target, target_link: :tip, source_link: :base_link, solver: MockSolver}
+
+        assert {:ok, _meta} = call_command(goal, context)
+        assert {_robot, _state, :base_link, :tip, ^target, _opts} = MockSolver.last_call()
+      end
+    end
+
+    test "converts a Point3D target to a Vec3, with or without an orientation" do
+      context = context()
+      position = Vec3.new(0.3, 0.0, 0.1)
+      point = %Point3D{vec: position}
+      pointing_down = {:axis, Vec3.new(0.0, 0.0, -1.0)}
+
+      for {target, expected} <- [
+            {point, position},
+            {{point, pointing_down}, {position, pointing_down}}
+          ] do
+        goal = %{target: target, target_link: :tip, source_link: :base_link, solver: MockSolver}
+
+        assert {:ok, _meta} = call_command(goal, context)
+        assert {_robot, _state, :base_link, :tip, ^expected, _opts} = MockSolver.last_call()
+      end
+    end
+
+    test "normalises every target the same way in multi-target mode" do
+      position = Vec3.new(0.3, 0.0, 0.1)
+      pointing_down = {:axis, Vec3.new(0.0, 0.0, -1.0)}
+      transform = Transform.translation(Vec3.new(0.2, 0.0, 0.0))
+
+      goal = %{
+        targets: %{tip: {%Point3D{vec: position}, pointing_down}, upper_arm: transform},
+        source_link: :base_link,
+        solver: ReportsTargetSolver
+      }
+
+      assert {:ok, _results} = call_command(goal, context())
+
+      assert_received {:solved, :tip, {^position, ^pointing_down}}
+      assert_received {:solved, :upper_arm, ^transform}
     end
 
     test "returns error when targets missing solver" do
