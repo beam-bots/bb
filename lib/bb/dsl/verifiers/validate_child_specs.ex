@@ -4,12 +4,15 @@
 
 defmodule BB.Dsl.Verifiers.ValidateChildSpecs do
   @moduledoc """
-  Validates that child_spec options match the module's `options_schema/0`.
+  Validates that child_spec and command handler options match the module's
+  `options_schema/0`, and that the module exists at all.
 
   Behaviour conformance is enforced separately (and at hard-error severity)
-  by `BB.Dsl.ValidateChildSpecBehavioursTransformer`; this verifier assumes
-  every wired-in module is already a proper component and so always has
-  `options_schema/0` defined.
+  by `BB.Dsl.ValidateChildSpecBehavioursTransformer`. That transformer can't
+  report a module it can't find, since the module may still be defined later
+  in the same compile, so a missing module is reported here instead, once
+  compilation has finished. Any module that does exist is assumed to be a
+  proper component, and so to define `options_schema/0`.
 
   Options containing `param()` references are skipped from validation as they
   will be resolved at runtime.
@@ -17,7 +20,18 @@ defmodule BB.Dsl.Verifiers.ValidateChildSpecs do
 
   use Spark.Dsl.Verifier
 
-  alias BB.Dsl.{Actuator, Bridge, ChildSpecOptions, Controller, Estimator, Joint, Link, Sensor}
+  alias BB.Dsl.{
+    Actuator,
+    Bridge,
+    ChildSpecOptions,
+    Command,
+    Controller,
+    Estimator,
+    Joint,
+    Link,
+    Sensor
+  }
+
   alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
 
@@ -27,8 +41,9 @@ defmodule BB.Dsl.Verifiers.ValidateChildSpecs do
 
     with :ok <- verify_controllers(dsl_state, module),
          :ok <- verify_robot_sensors(dsl_state, module),
-         :ok <- verify_topology(dsl_state, module) do
-      verify_bridges(dsl_state, module)
+         :ok <- verify_topology(dsl_state, module),
+         :ok <- verify_bridges(dsl_state, module) do
+      verify_commands(dsl_state, module)
     end
   end
 
@@ -72,6 +87,18 @@ defmodule BB.Dsl.Verifiers.ValidateChildSpecs do
              [:parameters, bridge.name],
              robot_module
            ) do
+        :ok -> {:cont, :ok}
+        {:error, error} -> {:halt, {:error, error}}
+      end
+    end)
+  end
+
+  defp verify_commands(dsl_state, robot_module) do
+    dsl_state
+    |> Verifier.get_entities([:commands])
+    |> Enum.filter(&is_struct(&1, Command))
+    |> Enum.reduce_while(:ok, fn %Command{} = command, :ok ->
+      case validate_child_spec(command.handler, [:commands, command.name], robot_module) do
         :ok -> {:cont, :ok}
         {:error, error} -> {:halt, {:error, error}}
       end
@@ -178,7 +205,23 @@ defmodule BB.Dsl.Verifiers.ValidateChildSpecs do
 
   defp validate_child_spec(child_spec, path, robot_module) do
     {module, opts} = ChildSpecOptions.module_and_options(child_spec)
-    validate_options(module, opts, path, robot_module)
+
+    case Code.ensure_loaded(module) do
+      {:module, _} -> validate_options(module, opts, path, robot_module)
+      {:error, _} -> {:error, missing_module_error(module, path, robot_module)}
+    end
+  end
+
+  defp missing_module_error(module, path, robot_module) do
+    DslError.exception(
+      module: robot_module,
+      path: path,
+      message: """
+      Module #{inspect(module)} does not exist.
+
+      Check the name for a typo, and that the package defining it is a dependency.
+      """
+    )
   end
 
   defp validate_options(module, opts, path, robot_module) do

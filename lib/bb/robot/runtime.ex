@@ -44,7 +44,9 @@ defmodule BB.Robot.Runtime do
   alias BB.Command.{Context, Event}
   alias BB.Dsl.{Info, Joint, Link}
   alias BB.Error.Category.Full, as: CategoryFullError
+  alias BB.Error.Invalid.Command, as: InvalidCommandError
   alias BB.Error.Invalid.CommandResult
+  alias BB.Error.State.CommandCrashed
   alias BB.Error.State.Invalid, as: StateInvalidError
   alias BB.Error.State.NotAllowed, as: StateError
   alias BB.{Message, PubSub}
@@ -794,8 +796,8 @@ defmodule BB.Robot.Runtime do
     goal = coerce_goal(goal, command.arguments)
 
     with :ok <- check_state_allowed(command, state),
-         {:ok, state} <- check_category_or_cancel(command, category, state) do
-      {:ok, pid} = spawn_command_server(state, command, category, goal, execution_id)
+         {:ok, state} <- check_category_or_cancel(command, category, state),
+         {:ok, pid} <- start_command_server(state, command, category, goal, execution_id) do
       monitor_ref = Process.monitor(pid)
 
       # Publish command started event
@@ -831,8 +833,46 @@ defmodule BB.Robot.Runtime do
     else
       {:error, _} = err ->
         {:reply, err, state}
+
+      # Any commands this one cancelled have already been stopped, so the
+      # failure is reported against the state that says so.
+      {:start_failed, error, cancelled_state} ->
+        {:reply, {:error, error}, cancelled_state}
     end
   end
+
+  defp start_command_server(state, command, category, goal, execution_id) do
+    case spawn_command_server(state, command, category, goal, execution_id) do
+      {:ok, pid} -> {:ok, pid}
+      {:error, reason} -> {:start_failed, start_failure(command, reason), state}
+    end
+  end
+
+  # A server that raised while starting exits with `{reason, stacktrace}`, where
+  # the reason is an exception or a bare Erlang error such as `:undef`.
+  defp start_failure(
+         command,
+         {reason, [{_module, _function, _arity, _location} | _] = stacktrace}
+       ) do
+    {handler_module, _opts} = normalize_handler(command.handler)
+
+    CommandCrashed.exception(
+      command: handler_module,
+      exception: Exception.normalize(:error, reason, stacktrace)
+    )
+  end
+
+  defp start_failure(command, reason) do
+    InvalidCommandError.exception(
+      command: command.name,
+      reason: "its handler failed to start: #{describe_start_failure(reason)}"
+    )
+  end
+
+  defp describe_start_failure(exception) when is_exception(exception),
+    do: Exception.message(exception)
+
+  defp describe_start_failure(reason), do: inspect(reason)
 
   defp check_category_or_cancel(command, category, state) do
     # First, cancel commands in categories specified by the command's cancel option
