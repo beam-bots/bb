@@ -11,6 +11,23 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.35.0](https://github.com/beam-bots/bb/compare/v0.34.1...v0.35.0) (2026-12-01)
+### Breaking Changes:
+
+* describe `BB.Motion.Tracker` as the process its implementations are (#347) by James Harton
+
+
+
+### Bug Fixes:
+
+* check command handlers at compile time, and don't crash the runtime on one that won't start (#346) by James Harton
+
+* `BB.Motion.move_to_multi/3` chain merging, `BB.Command.MoveTo` targets, and late awaiters of a crashed command (#345) by James Harton
+
+* parameter names only need to be unique among their siblings (#344) by James Harton
+
+* pass `--yes` from `bb.install` through to `bb.add_nx_backend` (#343) by James Harton
+
 ## [v0.34.1](https://github.com/beam-bots/bb/compare/v0.34.0...v0.34.1) (2026-11-30)
 
 

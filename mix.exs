@@ -9,7 +9,7 @@ defmodule BB.MixProject do
   Beam Bots - The framework for resilient robotics.
   """
 
-  @version "0.34.1"
+  @version "0.35.0"
 
   def project do
     [
