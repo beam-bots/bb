@@ -16,8 +16,8 @@ defmodule BB.Command.MoveTo do
   ### Single Target Mode
 
   Required:
-  - `target` - Target position in metres, as a `BB.Math.Vec3` or a
-    `BB.Message.Geometry.Point3D`. Orientation targets are not accepted here
+  - `target` - The target, as any `t:BB.IK.Solver.target/0` (for example a
+    `BB.Math.Vec3` position in metres) or a `BB.Message.Geometry.Point3D`
   - `target_link` - Name of the link to move (end-effector)
   - `source_link` - Name of the link the chain starts at
   - `solver` - Module implementing `BB.IK.Solver` behaviour
