@@ -170,6 +170,76 @@ defmodule BB.IgniterTest do
                end
              """
     end
+
+    test "gives an existing parent group without a do block one, keeping its options" do
+      robot = """
+      defmodule Test.Robot do
+        use BB
+
+        parameters do
+          group :config, doc: "Hardware configuration"
+        end
+
+        topology do
+          link :base_link
+        end
+      end
+      """
+
+      igniter =
+        test_project(files: %{"lib/test/robot.ex" => robot})
+        |> BB.Igniter.add_param_group(
+          Test.Robot,
+          [:config, :widget],
+          "param :speed, type: :float\n"
+        )
+        |> apply_igniter!()
+
+      assert robot_source(igniter) =~ """
+               parameters do
+                 group :config, doc: "Hardware configuration" do
+                   group :widget do
+                     param(:speed, type: :float)
+                   end
+                 end
+               end
+             """
+    end
+
+    test "gives an existing bare parent group a do block" do
+      robot = """
+      defmodule Test.Robot do
+        use BB
+
+        parameters do
+          group :config
+        end
+
+        topology do
+          link :base_link
+        end
+      end
+      """
+
+      igniter =
+        test_project(files: %{"lib/test/robot.ex" => robot})
+        |> BB.Igniter.add_param_group(
+          Test.Robot,
+          [:config, :widget],
+          "param :speed, type: :float\n"
+        )
+        |> apply_igniter!()
+
+      assert robot_source(igniter) =~ """
+               parameters do
+                 group :config do
+                   group :widget do
+                     param(:speed, type: :float)
+                   end
+                 end
+               end
+             """
+    end
   end
 
   describe "set_robot_param_default" do
@@ -291,6 +361,43 @@ defmodule BB.IgniterTest do
       project_with_robot()
       |> BB.Igniter.populate_link(Test.Robot, [:nonexistent_link], body)
       |> assert_unchanged()
+    end
+
+    test "gives a leaf link without a do block one" do
+      robot = """
+      defmodule Test.Robot do
+        use BB
+
+        topology do
+          link :base_link
+        end
+
+        commands do
+          command :noop do
+            handler SomeHandler
+          end
+        end
+      end
+      """
+
+      igniter =
+        test_project(files: %{"lib/test/robot.ex" => robot})
+        |> BB.Igniter.populate_link(
+          Test.Robot,
+          [:base_link],
+          "joint :shoulder do\n  type(:revolute)\nend\n"
+        )
+        |> apply_igniter!()
+
+      assert robot_source(igniter) =~ """
+               topology do
+                 link :base_link do
+                   joint :shoulder do
+                     type(:revolute)
+                   end
+                 end
+               end
+             """
     end
   end
 

@@ -192,7 +192,8 @@ if Code.ensure_loaded?(Igniter) do
 
     Idempotent: if the leaf link already has any DSL entities in its body,
     the igniter is returned unchanged so user customisations are preserved.
-    If the leaf link is empty, `body_code` is inserted as its body.
+    If the leaf link is empty, or has no `do` block at all, `body_code` is
+    inserted as its body.
 
     Returns the igniter unchanged if any link in `link_path` doesn't exist.
     """
@@ -205,17 +206,23 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp maybe_insert_link_body(zipper, link_path, body_code) do
-      case descend_to_link_body(zipper, link_path) do
-        {:ok, body_zipper} -> insert_if_empty(zipper, body_zipper, body_code)
+      case find_link(zipper, link_path) do
+        {:ok, link_zipper} -> insert_if_empty(link_zipper, body_code)
         :error -> {:ok, zipper}
       end
     end
 
-    defp insert_if_empty(zipper, body_zipper, body_code) do
-      if link_body_empty?(body_zipper) do
-        {:ok, Common.add_code(body_zipper, body_code)}
-      else
-        {:ok, zipper}
+    defp insert_if_empty(link_zipper, body_code) do
+      case move_to_own_do_block(link_zipper) do
+        {:ok, body_zipper} ->
+          if link_body_empty?(body_zipper) do
+            {:ok, Common.add_code(body_zipper, body_code)}
+          else
+            {:ok, link_zipper}
+          end
+
+        :error ->
+          {:ok, add_do_block(link_zipper, body_code)}
       end
     end
 
@@ -245,30 +252,64 @@ if Code.ensure_loaded?(Igniter) do
       end)
     end
 
-    defp add_missing_groups(zipper, [], _body_code), do: {:ok, zipper}
-
     defp add_missing_groups(zipper, [name | rest] = group_path, body_code) do
-      with {:ok, group_zipper} <- find_named_entity(zipper, :group, name),
-           {:ok, group_body} <- Common.move_to_do_block(group_zipper) do
-        add_missing_groups(group_body, rest, body_code)
-      else
+      case find_named_entity(zipper, :group, name) do
+        {:ok, group_zipper} -> add_to_existing_group(group_zipper, rest, body_code)
         :error -> {:ok, Common.add_code(zipper, wrap_in_groups(group_path, body_code))}
       end
     end
 
-    defp descend_to_link_body(zipper, [name]) do
-      case find_named_entity(zipper, :link, name) do
-        {:ok, link_zipper} -> Common.move_to_do_block(link_zipper)
-        :error -> :error
+    defp add_to_existing_group(group_zipper, [], _body_code), do: {:ok, group_zipper}
+
+    defp add_to_existing_group(group_zipper, rest, body_code) do
+      case move_to_own_do_block(group_zipper) do
+        {:ok, group_body} ->
+          add_missing_groups(group_body, rest, body_code)
+
+        :error ->
+          {:ok, add_do_block(group_zipper, wrap_in_groups(rest, body_code))}
       end
     end
 
-    defp descend_to_link_body(zipper, [name | rest]) do
+    # `Common.move_to_do_block/1` searches onwards from the node rather than
+    # within it, so on a call without a `do` block it finds the next one in the
+    # file (e.g. the `topology` section's).
+    defp move_to_own_do_block(zipper) do
+      case Sourceror.Zipper.node(zipper) do
+        {_call, _meta, [_ | _] = args} ->
+          if match?([{{:__block__, _, [:do]}, _} | _], List.last(args)),
+            do: Common.move_to_do_block(zipper),
+            else: :error
+
+        _ ->
+          :error
+      end
+    end
+
+    # Sourceror has no helper for giving a call a `do` block, so borrow the
+    # `do` keyword from a parsed template and append it to the call's arguments,
+    # which keeps the call's existing options. Its `do`/`end` metadata comes too:
+    # without it the block is rendered as a `do:` keyword argument.
+    defp add_do_block(zipper, body_code) do
+      {:template, template_meta, [do_block]} =
+        Sourceror.parse_string!("template do\n#{indent(body_code)}\nend\n")
+
+      Sourceror.Zipper.update(zipper, fn {call, meta, args} ->
+        block_meta =
+          meta
+          |> Keyword.delete(:closing)
+          |> Keyword.merge(Keyword.take(template_meta, [:do, :end]))
+
+        {call, block_meta, args ++ [do_block]}
+      end)
+    end
+
+    defp find_link(zipper, [name]), do: find_named_entity(zipper, :link, name)
+
+    defp find_link(zipper, [name | rest]) do
       with {:ok, link_zipper} <- find_named_entity(zipper, :link, name),
-           {:ok, body_zipper} <- Common.move_to_do_block(link_zipper) do
-        descend_to_link_body(body_zipper, rest)
-      else
-        _ -> :error
+           {:ok, body_zipper} <- move_to_own_do_block(link_zipper) do
+        find_link(body_zipper, rest)
       end
     end
 
@@ -276,7 +317,7 @@ if Code.ensure_loaded?(Igniter) do
       case Function.move_to_function_call_in_current_scope(
              zipper,
              entity,
-             [2, 3],
+             [1, 2, 3],
              &Function.argument_equals?(&1, 0, name)
            ) do
         {:ok, entity_zipper} -> {:ok, entity_zipper}
