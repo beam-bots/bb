@@ -10,7 +10,7 @@ defmodule BB.IgniterTest do
 
   defp project_with_robot do
     test_project()
-    |> Igniter.compose_task("bb.install", ["--yes"])
+    |> Igniter.compose_task("bb.install")
     |> apply_igniter!()
   end
 

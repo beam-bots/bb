@@ -21,9 +21,9 @@ if Code.ensure_loaded?(Igniter) do
     ## Options
 
     * `--robot` - The module name for the robot (defaults to `{AppPrefix}.Robot`).
-    * `--backend` - Nx backend to install: `exla`, `torchx`, or `binary`.
-      If omitted, the user is prompted (defaults to `exla` in non-interactive
-      runs).
+    * `--backend` - Nx backend to install: `exla`, `torchx`, `eigen`, or
+      `binary`. If omitted, the user is prompted (defaults to `exla` with
+      `--yes`).
     """
 
     use Igniter.Mix.Task
