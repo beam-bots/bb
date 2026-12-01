@@ -8,6 +8,12 @@ defmodule Mix.Tasks.Bb.AddNxBackendTest do
 
   @moduletag :igniter
 
+  setup do
+    previous_shell = Mix.shell()
+    Mix.shell(Mix.Shell.Process)
+    on_exit(fn -> Mix.shell(previous_shell) end)
+  end
+
   defp assert_dep_added(igniter, package) do
     {_, source} = Rewrite.source(igniter.rewrite, "mix.exs")
 
@@ -90,6 +96,21 @@ defmodule Mix.Tasks.Bb.AddNxBackendTest do
       test_project()
       |> Igniter.compose_task("bb.add_nx_backend", ["--yes"])
       |> assert_dep_added("exla")
+
+      refute_received {:mix_shell, :prompt, _}
+    end
+  end
+
+  describe "interactive" do
+    test "without --yes or --backend, prompts for the backend" do
+      send(self(), {:mix_shell_input, :prompt, "2"})
+
+      igniter =
+        test_project()
+        |> Igniter.compose_task("bb.add_nx_backend", [])
+
+      assert_received {:mix_shell, :prompt, ["Which Nx backend would you like to use?" <> _]}
+      assert_dep_added(igniter, "nx_eigen")
     end
   end
 

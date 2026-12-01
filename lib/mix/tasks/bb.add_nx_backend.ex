@@ -80,16 +80,12 @@ if Code.ensure_loaded?(Igniter) do
         backend = explicit_backend(igniter) ->
           apply_backend(igniter, backend)
 
-        non_interactive?(igniter) ->
+        igniter.args.options[:yes] ->
           apply_backend(igniter, :exla)
 
         true ->
           apply_backend(igniter, prompt_backend())
       end
-    end
-
-    defp non_interactive?(igniter) do
-      igniter.args.options[:yes] || igniter.assigns[:test_mode?]
     end
 
     defp already_configured?(igniter) do

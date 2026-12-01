@@ -8,9 +8,15 @@ defmodule Mix.Tasks.Bb.InstallTest do
 
   @moduletag :igniter
 
+  setup do
+    previous_shell = Mix.shell()
+    Mix.shell(Mix.Shell.Process)
+    on_exit(fn -> Mix.shell(previous_shell) end)
+  end
+
   test "creates a robot module with default name" do
     test_project()
-    |> Igniter.compose_task("bb.install")
+    |> Igniter.compose_task("bb.install", ["--yes"])
     |> assert_creates("lib/test/robot.ex", """
     defmodule Test.Robot do
       use BB
@@ -38,7 +44,7 @@ defmodule Mix.Tasks.Bb.InstallTest do
   test "adds the robot to the supervision tree" do
     igniter =
       test_project()
-      |> Igniter.compose_task("bb.install")
+      |> Igniter.compose_task("bb.install", ["--yes"])
 
     assert_creates(igniter, "lib/test/application.ex")
 
@@ -50,7 +56,7 @@ defmodule Mix.Tasks.Bb.InstallTest do
 
   test "adds bb to formatter imports" do
     test_project()
-    |> Igniter.compose_task("bb.install")
+    |> Igniter.compose_task("bb.install", ["--yes"])
     |> assert_has_patch(".formatter.exs", """
     + |  import_deps: [:bb]
     """)
@@ -58,9 +64,9 @@ defmodule Mix.Tasks.Bb.InstallTest do
 
   test "installation is idempotent" do
     test_project()
-    |> Igniter.compose_task("bb.install")
+    |> Igniter.compose_task("bb.install", ["--yes"])
     |> apply_igniter!()
-    |> Igniter.compose_task("bb.install")
+    |> Igniter.compose_task("bb.install", ["--yes"])
     |> assert_unchanged()
   end
 
@@ -74,5 +80,25 @@ defmodule Mix.Tasks.Bb.InstallTest do
 
     {_, mix} = Rewrite.source(igniter.rewrite, "mix.exs")
     assert mix.content =~ ~r/\{:exla, "~> [0-9.]+"\}/
+  end
+
+  test "passes --yes through to bb.add_nx_backend, which picks EXLA without prompting" do
+    igniter =
+      test_project()
+      |> Igniter.compose_task("bb.install", ["--yes"])
+
+    refute_received {:mix_shell, :prompt, _}
+
+    {_, runtime} = Rewrite.source(igniter.rewrite, "config/runtime.exs")
+    assert runtime.content =~ "config :nx, default_backend: EXLA.Backend"
+  end
+
+  test "passes --backend through to bb.add_nx_backend alongside --yes" do
+    igniter =
+      test_project()
+      |> Igniter.compose_task("bb.install", ["--yes", "--backend", "binary"])
+
+    {_, mix} = Rewrite.source(igniter.rewrite, "mix.exs")
+    refute mix.content =~ ":exla"
   end
 end
