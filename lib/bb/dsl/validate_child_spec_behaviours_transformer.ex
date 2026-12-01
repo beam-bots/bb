@@ -4,8 +4,8 @@
 
 defmodule BB.Dsl.ValidateChildSpecBehavioursTransformer do
   @moduledoc """
-  Enforces that every module wired into a component slot in the topology DSL
-  implements the matching BB component behaviour.
+  Enforces that every module wired into a component slot in the DSL, and every
+  command handler, implements the matching BB behaviour.
 
   Spark's built-in `{:behaviour, X}` schema type only validates that the
   value is an atom — it does not check behaviour conformance — so a bare
@@ -20,7 +20,7 @@ defmodule BB.Dsl.ValidateChildSpecBehavioursTransformer do
 
   use Spark.Dsl.Transformer
 
-  alias BB.Dsl.{Actuator, Bridge, Controller, Estimator, Joint, Link, Sensor}
+  alias BB.Dsl.{Actuator, Bridge, Command, Controller, Estimator, Joint, Link, Sensor}
   alias Spark.Dsl.Transformer
   alias Spark.Error.DslError
 
@@ -40,6 +40,7 @@ defmodule BB.Dsl.ValidateChildSpecBehavioursTransformer do
     with :ok <- check_controllers(dsl, robot_module),
          :ok <- check_robot_sensors(dsl, robot_module),
          :ok <- check_bridges(dsl, robot_module),
+         :ok <- check_commands(dsl, robot_module),
          :ok <- check_topology(dsl, robot_module) do
       {:ok, dsl}
     end
@@ -67,6 +68,17 @@ defmodule BB.Dsl.ValidateChildSpecBehavioursTransformer do
     |> Enum.filter(&is_struct(&1, Bridge))
     |> reduce_check(robot_module, BB.Bridge, fn %Bridge{name: name} ->
       [:parameters, name]
+    end)
+  end
+
+  defp check_commands(dsl, robot_module) do
+    dsl
+    |> Transformer.get_entities([:commands])
+    |> Enum.filter(&is_struct(&1, Command))
+    |> Enum.reduce_while(:ok, fn %Command{name: name, handler: handler}, :ok ->
+      handler
+      |> check_one([:commands, name], robot_module, BB.Command)
+      |> to_reduce_acc()
     end)
   end
 
@@ -150,12 +162,11 @@ defmodule BB.Dsl.ValidateChildSpecBehavioursTransformer do
 
     # `ensure_compiled` asks Mix to finish compiling the module first when it's
     # part of the current project, so we don't race with in-tree fixtures that
-    # reference a sensor/actuator defined elsewhere in the same package. If
-    # the module genuinely can't be located, defer to runtime — the component
-    # server will refuse to start a module that doesn't implement the
-    # expected behaviour. Halting compilation here would block legitimate
-    # cross-package CI matrices where the referenced module isn't yet
-    # loadable from the transformer's vantage point.
+    # reference a sensor/actuator defined elsewhere in the same package. A
+    # module it can't locate may still be defined later in the same compile -
+    # further down the same file, or on the far side of a compile-time cycle -
+    # so it isn't an error yet. `BB.Dsl.Verifiers.ValidateChildSpecs` runs once
+    # compilation has finished and reports a module that still doesn't exist.
     case Code.ensure_compiled(module) do
       {:module, _} ->
         if behaviour in declared_behaviours(module) do

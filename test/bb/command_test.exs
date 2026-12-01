@@ -6,10 +6,6 @@ defmodule BB.CommandTest do
   use ExUnit.Case, async: true
   alias BB.Dsl.{Command, Info}
 
-  defmodule TestHandler do
-    @moduledoc false
-  end
-
   describe "command DSL" do
     defmodule SingleCommandRobot do
       @moduledoc false
@@ -17,7 +13,7 @@ defmodule BB.CommandTest do
 
       commands do
         command :arm do
-          handler(BB.CommandTest.TestHandler)
+          handler(BB.Test.ImmediateSuccessCommand)
         end
       end
 
@@ -34,7 +30,7 @@ defmodule BB.CommandTest do
       [command] = commands
       assert is_struct(command, Command)
       assert command.name == :arm
-      assert command.handler == BB.CommandTest.TestHandler
+      assert command.handler == BB.Test.ImmediateSuccessCommand
       assert command.timeout == :infinity
       assert command.allowed_states == [:idle]
     end
@@ -47,7 +43,7 @@ defmodule BB.CommandTest do
 
       commands do
         command :navigate do
-          handler(BB.CommandTest.TestHandler)
+          handler(BB.Test.ImmediateSuccessCommand)
           timeout(30_000)
           allowed_states([:idle])
           cancel([:default])
@@ -76,7 +72,7 @@ defmodule BB.CommandTest do
 
       commands do
         command :navigate_to_pose do
-          handler(BB.CommandTest.TestHandler)
+          handler(BB.Test.ImmediateSuccessCommand)
 
           argument :target_pose, :map do
             required(true)
@@ -121,18 +117,18 @@ defmodule BB.CommandTest do
 
       commands do
         command :arm do
-          handler(BB.CommandTest.TestHandler)
+          handler(BB.Test.ImmediateSuccessCommand)
           allowed_states([:disarmed, :idle])
         end
 
         command :disarm do
-          handler(BB.CommandTest.TestHandler)
+          handler(BB.Test.ImmediateSuccessCommand)
           allowed_states([:idle])
           cancel([:default])
         end
 
         command :navigate do
-          handler(BB.CommandTest.TestHandler)
+          handler(BB.Test.ImmediateSuccessCommand)
           allowed_states([:idle])
         end
       end
@@ -166,7 +162,7 @@ defmodule BB.CommandTest do
 
         commands do
           command :navigate do
-            handler(BB.CommandTest.TestHandler)
+            handler(BB.Test.ImmediateSuccessCommand)
           end
         end
 
