@@ -5,11 +5,8 @@
 defmodule BB.Safety.ArmEpochTest do
   @moduledoc """
   Tests for arm epoch allocation and invalidation.
-
-  These run synchronously because they interact with the global
-  `BB.Safety.Controller` GenServer and need robots in a known state.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   defmodule Robot do
     @moduledoc false

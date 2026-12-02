@@ -369,9 +369,6 @@ defmodule BB.Robot.Runtime do
 
   @impl GenServer
   def init({robot_module, opts}) do
-    # Register robot with the safety controller for arm/disarm state management
-    :ok = SafetyController.register_robot(robot_module)
-
     robot = robot_module.robot()
     {:ok, robot_state} = RobotState.new(robot, history: Info.joint_history(robot_module))
 

@@ -9,7 +9,7 @@ defmodule BB.Safety.DisarmFailurePathsTest do
   has given up, and when a callback fails in a way that takes its own process
   down with it.
 
-  Runs synchronously because it shares the global `BB.Safety.Controller`.
+  Runs synchronously because its test doubles report through `:persistent_term`.
   """
   use ExUnit.Case, async: false
 
@@ -177,7 +177,7 @@ defmodule BB.Safety.DisarmFailurePathsTest do
       assert_receive {:actuator_init, @shoulder, second}
 
       # The controller has handled the dead handler's :DOWN before the disarm.
-      :sys.get_state(BB.Safety.Controller)
+      :sys.get_state(safety_controller(TwoActuatorRobot))
 
       result = BB.Safety.disarm(TwoActuatorRobot)
       send(second, :proceed)
@@ -194,7 +194,7 @@ defmodule BB.Safety.DisarmFailurePathsTest do
       Process.exit(first, :kill)
       assert_receive {:actuator_init, @shoulder, second}
       :sys.get_state(second)
-      :sys.get_state(BB.Safety.Controller)
+      :sys.get_state(safety_controller(TwoActuatorRobot))
 
       assert :ok = BB.Safety.disarm(TwoActuatorRobot)
 
@@ -237,13 +237,73 @@ defmodule BB.Safety.DisarmFailurePathsTest do
     end
   end
 
+  describe "the robot's supervisor being killed" do
+    setup do
+      start_robot(TwoActuatorRobot, @shoulder, restart: :temporary)
+    end
+
+    test "disarms every handler as the safety controller terminates",
+         %{shoulder: shoulder, elbow: elbow} do
+      :ok = BB.Safety.arm(TwoActuatorRobot)
+      root = Process.whereis(TwoActuatorRobot)
+
+      # Every child of the root, so the test does not end while one is still
+      # shutting down under a name the next test's robot needs.
+      child_refs =
+        for {_id, pid, _type, _modules} <- Supervisor.which_children(root), is_pid(pid) do
+          Process.monitor(pid)
+        end
+
+      Process.exit(root, :kill)
+
+      assert_receive {:disarmed, @shoulder, ^shoulder}
+      assert_receive {:disarmed, @elbow, ^elbow}
+
+      for ref <- child_refs do
+        assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+      end
+    end
+  end
+
+  describe "the safety controller crashing" do
+    setup do
+      start_robot(TwoActuatorRobot)
+    end
+
+    test "disarms every handler on its way down, and the robot comes back disarmed",
+         %{shoulder: shoulder, elbow: elbow} do
+      :ok = BB.Safety.arm(TwoActuatorRobot)
+
+      # No clause handles this cast, so the controller raises.
+      TwoActuatorRobot
+      |> safety_controller()
+      |> GenServer.cast(:not_a_request)
+
+      assert_receive {:disarmed, @shoulder, ^shoulder}
+      assert_receive {:disarmed, @elbow, ^elbow}
+
+      assert_restarted_disarmed(TwoActuatorRobot, shoulder, elbow)
+    end
+
+    test "when killed outright, still stops the hardware and brings the robot back disarmed",
+         %{shoulder: shoulder, elbow: elbow} do
+      :ok = BB.Safety.arm(TwoActuatorRobot)
+
+      TwoActuatorRobot
+      |> safety_controller()
+      |> Process.exit(:kill)
+
+      assert_restarted_disarmed(TwoActuatorRobot, shoulder, elbow)
+    end
+  end
+
   describe "a disarm callback killed by a linked process" do
     setup do
       start_robot(BusFailureRobot, @bus)
     end
 
     test "is reported as a failure without taking down the safety controller" do
-      controller = Process.whereis(BB.Safety.Controller)
+      controller = safety_controller(BusFailureRobot)
       controller_ref = Process.monitor(controller)
       :ok = BB.Safety.arm(BusFailureRobot)
 
@@ -253,19 +313,36 @@ defmodule BB.Safety.DisarmFailurePathsTest do
       assert BB.Safety.state(BusFailureRobot) == :error
       assert_receive {:disarmed, @elbow, _elbow}
 
-      :sys.get_state(BB.Safety.Controller)
+      :sys.get_state(controller)
       refute_received {:DOWN, ^controller_ref, :process, ^controller, _reason}
-      assert Process.whereis(BB.Safety.Controller) == controller
+      assert safety_controller(BusFailureRobot) == controller
     end
   end
 
-  defp start_robot(robot, shoulder_path \\ @shoulder) do
+  defp start_robot(robot, shoulder_path \\ @shoulder, child_spec_overrides \\ []) do
     :persistent_term.put({ReportingActuator, robot}, %{test: self(), hold_init: false})
-    start_supervised!(robot)
+    start_supervised!(Supervisor.child_spec(robot, child_spec_overrides))
 
     assert_receive {:actuator_init, ^shoulder_path, shoulder}
     assert_receive {:actuator_init, @elbow, elbow}
     %{shoulder: shoulder, elbow: elbow}
+  end
+
+  defp safety_controller(robot), do: BB.Process.whereis(robot, BB.Safety.Controller)
+
+  # The robot's supervisor stops everything started after the controller and
+  # starts it again under a new one, which knows nothing of the old arming.
+  defp assert_restarted_disarmed(robot, shoulder, elbow) do
+    shoulder_ref = Process.monitor(shoulder)
+    elbow_ref = Process.monitor(elbow)
+
+    assert_receive {:DOWN, ^shoulder_ref, :process, ^shoulder, _reason}
+    assert_receive {:DOWN, ^elbow_ref, :process, ^elbow, _reason}
+    assert_receive {:actuator_init, @shoulder, _restarted_shoulder}
+    assert_receive {:actuator_init, @elbow, _restarted_elbow}
+
+    assert BB.Safety.state(robot) == :disarmed
+    assert :ok = BB.Safety.arm(robot)
   end
 
   defp hold_init(robot) do

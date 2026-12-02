@@ -95,7 +95,7 @@ defmodule BB.Supervisor do
 
     children = build_children(robot_module, settings, opts)
 
-    sup_mod.start_link(children, strategy: :one_for_one, name: robot_module)
+    sup_mod.start_link(children, strategy: :rest_for_one, name: robot_module)
   end
 
   defp build_children(robot_module, settings, opts) do
@@ -140,6 +140,7 @@ defmodule BB.Supervisor do
     [
       registry_child,
       pubsub_child,
+      {BB.Safety.Controller, robot_module},
       task_supervisor_child,
       command_supervisor_child,
       runtime_child,
