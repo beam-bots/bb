@@ -130,11 +130,15 @@ See `documentation/topics/understanding-safety.md` for comprehensive safety docu
 
 Key points:
 - Components that drive hardware implement a `disarm/1` callback defined on their behaviour: `BB.Actuator` (required), `BB.Controller`/`BB.Sensor` (optional). `BB.Safety` is the arm/disarm API, not a behaviour.
-- Components register with the safety system via `BB.Safety.register/2`
+- Components register with the safety system via `BB.Safety.register/2` in their `init/1`. Nothing registers for them: a component that implements `disarm/1` but never registers is never disarmed
 - `disarm/1` is called with the opts given at registration and must work without GenServer state (process may have crashed)
 - Safety states: `:disarmed` → `:armed` → `:disarming` → `:disarmed` (or `:error` on failure)
 - Disarm callbacks run concurrently with 5 second timeout
 - The `:error` state means hardware may not be safe - requires `force_disarm/1` to recover, which also restarts a stopped topology supervisor
+- Each robot has its own `BB.Safety.Controller`, a child of `BB.Supervisor` started before anything that touches hardware, so it stops last. It owns the robot's state and registrations in per-robot ETS tables, traps exits and disarms in `terminate/2`
+- The root supervisor is `:rest_for_one`: if the controller (or the runtime, or any process the hardware depends on) dies, everything after it is restarted and the robot comes back `:disarmed`. `BB.Safety.DisarmOnStop`, the last child, disarms the robot before its topology is stopped, so stopping is never mistaken for a hardware failure
+- A disarm requested while an arm command runs wins: `BB.Safety.Controller.arm/1` refuses commands that were running when any disarm was requested, with `{:error, :disarm_requested}`
+- Tests: reach a robot's controller with `BB.Process.whereis(robot, BB.Safety.Controller)`; there is no global one
 
 ### Structured Errors
 

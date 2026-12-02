@@ -10,6 +10,13 @@ defmodule BB.Safety do
   The `disarm/1` callback that components implement is now defined in `BB.Controller`
   and `BB.Actuator` behaviours.
 
+  Each robot has its own `BB.Safety.Controller`, started in the robot's
+  supervision tree, and these functions go to that robot's controller. A robot
+  that is not running reads as `:disarmed`, and calls that change its state
+  return `{:error, :not_registered}`. See `BB.Safety.Controller` for when the
+  disarm callbacks run, including when the robot stops or its controller
+  crashes.
+
   ## Safety States
 
   - `:disarmed` - Robot is safely disarmed, all disarm callbacks succeeded

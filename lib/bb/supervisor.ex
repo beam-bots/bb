@@ -12,30 +12,32 @@ defmodule BB.Supervisor do
   ## Supervision Tree Structure
 
   ```
-  BB.Supervisor (root, :one_for_one)
+  BB.Supervisor (root, :rest_for_one)
   ├── Registry (named {MyRobot, :registry})
   ├── PubSub Registry (named {MyRobot, :pubsub})
+  ├── BB.Safety.Controller (the robot's safety state and disarm callbacks)
   ├── Task.Supervisor (for general async tasks)
   ├── DynamicSupervisor (for command GenServers, temporary restart)
   ├── Runtime (robot state, state machine, command execution)
   ├── BB.BridgeSupervisor (:one_for_one)
   │   └── MavlinkBridge, PhoenixBridge...
-  └── BB.TopologySupervisor (:one_for_one)
-      ├── BB.SensorSupervisor (:one_for_one)
-      │   └── RobotSensor1, RobotSensor2...
-      ├── BB.ControllerSupervisor (:one_for_one)
-      │   └── Controller1, Controller2...
-      └── BB.LinkSupervisor(:base_link, :one_for_one)
-          ├── LinkSensor (link sensors)
-          ├── BB.SensorEstimatorSupervisor(:imu, :rest_for_one)
-          │   ├── ImuSensor (a sensor with nested estimators)
-          │   └── estimators (:one_for_one)
-          │       └── ImuEstimator
-          └── BB.JointSupervisor(:shoulder, :one_for_one)
-              ├── JointSensor
-              ├── JointActuator
-              └── BB.LinkSupervisor(:arm, :one_for_one)
-                  └── ...
+  ├── BB.TopologySupervisor (:one_for_one)
+  │   ├── BB.SensorSupervisor (:one_for_one)
+  │   │   └── RobotSensor1, RobotSensor2...
+  │   ├── BB.ControllerSupervisor (:one_for_one)
+  │   │   └── Controller1, Controller2...
+  │   └── BB.LinkSupervisor(:base_link, :one_for_one)
+  │       ├── LinkSensor (link sensors)
+  │       ├── BB.SensorEstimatorSupervisor(:imu, :rest_for_one)
+  │       │   ├── ImuSensor (a sensor with nested estimators)
+  │       │   └── estimators (:one_for_one)
+  │       │       └── ImuEstimator
+  │       └── BB.JointSupervisor(:shoulder, :one_for_one)
+  │           ├── JointSensor
+  │           ├── JointActuator
+  │           └── BB.LinkSupervisor(:arm, :one_for_one)
+  │               └── ...
+  └── BB.Safety.DisarmOnStop (disarms the robot before the topology stops)
   ```
 
   Each subsystem supervisor (sensors, controllers, bridges) has its own restart
@@ -44,6 +46,27 @@ defmodule BB.Supervisor do
   hardware-facing subtrees so they share a restart budget; when that budget is
   exhausted the safety controller force-disarms the robot.
 
+  ## The safety controller outlives the hardware
+
+  Each robot has its own `BB.Safety.Controller`, started straight after the
+  registries it needs and before everything else. Children stop in reverse
+  order, so it is the last of the robot's processes to stop: everything that
+  could drive hardware has gone before it does, and it disarms on its way out
+  if nothing has yet.
+
+  The root is `:rest_for_one` so that no hardware runs beside a controller that
+  does not know about it. If the controller dies, everything started after it -
+  commands, runtime, bridges and the whole topology - is stopped and started
+  again under a new controller, `:disarmed`. The same goes for each process the
+  hardware depends on: if the runtime fails, say, the hardware is disarmed and
+  restarted rather than left running beside a runtime that has forgotten it.
+
+  `BB.Safety.DisarmOnStop` is the last child, so it is the first one stopped,
+  whether the robot is stopping or the root is restarting everything after a
+  failed child. It has the controller disarm while the topology is still
+  running, and tells it that the topology is about to stop, so that stopping
+  is not mistaken for the hardware failing.
+
   ## Losing the hardware is not a reason to keep trying
 
   The topology supervisor is `:transient`, so exhausting its budget stops it for
@@ -51,12 +74,11 @@ defmodule BB.Supervisor do
   bus losing power, a cable pulled — does not come back because a supervisor
   asked a second time, and retrying only spends the root's budget until the root
   dies too. Losing the root is worse than losing the topology: it takes the
-  registries, the runtime and the robot's registration with
-  `BB.Safety.Controller` with it, and with them any record that the robot
-  faulted at all.
+  registries, the runtime and the robot's `BB.Safety.Controller` with it, and
+  with them any record that the robot faulted at all.
 
-  Stopping instead leaves the root standing, so the robot stays registered and
-  the `:error` the safety controller latches on the way down survives to be read.
+  Stopping instead leaves the root standing, so the safety controller keeps
+  running and the `:error` it latches on the way down survives to be read.
   The arm is gone; the robot still knows it had one. Recovery is deliberate: once
   the operator has checked the hardware, `BB.Safety.force_disarm/1` acknowledges
   the fault and starts the topology supervisor again, which also re-arms the
@@ -132,7 +154,7 @@ defmodule BB.Supervisor do
     # supervisor; its death triggers safety force-disarm. Transient rather than
     # permanent: a supervisor that exhausts its budget exits `:shutdown`, which
     # transient declines to restart, so the hardware subtree stays down and the
-    # root — and with it the robot's safety registration — stays up. The child
+    # root — and with it the robot's safety controller — stays up. The child
     # spec is retained, so acknowledging the fault can start it again.
     topology_supervisor_child =
       Supervisor.child_spec({BB.TopologySupervisor, {robot_module, opts}}, restart: :transient)

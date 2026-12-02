@@ -303,7 +303,11 @@ defmodule BB.Safety.Controller do
   @spec disarm(module(), keyword()) ::
           :ok
           | {:error,
-             :already_disarmed | :already_in_error | :not_registered | {:disarm_failed, list()}}
+             :already_disarmed
+             | :already_disarming
+             | :already_in_error
+             | :not_registered
+             | {:disarm_failed, list()}}
   def disarm(robot_module, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @default_disarm_timeout_ms)
     call_timeout = timeout + 5_000
