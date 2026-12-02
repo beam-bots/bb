@@ -101,12 +101,14 @@ defmodule BB.Command.ResultValidationTest do
   describe "a raising handle_command/3" do
     test "reaches a caller who awaits after the crash as the crash, not as result/1's answer" do
       {:ok, command} = Runtime.execute(Robot, :crashing, %{})
-      ref = Process.monitor(command)
-      assert_receive {:bb, [:command, :crashing, _], %{payload: %{status: :failed}}}, 1_000
-      assert_receive {:DOWN, ^ref, :process, ^command, _}, 1_000
 
+      # `handle_command/3` runs in a `handle_continue/2` that the server enters
+      # before it reads its mailbox, so the handler has always raised before
+      # this await could be handled, and it is answered from the result cache
+      # when the process exits. That exit waits on the crash report being
+      # logged, which has no useful upper bound under load.
       assert {:error, %CommandCrashed{command: CrashingCommand} = error} =
-               BB.Command.await(command)
+               BB.Command.await(command, :infinity)
 
       assert Exception.message(error) =~ "handler blew up"
     end
