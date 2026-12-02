@@ -9,7 +9,7 @@ if Code.ensure_loaded?(Igniter) do
     into per-attachment `transmission` blocks.
 
     Used by the upgrade tasks in each driver package (Feetech, Robotis,
-    PCA9685, Pigpio). The transformation is:
+    PCA9685). The transformation is:
 
     Before:
 
@@ -51,7 +51,7 @@ if Code.ensure_loaded?(Igniter) do
     The `offset` is computed as `(lower + upper) / 2`, preserving the
     auto-centering behaviour the Feetech/Robotis drivers used to derive
     internally. `lift_offset?: false` skips the offset computation — used by
-    the PCA9685 and Pigpio upgraders, which never auto-centered.
+    the PCA9685 upgrader, which never auto-centered.
 
     Also handles re-running on code that was previously upgraded to put the
     `transmission` block at the joint level: such blocks are removed and

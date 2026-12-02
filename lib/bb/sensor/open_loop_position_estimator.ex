@@ -38,14 +38,24 @@ defmodule BB.Sensor.OpenLoopPositionEstimator do
 
   ## Example DSL Usage
 
-      joint :shoulder, type: :revolute do
-        limit lower: ~u(-45 degree), upper: ~u(45 degree), velocity: ~u(60 degree_per_second)
+      controllers do
+        controller :pca9685, {BB.Servo.PCA9685.Controller, bus: "i2c-1", address: 0x40}
+      end
 
-        actuator :servo, {BB.Servo.Pigpio.Actuator, pin: 17}
-        sensor :feedback, {BB.Sensor.OpenLoopPositionEstimator,
-          actuator: :servo,
-          easing: :ease_in_out_quad
-        }
+      joint :shoulder do
+        type :revolute
+
+        limit lower: ~u(-45 degree),
+              upper: ~u(45 degree),
+              effort: ~u(1 newton_meter),
+              velocity: ~u(60 degree_per_second)
+
+        actuator :servo, {BB.Servo.PCA9685.Actuator, channel: 0, controller: :pca9685}
+
+        sensor :feedback,
+               {BB.Sensor.OpenLoopPositionEstimator, actuator: :servo, easing: :ease_in_out_quad}
+
+        link :upper_arm
       end
 
   ## How It Works

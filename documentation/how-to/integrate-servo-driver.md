@@ -20,7 +20,7 @@ Two patterns appear in the existing driver packages. Choose whichever fits your 
 
 | Shape | When to use it | Examples |
 |---|---|---|
-| **Standalone actuator** | One process per joint, no shared bus state. Typical for PWM servos. | `bb_servo_pca9685`, `bb_servo_pigpio` |
+| **Standalone actuator** | One process per joint, no shared bus state. Typical for PWM servos. | `bb_servo_pca9685` |
 | **Controller + actuator** | Shared serial bus, one controller process for many servos. | `bb_servo_feetech`, `bb_servo_robotis` |
 
 The two shapes share the same actuator-side patterns; the controller-plus-actuator shape adds a separate `BB.Controller` process that talks to the bus and exchanges per-servo data with the actuators via ETS or messages.
@@ -377,4 +377,3 @@ If the simulated arm overshoots or lags in `bb_liveview`, this calculation is th
   - `bb_servo_feetech` — controller + actuator, Feetech bus protocol.
   - `bb_servo_robotis` — controller + actuator, Dynamixel protocol.
   - `bb_servo_pca9685` — standalone actuator over I²C PWM.
-  - `bb_servo_pigpio` — standalone actuator over the pigpio daemon.
