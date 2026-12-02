@@ -11,6 +11,13 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.36.0](https://github.com/beam-bots/bb/compare/v0.35.0...v0.36.0) (2026-12-02)
+### Breaking Changes:
+
+* default `bb.add_nx_backend` to the pure-Elixir binary backend (#348) by James Harton
+
+
+
 ## [v0.35.0](https://github.com/beam-bots/bb/compare/v0.34.1...v0.35.0) (2026-12-01)
 ### Breaking Changes:
 
