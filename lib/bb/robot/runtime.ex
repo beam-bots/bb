@@ -42,7 +42,7 @@ defmodule BB.Robot.Runtime do
   require Logger
 
   alias BB.Command.{Context, Event}
-  alias BB.Dsl.{Info, Joint, Link}
+  alias BB.Dsl.Info
   alias BB.Error.Category.Full, as: CategoryFullError
   alias BB.Error.Invalid.Command, as: InvalidCommandError
   alias BB.Error.Invalid.CommandResult
@@ -56,7 +56,6 @@ defmodule BB.Robot.Runtime do
   alias BB.Parameter.Type, as: ParameterType
   alias BB.Robot.ParamResolver
   alias BB.Robot.State, as: RobotState
-  alias BB.Safety.Controller, as: SafetyController
   alias BB.StateMachine.Transition
 
   alias BB.Robot.CommandInfo
@@ -389,7 +388,7 @@ defmodule BB.Robot.Runtime do
     category_limits = Info.category_limits(robot_module)
 
     # Internal state tracks operational state (not safety state)
-    # The armed/disarmed state is owned by SafetyController
+    # The armed/disarmed state is owned by BB.Safety.Controller
     simulation_mode = Keyword.get(opts, :simulation)
 
     state = %__MODULE__{
@@ -425,7 +424,7 @@ defmodule BB.Robot.Runtime do
         state = resolve_and_subscribe_param_refs(state)
         # Set initial operational state in ETS
         state = set_robot_machine_state(state, initial_state)
-        {:ok, state, {:continue, :schedule_safety_verification}}
+        {:ok, state}
 
       {:error, reason} ->
         {:stop, reason}
@@ -448,13 +447,6 @@ defmodule BB.Robot.Runtime do
     else
       state
     end
-  end
-
-  @impl GenServer
-  def handle_continue(:schedule_safety_verification, state) do
-    # Allow time for child processes to start and register
-    Process.send_after(self(), :verify_safety_registrations, 1000)
-    {:noreply, state}
   end
 
   @impl GenServer
@@ -765,11 +757,6 @@ defmodule BB.Robot.Runtime do
     else
       {:noreply, state}
     end
-  end
-
-  def handle_info(:verify_safety_registrations, state) do
-    verify_safety_registrations(state)
-    {:noreply, state}
   end
 
   def handle_info(_msg, state) do
@@ -1336,100 +1323,6 @@ defmodule BB.Robot.Runtime do
     end)
 
     {:ok, state}
-  end
-
-  # Safety registration verification
-
-  defp verify_safety_registrations(state) do
-    robot_module = state.robot_module
-    expected = find_safety_implementers(robot_module)
-    registered = SafetyController.registered_handlers(robot_module)
-
-    missing = expected -- registered
-
-    if missing != [] do
-      Logger.warning(
-        "Safety verification for #{inspect(robot_module)}: " <>
-          "#{length(missing)} module(s) implement BB.Safety but have not registered: " <>
-          inspect(missing)
-      )
-    end
-  end
-
-  defp find_safety_implementers(robot_module) do
-    # Collect modules from robot-level sensors
-    robot_sensors =
-      robot_module
-      |> Info.sensors()
-      |> Enum.map(&extract_module(&1.child_spec))
-      |> Enum.filter(&implements_safety?/1)
-
-    # Collect modules from controllers
-    controllers =
-      robot_module
-      |> Info.controllers()
-      |> Enum.map(&extract_module(&1.child_spec))
-      |> Enum.filter(&implements_safety?/1)
-
-    # Collect modules from topology (link sensors, joint sensors/actuators)
-    topology_modules = find_topology_safety_implementers(robot_module)
-
-    Enum.uniq(robot_sensors ++ controllers ++ topology_modules)
-  end
-
-  defp find_topology_safety_implementers(robot_module) do
-    robot_module
-    |> Info.topology()
-    |> collect_from_topology([])
-  end
-
-  defp collect_from_topology([], acc), do: acc
-
-  defp collect_from_topology([entity | rest], acc) do
-    acc = collect_entity_modules(entity, acc)
-    collect_from_topology(rest, acc)
-  end
-
-  defp collect_entity_modules(%Link{sensors: sensors, joints: joints}, acc) do
-    sensor_modules =
-      sensors
-      |> Enum.map(&extract_module(&1.child_spec))
-      |> Enum.filter(&implements_safety?/1)
-
-    acc = acc ++ sensor_modules
-    collect_from_topology(joints, acc)
-  end
-
-  defp collect_entity_modules(
-         %Joint{sensors: sensors, actuators: actuators, link: link},
-         acc
-       ) do
-    sensor_modules =
-      sensors
-      |> Enum.map(&extract_module(&1.child_spec))
-      |> Enum.filter(&implements_safety?/1)
-
-    actuator_modules =
-      actuators
-      |> Enum.map(&extract_module(&1.child_spec))
-      |> Enum.filter(&implements_safety?/1)
-
-    acc = acc ++ sensor_modules ++ actuator_modules
-
-    if link do
-      collect_entity_modules(link, acc)
-    else
-      acc
-    end
-  end
-
-  defp collect_entity_modules(_other, acc), do: acc
-
-  defp extract_module({module, _opts}) when is_atom(module), do: module
-  defp extract_module(module) when is_atom(module), do: module
-
-  defp implements_safety?(module) do
-    Spark.implements_behaviour?(module, BB.Safety)
   end
 
   # Coerce goal values to their declared types and fill in declared defaults.

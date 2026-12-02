@@ -130,7 +130,7 @@ See `documentation/topics/understanding-safety.md` for comprehensive safety docu
 
 Key points:
 - Components that drive hardware implement a `disarm/1` callback defined on their behaviour: `BB.Actuator` (required), `BB.Controller`/`BB.Sensor` (optional). `BB.Safety` is the arm/disarm API, not a behaviour.
-- Components register with the safety system via `BB.Safety.register/2` in their `init/1`. Nothing registers for them: a component that implements `disarm/1` but never registers is never disarmed
+- Components register with the safety system via `BB.Safety.register/2` in their `init/1`, under their own `bb.path`. Nothing registers for them, so arming refuses with `BB.Error.Safety.DisarmNotRegistered` while any running component exports `disarm/1` without having registered - including an actuator whose `disarm/1` is a no-op. Test doubles (`BB.Test.MockActuator` and friends, `BB.Sim.Actuator`) register for this reason
 - `disarm/1` is called with the opts given at registration and must work without GenServer state (process may have crashed)
 - Safety states: `:disarmed` → `:armed` → `:disarming` → `:disarmed` (or `:error` on failure)
 - Disarm callbacks run concurrently with 5 second timeout

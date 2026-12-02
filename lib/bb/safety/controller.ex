@@ -69,6 +69,23 @@ defmodule BB.Safety.Controller do
   each component is disarmed exactly once, with the options it most recently
   registered.
 
+  ## Arming Requires Every Disarm to Be Registered
+
+  `arm/1` refuses with `BB.Error.Safety.DisarmNotRegistered` while any running
+  actuator, sensor or controller exports `disarm/1` but has no registration at
+  its path. Nothing else would ever call that `disarm/1`. The check reads the
+  components that are actually running, so under simulation it sees
+  `BB.Sim.Actuator` in place of the real actuator and ignores controllers left
+  out with `simulation: :omit`. A component without `disarm/1` has nothing to
+  check.
+
+  It runs on every arm, not at startup, because registration has no deadline:
+  a component may register from `handle_continue/2`, and one restarted later
+  registers again. Before asking the controller, `arm/1` waits for each
+  unregistered component to finish its `init/1` and any `handle_continue/2`
+  (a `:sys.get_state/1` round trip), so one that registers there is never
+  refused for arming too soon after it starts.
+
   ## Safety States
 
   - `:disarmed` - Robot is safely disarmed, all disarm callbacks succeeded
@@ -112,6 +129,7 @@ defmodule BB.Safety.Controller do
   use GenServer
   require Logger
 
+  alias BB.Error.Safety.DisarmNotRegistered
   alias BB.{Message, PubSub}
   alias BB.Safety.HardwareError
   alias BB.StateMachine.Transition
@@ -246,18 +264,6 @@ defmodule BB.Safety.Controller do
   end
 
   @doc """
-  Get list of registered handler modules for a robot.
-
-  Used by Runtime to verify all safety handlers have registered on startup.
-  """
-  @spec registered_handlers(module()) :: [module()]
-  def registered_handlers(robot_module) do
-    :ets.select(handlers_table(robot_module), [{{:_, :"$1", :_}, [], [:"$1"]}])
-  rescue
-    ArgumentError -> []
-  end
-
-  @doc """
   Arm the robot.
 
   Goes through GenServer to ensure proper state transitions and event publishing.
@@ -270,6 +276,10 @@ defmodule BB.Safety.Controller do
   Returns `{:error, :disarm_requested}` when called from a command that was
   already running when a disarm was requested. See "A Disarm Stops Commands
   Already Running From Arming" above.
+
+  Returns `{:error, %BB.Error.Safety.DisarmNotRegistered{}}` while a running
+  component exports `disarm/1` without having registered it. See "Arming
+  Requires Every Disarm to Be Registered" above.
   """
   @spec arm(module()) ::
           :ok
@@ -279,8 +289,12 @@ defmodule BB.Safety.Controller do
              | :disarm_requested
              | :in_error
              | :not_registered
-             | :topology_not_running}
-  def arm(robot_module), do: call(robot_module, :arm)
+             | :topology_not_running
+             | BB.Error.t()}
+  def arm(robot_module) do
+    await_unregistered_components(robot_module)
+    call(robot_module, :arm)
+  end
 
   @doc """
   Disarm the robot.
@@ -632,9 +646,63 @@ defmodule BB.Safety.Controller do
   defp arm_disarmed(%{topology: nil}), do: {:error, :topology_not_running}
 
   defp arm_disarmed(state) do
-    put_state(state.robot, :armed, allocate_epoch())
-    publish_transition(state.robot, :disarmed, :armed)
-    :ok
+    case unregistered_components(state.robot) do
+      [] ->
+        put_state(state.robot, :armed, allocate_epoch())
+        publish_transition(state.robot, :disarmed, :armed)
+        :ok
+
+      unregistered ->
+        {:error,
+         DisarmNotRegistered.exception(
+           robot: state.robot,
+           components: Enum.map(unregistered, fn {path, module, _pid} -> {path, module} end)
+         )}
+    end
+  end
+
+  defp unregistered_components(robot_module) do
+    registered_paths = registered_paths(robot_module)
+
+    robot_module
+    |> BB.Process.components()
+    |> Enum.filter(fn {path, module, _pid} ->
+      exports_disarm?(module) and not MapSet.member?(registered_paths, path)
+    end)
+    |> Enum.sort()
+  end
+
+  defp registered_paths(robot_module) do
+    handlers_table(robot_module)
+    |> :ets.select([{{:"$1", :_, :_}, [], [:"$1"]}])
+    |> MapSet.new()
+  rescue
+    ArgumentError -> MapSet.new()
+  end
+
+  defp exports_disarm?(module) do
+    Code.ensure_loaded?(module) and function_exported?(module, :disarm, 1)
+  end
+
+  # Only narrows the window in which a component still starting would be
+  # refused; the controller's own check decides. So a robot whose registry is
+  # not running is left for `call/2` to report.
+  defp await_unregistered_components(robot_module) do
+    robot_module
+    |> unregistered_components()
+    |> Enum.each(&await_started/1)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  # Returns once the component has finished `init/1` and any
+  # `handle_continue/2`, which is as long as a component registering from
+  # either can take. One that has died or doesn't answer is left for the
+  # controller's check to refuse.
+  defp await_started({_path, _module, pid}) do
+    :sys.get_state(pid)
+  catch
+    :exit, _reason -> :ok
   end
 
   defp disarm_armed(state, timeout) do

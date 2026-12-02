@@ -5,7 +5,18 @@
 # Actuator modules named for the DSL tests that declare them. Like
 # `BB.Test.MockActuator`, each claims `:position_feedback`, so a fixture whose
 # subject isn't position feedback doesn't trip
-# `BB.Dsl.Verifiers.ValidatePositionFeedback`.
+# `BB.Dsl.Verifiers.ValidatePositionFeedback`. Each registers its no-op
+# `disarm/1`, since arming refuses an actuator that hasn't.
+
+defmodule ActuatorFixture do
+  @moduledoc false
+
+  def init(module, opts) do
+    bb = Keyword.fetch!(opts, :bb)
+    BB.Safety.register(module, robot: bb.robot, path: bb.path)
+    {:ok, %{bb: bb}}
+  end
+end
 
 defmodule ServoMotor do
   @moduledoc false
@@ -22,7 +33,7 @@ defmodule ServoMotor do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}
@@ -39,7 +50,7 @@ defmodule MainMotor do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}
@@ -56,7 +67,7 @@ defmodule BrakeActuator do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}
@@ -73,7 +84,7 @@ defmodule ShoulderMotor do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}
@@ -90,7 +101,7 @@ defmodule ElbowMotor do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}
@@ -107,7 +118,7 @@ defmodule MyMotor do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}
@@ -128,7 +139,7 @@ defmodule TestActuator do
   def capabilities(_opts), do: [:position_feedback]
 
   @impl BB.Actuator
-  def init(opts), do: {:ok, %{bb: Keyword.fetch!(opts, :bb)}}
+  def init(opts), do: ActuatorFixture.init(__MODULE__, opts)
 
   @impl BB.Actuator
   def handle_command(_message, state), do: {:noreply, state}

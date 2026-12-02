@@ -10,7 +10,8 @@ defmodule BB.Test.MockActuator do
   isn't about actuation. It claims `:position_feedback`, standing in for a
   smart servo that reads its own position back, so a fixture doesn't trip
   `BB.Dsl.Verifiers.ValidatePositionFeedback` for a sensor it has no use
-  for. Its `disarm/1` always succeeds.
+  for. Its `disarm/1` always succeeds, and it registers it, since arming
+  refuses an actuator that hasn't.
   """
   use BB.Actuator, options_schema: []
 
@@ -22,6 +23,8 @@ defmodule BB.Test.MockActuator do
 
   @impl BB.Actuator
   def init(opts) do
+    bb = Keyword.fetch!(opts, :bb)
+    BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
     {:ok, %{opts: opts}}
   end
 

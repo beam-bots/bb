@@ -94,6 +94,14 @@ defmodule BB.Controller do
         @impl BB.Controller
         def disarm(opts), do: disable_hardware(opts[:bus])
       end
+
+  Arming checks that each running controller implementing `disarm/1` has a
+  registration at its own `bb.path`, and refuses with
+  `BB.Error.Safety.DisarmNotRegistered` if one hasn't. It checks on every arm,
+  after waiting for any unregistered controller to finish `init/1` and
+  `handle_continue/2`, so registering from either is fine. A controller
+  without `disarm/1` isn't checked, and nor is one left out of a simulation
+  with `simulation: :omit`.
   """
 
   # ----------------------------------------------------------------------------

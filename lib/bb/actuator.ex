@@ -54,6 +54,13 @@ defmodule BB.Actuator do
         def init(opts) do
           channel = Keyword.fetch!(opts, :channel)
           bb = Keyword.fetch!(opts, :bb)
+
+          BB.Safety.register(__MODULE__,
+            robot: bb.robot,
+            path: bb.path,
+            opts: [controller: opts[:controller], channel: channel]
+          )
+
           {:ok, %{channel: channel, bb: bb}}
         end
 
@@ -77,7 +84,9 @@ defmodule BB.Actuator do
 
         @impl BB.Actuator
         def init(opts) do
-          {:ok, %{bb: opts[:bb]}}
+          bb = Keyword.fetch!(opts, :bb)
+          BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+          {:ok, %{bb: bb}}
         end
 
         @impl BB.Actuator
@@ -120,6 +129,14 @@ defmodule BB.Actuator do
 
         {:ok, %{pin: opts[:pin]}}
       end
+
+  Every actuator must register, even one whose `disarm/1` does nothing because
+  another component - the controller that owns a shared bus, say - makes its
+  hardware safe. Arming checks that each running actuator has a registration
+  at its own `bb.path`, and refuses with `BB.Error.Safety.DisarmNotRegistered`
+  if one hasn't. It checks on every arm, after waiting for any unregistered
+  actuator to finish `init/1` and `handle_continue/2`, so registering from
+  either is fine.
 
   ## API
 

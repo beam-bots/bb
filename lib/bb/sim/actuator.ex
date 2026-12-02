@@ -59,6 +59,10 @@ defmodule BB.Sim.Actuator do
     motor_profile = Keyword.fetch!(opts, :motor_profile)
     [name, joint_name | _] = Enum.reverse(bb.path)
 
+    # There is no hardware to make safe, but arming refuses an actuator that
+    # hasn't registered its `disarm/1`.
+    BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+
     state = %__MODULE__{
       bb: bb,
       name: name,

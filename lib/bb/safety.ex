@@ -165,12 +165,16 @@ defmodule BB.Safety do
   Cannot arm while the robot's topology supervisor is not running, whichever
   path is taken.
 
+  Cannot arm while a running actuator, sensor or controller implements
+  `disarm/1` but has not registered it with `register/2`: the error is a
+  `BB.Error.Safety.DisarmNotRegistered` naming each one.
+
   A disarm requested while the arm command is running wins: the command's
   arm is refused with `{:error, :disarm_requested}` and the robot stays
   `:disarmed`. See `BB.Safety.Controller`.
 
   Returns `:ok` or `{:error, :already_armed | :in_error | :not_registered |
-  :topology_not_running | term()}`. When routed through a command, the error reason is whatever the
+  :topology_not_running | %BB.Error.Safety.DisarmNotRegistered{} | term()}`. When routed through a command, the error reason is whatever the
   command returned (typically a `BB.Error.State` exception or a
   `:command_failed` tuple).
   """

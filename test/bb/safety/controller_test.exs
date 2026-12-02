@@ -364,7 +364,7 @@ defmodule BB.Safety.ControllerTest do
                  path: [:base, :joint1, :servo]
                )
 
-      assert BB.Safety.Controller.registered_handlers(__MODULE__.NoSuchRobot) == []
+      assert :ets.whereis(Module.concat(__MODULE__.NoSuchRobot, SafetyHandlers)) == :undefined
     end
   end
 

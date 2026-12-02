@@ -51,7 +51,11 @@ defmodule BB.Actuator.DeliveryTest do
     def capabilities(_opts), do: [:position_feedback]
 
     @impl BB.Actuator
-    def init(_opts), do: {:ok, %{}}
+    def init(opts) do
+      bb = Keyword.fetch!(opts, :bb)
+      BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+      {:ok, %{}}
+    end
 
     @impl BB.Actuator
     def handle_command(_message, state), do: {:noreply, state}

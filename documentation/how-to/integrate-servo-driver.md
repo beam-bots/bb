@@ -64,11 +64,19 @@ defmodule MyServo.Actuator do
     [name, joint_name | _] = Enum.reverse(bb.path)
 
     with :ok <- validate_motor_profile(motor_profile, joint_name) do
+      channel = Keyword.fetch!(opts, :channel)
+
+      BB.Safety.register(__MODULE__,
+        robot: bb.robot,
+        path: bb.path,
+        opts: [channel: channel]
+      )
+
       state = %{
         bb: bb,
         name: name,
         joint_name: joint_name,
-        channel: Keyword.fetch!(opts, :channel),
+        channel: channel,
         motor_profile: motor_profile,
         current_motor_angle: motor_profile.motor_initial_position
       }
@@ -197,6 +205,12 @@ end
 ```
 
 The actuator registers itself with the controller at init and writes goal positions to the ETS table; the controller's polling loop reads them and flushes to the bus.
+
+On a shared bus the controller's `disarm/1` makes every servo safe, so the actuator's is `def disarm(_opts), do: :ok`. The actuator still registers it at init - arming refuses an actuator that hasn't:
+
+```elixir
+BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+```
 
 ### Publishing joint feedback from the controller
 

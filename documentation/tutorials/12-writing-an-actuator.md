@@ -122,10 +122,13 @@ defmodule MyDriver do
   def init(opts) do
     motor_profile = Keyword.fetch!(opts, :motor_profile)
     bb = Keyword.fetch!(opts, :bb)
+    channel = Keyword.fetch!(opts, :channel)
+
+    BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path, opts: [channel: channel])
 
     state = %{
       bb: bb,
-      channel: Keyword.fetch!(opts, :channel),
+      channel: channel,
       motor_profile: motor_profile,
       current_motor_angle: motor_profile.motor_initial_position
     }
@@ -209,6 +212,12 @@ What "stop" means is hardware-specific — cutting the drive signal, commanding
 the present position as the new goal. What it must not be is a silent no-op,
 because then a stop reports success while the joint keeps moving.
 
+`disarm/1` runs without your process's state - possibly after the process has
+crashed - so `init/1` registers it with the options it needs. Every actuator
+registers, even one whose `disarm/1` does nothing: the robot refuses to arm
+while an actuator hasn't. See [How to Implement Safety
+Callbacks](../how-to/implement-safety-callbacks.md).
+
 Notice what isn't in there:
 
 - No call to `BB.Robot.get_joint/2`. The wrapper already looked up the joint.
@@ -225,6 +234,12 @@ The motor profile's fields can be `nil` if the joint doesn't define the correspo
 @impl BB.Actuator
 def init(opts) do
   with {:ok, state} <- build_state(opts) do
+    BB.Safety.register(__MODULE__,
+      robot: state.bb.robot,
+      path: state.bb.path,
+      opts: [channel: state.channel]
+    )
+
     {:ok, state}
   else
     {:error, reason} -> {:stop, reason}

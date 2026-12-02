@@ -105,6 +105,13 @@ defmodule BB.Sensor do
         @impl BB.Sensor
         def disarm(opts), do: stop_hardware(opts)
       end
+
+  Arming checks that each running sensor implementing `disarm/1` has a
+  registration at its own `bb.path`, and refuses with
+  `BB.Error.Safety.DisarmNotRegistered` if one hasn't. It checks on every arm,
+  after waiting for any unregistered sensor to finish `init/1` and
+  `handle_continue/2`, so registering from either is fine. A sensor without
+  `disarm/1` isn't checked.
   """
 
   # ----------------------------------------------------------------------------
