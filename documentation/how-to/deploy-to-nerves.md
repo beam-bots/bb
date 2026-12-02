@@ -33,43 +33,63 @@ mix igniter.install bb
 This will:
 - Add `bb` to your dependencies
 - Create a `MyRobotFirmware.Robot` module with arm/disarm commands and a base link
-- Add the robot to your application supervision tree
+- Add the robot to your application supervision tree, starting it with options from a generated `robot_opts/0` helper. The helper reads the robot's options from your application config and, when the `SIMULATE` environment variable is set, adds `simulation: :kinematic` to them
 - Configure the formatter for the BB DSL
 
 ## Step 3: Add Hardware Drivers
 
-Add servo driver dependencies for your hardware. For example, with a PCA9685 PWM controller:
+Install the driver for your hardware. For example, with a PCA9685 PWM controller on I2C bus `i2c-1`:
 
 ```bash
-mix igniter.install bb_servo_pca9685
+mix igniter.install bb_servo_pca9685 --bus i2c-1
 ```
 
-Or manually add to `mix.exs`:
+This adds `bb_servo_pca9685` to your dependencies and a `:pca9685` controller to your robot. The controller takes its bus and address from parameters, so they can be changed in config rather than in code:
 
 ```elixir
-defp deps do
-  [
-    # ... existing deps ...
-    {:bb_servo_pca9685, "~> 0.10"}
-  ]
+# lib/my_robot_firmware/robot.ex
+controllers do
+  controller :pca9685,
+             {BB.Servo.PCA9685.Controller,
+              bus: param([:config, :pca9685, :bus]),
+              address: param([:config, :pca9685, :address])}
+end
+
+parameters do
+  group :config do
+    group :pca9685 do
+      param :bus, type: :string, doc: "I2C bus name (e.g. \"i2c-1\")"
+
+      param :address, type: :integer, default: 0x40, doc: "I2C address of the PCA9685"
+    end
+  end
 end
 ```
 
-Then run `mix deps.get`.
+The bus is written to `config/config.exs` as a startup parameter for the robot:
+
+```elixir
+# config/config.exs
+config :my_robot_firmware, MyRobotFirmware.Robot, params: [config: [pca9685: [bus: "i2c-1"]]]
+```
+
+The address defaults to `0x40`, a board with no address jumpers set. If yours is jumpered to another address, add it beside the bus:
+
+```elixir
+config :my_robot_firmware, MyRobotFirmware.Robot,
+  params: [config: [pca9685: [bus: "i2c-1", address: 0x41]]]
+```
+
+For a second board, run the installer again with another name, e.g. `--name pca9685_b`.
 
 ## Step 4: Configure Your Robot
 
-Edit the generated robot module to add your hardware configuration:
+The installer leaves your topology alone, because servos belong on individual joints. Add a joint for each servo to the generated robot module, with an actuator that drives it through the `:pca9685` controller and a position estimator that reports where it is:
 
 ```elixir
 # lib/my_robot_firmware/robot.ex
 defmodule MyRobotFirmware.Robot do
   use BB
-
-  # Add controller for your servo driver
-  controllers do
-    controller :pca9685, {BB.Servo.PCA9685.Controller, bus: "i2c-1", address: 0x40}
-  end
 
   commands do
     command :arm do
@@ -84,12 +104,14 @@ defmodule MyRobotFirmware.Robot do
   end
 
   topology do
-    link :base do
+    link :base_link do
       joint :pan do
         type :revolute
 
-        limit lower: ~u(-90 degree), upper: ~u(90 degree),
-              velocity: ~u(60 degree_per_second), effort: ~u(1 newton_meter)
+        limit lower: ~u(-90 degree),
+              upper: ~u(90 degree),
+              velocity: ~u(60 degree_per_second),
+              effort: ~u(1 newton_meter)
 
         # Add actuator and sensor for each joint. Names are unique across the
         # whole robot, so they carry the joint.
@@ -103,8 +125,10 @@ defmodule MyRobotFirmware.Robot do
       joint :tilt do
         type :revolute
 
-        limit lower: ~u(-45 degree), upper: ~u(45 degree),
-              velocity: ~u(60 degree_per_second), effort: ~u(1 newton_meter)
+        limit lower: ~u(-45 degree),
+              upper: ~u(45 degree),
+              velocity: ~u(60 degree_per_second),
+              effort: ~u(1 newton_meter)
 
         actuator :tilt_servo, {BB.Servo.PCA9685.Actuator, channel: 1, controller: :pca9685}
         sensor :tilt_position, {BB.Sensor.OpenLoopPositionEstimator, actuator: :tilt_servo}
@@ -114,8 +138,27 @@ defmodule MyRobotFirmware.Robot do
       end
     end
   end
+
+  controllers do
+    controller :pca9685,
+               {BB.Servo.PCA9685.Controller,
+                bus: param([:config, :pca9685, :bus]),
+                address: param([:config, :pca9685, :address])}
+  end
+
+  parameters do
+    group :config do
+      group :pca9685 do
+        param :bus, type: :string, doc: "I2C bus name (e.g. \"i2c-1\")"
+
+        param :address, type: :integer, default: 0x40, doc: "I2C address of the PCA9685"
+      end
+    end
+  end
 end
 ```
+
+The estimator isn't optional: an RC servo reports nothing back, so without one the joint reads as parked at its initial position however far the servo moves.
 
 ## Step 5: Configure Hardware
 
@@ -124,13 +167,6 @@ Set up hardware-specific configuration in your Nerves config:
 ```elixir
 # config/target.exs
 config :nerves, :firmware, rootfs_overlay: "rootfs_overlay"
-```
-
-If using GPIO (e.g., for `bb_servo_pigpio`):
-
-```elixir
-config :pigpiox,
-  gpio_port: 8888
 ```
 
 ## Step 6: Build and Deploy
@@ -171,7 +207,7 @@ alias MyRobotFirmware.Robot
 {:ok, :armed, _} = BB.Command.await(cmd)
 
 # Move joints
-:ok = BB.Actuator.set_position(Robot, :servo, 0.5)
+:ok = BB.Actuator.set_position(Robot, :pan_servo, 0.5)
 ```
 
 ## Network Control
@@ -300,12 +336,13 @@ end
 
 ## Testing Locally
 
-Test your robot code on your development machine before deploying:
+Test your robot code on your development machine before deploying by booting it in simulation:
 
-```elixir
-# Start in simulation mode
-{:ok, _} = BB.Supervisor.start_link(MyRobotFirmware.Robot, simulation: :kinematic)
+```bash
+SIMULATE=1 iex -S mix
 ```
+
+Controllers are omitted in simulation, so nothing tries to open the I2C bus, and the robot sees the same configured parameters as it does on the device.
 
 ## Adding More Robots
 
