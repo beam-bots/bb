@@ -75,9 +75,9 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     # The robot starts with the application. Its child-spec opts come from a
-    # generated `robot_opts/0` helper so a project can boot into `:kinematic`
-    # simulation with `SIMULATE=1 iex -S mix`, or feed startup opts from config,
-    # without editing the supervision tree by hand.
+    # generated `robot_opts/0` helper, which reads startup opts from config and,
+    # under `SIMULATE=1 iex -S mix`, adds `simulation: :kinematic` on top — so
+    # configured params are the same in simulation as on hardware.
     defp add_to_supervision_tree(igniter, robot_module) do
       igniter
       |> add_robot_child(robot_module)
@@ -131,10 +131,12 @@ if Code.ensure_loaded?(Igniter) do
     defp robot_opts_function_code(app_name, robot_module) do
       """
       defp robot_opts do
+        opts = Application.get_env(#{inspect(app_name)}, #{inspect(robot_module)}, [])
+
         if System.get_env("SIMULATE") do
-          [simulation: :kinematic]
+          Keyword.put(opts, :simulation, :kinematic)
         else
-          Application.get_env(#{inspect(app_name)}, #{inspect(robot_module)}, [])
+          opts
         end
       end
       """

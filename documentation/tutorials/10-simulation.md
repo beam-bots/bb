@@ -155,9 +155,9 @@ The `simulation` option is an atom so that other modes can be added later, such 
 
 ## Environment-Based Mode Selection
 
-The generated `robot_opts/0` already switches on the `SIMULATE` environment variable, so `SIMULATE=1 iex -S mix` runs in simulation and a plain start runs on hardware.
+The generated `robot_opts/0` reads the robot's options from config and, when the `SIMULATE` environment variable is set, adds `simulation: :kinematic` to them. So `SIMULATE=1 iex -S mix` runs in simulation and a plain start runs on hardware, with the same configured parameters either way.
 
-To pin a mode per environment, set the robot's options in config — `robot_opts/0` reads them when `SIMULATE` is unset:
+To pin a mode per environment, set it in the robot's options in config:
 
 ```elixir
 # config/dev.exs

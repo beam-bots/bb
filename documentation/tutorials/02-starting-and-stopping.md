@@ -31,16 +31,18 @@ defmodule MyRobot.Application do
   end
 
   defp robot_opts do
+    opts = Application.get_env(:my_robot, MyRobot.Robot, [])
+
     if System.get_env("SIMULATE") do
-      [simulation: :kinematic]
+      Keyword.put(opts, :simulation, :kinematic)
     else
-      Application.get_env(:my_robot, MyRobot.Robot, [])
+      opts
     end
   end
 end
 ```
 
-So your robot starts automatically whenever your application boots. The generated `robot_opts/0` decides how: set the `SIMULATE` environment variable to boot in kinematic simulation (see [Simulation Mode](10-simulation.md)), otherwise it reads any startup options you've placed in config (see [Parameters](07-parameters.md)). Launch an IEx session with your project loaded:
+So your robot starts automatically whenever your application boots. The generated `robot_opts/0` decides how: it reads any startup options you've placed in config (see [Parameters](07-parameters.md)), and if the `SIMULATE` environment variable is set it adds `simulation: :kinematic` to them so the robot boots in kinematic simulation (see [Simulation Mode](10-simulation.md)). Launch an IEx session with your project loaded:
 
 ```sh
 iex -S mix
