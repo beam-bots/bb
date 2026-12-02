@@ -70,6 +70,7 @@ defmodule BB.Safety.Controller do
 
   @robots_table Module.concat(__MODULE__, Robots)
   @handlers_table Module.concat(__MODULE__, Handlers)
+  @task_supervisor Module.concat(__MODULE__, TaskSupervisor)
   @default_disarm_timeout_ms 5_000
 
   @type safety_state :: :disarmed | :armed | :disarming | :error
@@ -645,10 +646,16 @@ defmodule BB.Safety.Controller do
   defp disarm_all_handlers(robot_module, timeout) do
     handlers = :ets.match_object(@handlers_table, {{robot_module, :_}, :_, :_})
 
-    # Run callbacks concurrently with timeout
+    # Unlinked, because `safe_disarm/3` can only catch what the callback raises
+    # or throws. A callback can also be killed from outside - most commonly by
+    # a process it `start_link`ed failing to start, as reopening a vanished
+    # serial port does - and a linked task would pass that exit on to this
+    # controller, taking every robot's safety state and the other callbacks
+    # still running down with it.
     failures =
-      handlers
-      |> Task.async_stream(
+      @task_supervisor
+      |> Task.Supervisor.async_stream_nolink(
+        handlers,
         fn {{_robot, path}, module, opts} ->
           {path, safe_disarm(module, path, opts)}
         end,
@@ -667,6 +674,10 @@ defmodule BB.Safety.Controller do
         {:exit, {{{_robot, path}, _module, _opts}, :timeout}}, acc ->
           Logger.error("Disarm failed for #{inspect(path)}: timed out after #{timeout}ms")
           [{path, {:timeout, timeout}} | acc]
+
+        {:exit, {{{_robot, path}, _module, _opts}, reason}}, acc ->
+          Logger.error("Disarm failed for #{inspect(path)}: exited #{inspect(reason)}")
+          [{path, {:exit, reason}} | acc]
       end)
 
     case failures do

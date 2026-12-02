@@ -166,6 +166,14 @@ Disarm callbacks run concurrently with a 5-second timeout per callback. This des
 
 If any callback fails, times out, or raises, the robot transitions to `:error` rather than `:disarmed`.
 
+Each callback runs in its own task, unlinked from the safety controller, so a
+callback that dies cannot take the controller down with it. A callback that
+`start_link`s a process which fails to start - reopening a serial port that has
+gone away, say - is killed through that link even if it handles the
+`{:error, reason}` that `start_link` returns. That is reported as an
+`{:exit, reason}` failure for its path, the robot goes to `:error`, and every
+other callback still runs to completion.
+
 ## Hardware Error Reporting and Escalation
 
 Controllers and actuators can report hardware errors using `BB.Safety.report_error/3`. This publishes a `BB.Safety.HardwareError` message to `[:safety, :error]` for subscribers - it does not disarm the robot or change safety state.
@@ -345,6 +353,7 @@ Always design physical systems assuming software may not execute cleanup.
 | Should I use hardware safety for research robots? | Recommended |
 | Is software safety enough for unattended operation? | No |
 | Can disarm callbacks run if my actuator process crashed? | Yes, with the opts it registered, until a restarted process registers new ones |
+| Does a crashing disarm callback stop the others from running? | No, it is reported as a failure and the robot enters `:error` |
 | Will disarm callbacks run if the BEAM VM crashes? | No |
 | What happens if a disarm callback fails? | Robot enters `:error` state |
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |
