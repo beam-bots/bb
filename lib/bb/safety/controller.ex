@@ -12,9 +12,26 @@ defmodule BB.Safety.Controller do
   Uses two ETS tables:
 
   1. **Robots table** (protected set) - safety state per robot, writes only via GenServer
-  2. **Handlers table** (public bag) - direct writes for registration
+  2. **Handlers table** (public set) - direct writes for registration, one row per
+     `{robot, path}`
 
   Monitors robot supervisors and cleans up state when they terminate.
+
+  ## Handler Registrations Outlive Their Processes
+
+  A registration belongs to the component at its path, not to the process that
+  made it. It is kept when that process dies, replaced when the restarted
+  process registers again, and removed only when the robot itself stops - after
+  its handlers have been disarmed.
+
+  `disarm/1` exists to make hardware safe after the process that drove it has
+  gone, so its registration has to survive that process. Dropping it on the
+  process's `:DOWN` would skip the hardware in any disarm that ran before the
+  replacement registered, or that ran because the replacement never came: when
+  the topology supervisor gives up or the robot stops, every handler is shut
+  down - and its `:DOWN` delivered - before the supervisor's own. Keying by path
+  also means each component is disarmed exactly once, with the options it most
+  recently registered.
 
   ## Safety States
 
@@ -53,6 +70,7 @@ defmodule BB.Safety.Controller do
 
   @robots_table Module.concat(__MODULE__, Robots)
   @handlers_table Module.concat(__MODULE__, Handlers)
+  @task_supervisor Module.concat(__MODULE__, TaskSupervisor)
   @default_disarm_timeout_ms 5_000
 
   @type safety_state :: :disarmed | :armed | :disarming | :error
@@ -171,21 +189,22 @@ defmodule BB.Safety.Controller do
   Called by processes in their `init/1`. The opts should contain all
   hardware-specific parameters needed to call `disarm/1` without GenServer state.
 
+  The registration is keyed by robot and path. Registering again under the same
+  path - as a restarted process does - replaces it, and it is kept after the
+  registering process dies, until the robot stops. See "Handler Registrations
+  Outlive Their Processes" above.
+
   Writes directly to ETS to avoid blocking on the Controller's mailbox.
-  Uses a cast to set up process monitoring for cleanup on handler restart.
   """
   @spec register(module(), keyword()) :: :ok
   def register(module, opts) do
     robot = Keyword.fetch!(opts, :robot)
     path = Keyword.fetch!(opts, :path)
     disarm_opts = Keyword.get(opts, :opts, [])
-    pid = self()
 
-    # Direct ETS write - no GenServer call needed
-    :ets.insert(@handlers_table, {robot, module, path, disarm_opts, pid})
-
-    # Async monitoring setup - fire and forget
-    GenServer.cast(__MODULE__, {:monitor_handler, pid, robot})
+    # A single insert, so a concurrent disarm sees either the old registration
+    # or the new one - never neither.
+    :ets.insert(@handlers_table, {{robot, path}, module, disarm_opts})
 
     :ok
   end
@@ -197,9 +216,7 @@ defmodule BB.Safety.Controller do
   """
   @spec registered_handlers(module()) :: [module()]
   def registered_handlers(robot_module) do
-    @handlers_table
-    |> :ets.lookup(robot_module)
-    |> Enum.map(fn {_robot, module, _path, _opts, _pid} -> module end)
+    :ets.select(@handlers_table, [{{{robot_module, :_}, :"$1", :_}, [], [:"$1"]}])
   end
 
   @doc """
@@ -312,11 +329,11 @@ defmodule BB.Safety.Controller do
     # {robot_module, :armed | :disarmed, supervisor_monitor_ref, arm_epoch | nil}
     :ets.new(@robots_table, [:named_table, :protected, :set, read_concurrency: true])
 
-    # Handlers table (public bag): direct writes for registration
-    # {robot_module, module, path, opts, handler_pid}
-    :ets.new(@handlers_table, [:named_table, :public, :bag, read_concurrency: true])
+    # Handlers table (public set): direct writes for registration
+    # {{robot_module, path}, module, opts}
+    :ets.new(@handlers_table, [:named_table, :public, :set, read_concurrency: true])
 
-    {:ok, %{handler_monitors: %{}, topology_monitors: %{}}}
+    {:ok, %{topology_monitors: %{}}}
   end
 
   @impl GenServer
@@ -469,13 +486,6 @@ defmodule BB.Safety.Controller do
   end
 
   @impl GenServer
-  def handle_cast({:monitor_handler, pid, robot}, state) do
-    # Set up monitoring for cleanup on handler restart
-    ref = Process.monitor(pid)
-    new_state = update_in(state.handler_monitors, &Map.put(&1, ref, {robot, pid}))
-    {:noreply, new_state}
-  end
-
   def handle_cast({:report_error, robot_module, path, error}, state) do
     Logger.error(
       "Hardware error reported for #{inspect(robot_module)} at #{inspect(path)}: #{inspect(error)}"
@@ -487,16 +497,13 @@ defmodule BB.Safety.Controller do
   end
 
   @impl GenServer
-  def handle_info({:DOWN, ref, :process, pid, reason}, state) do
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
     cond do
       Map.has_key?(state.topology_monitors, ref) ->
         handle_topology_down(ref, reason, state)
 
       match?([[_]], :ets.match(@robots_table, {:"$1", :_, ref, :_})) ->
         handle_root_down(ref, reason, state)
-
-      Map.has_key?(state.handler_monitors, ref) ->
-        handle_handler_down(ref, pid, state)
 
       true ->
         {:noreply, state}
@@ -576,7 +583,7 @@ defmodule BB.Safety.Controller do
     end
 
     :ets.delete(@robots_table, robot_module)
-    :ets.match_delete(@handlers_table, {robot_module, :_, :_, :_, :_})
+    :ets.match_delete(@handlers_table, {{robot_module, :_}, :_, :_})
 
     topology_monitors =
       state.topology_monitors
@@ -589,12 +596,6 @@ defmodule BB.Safety.Controller do
   defp root_down_log_level(reason) when reason in [:normal, :shutdown], do: :warning
   defp root_down_log_level({:shutdown, _}), do: :warning
   defp root_down_log_level(_reason), do: :error
-
-  defp handle_handler_down(ref, pid, state) do
-    {{robot, ^pid}, handler_monitors} = Map.pop(state.handler_monitors, ref)
-    :ets.match_delete(@handlers_table, {robot, :_, :_, :_, pid})
-    {:noreply, %{state | handler_monitors: handler_monitors}}
-  end
 
   # --- Private Functions ---
 
@@ -643,14 +644,19 @@ defmodule BB.Safety.Controller do
   end
 
   defp disarm_all_handlers(robot_module, timeout) do
-    # Bag table: each row is {robot_module, module, path, opts, pid}
-    handlers = :ets.lookup(@handlers_table, robot_module)
+    handlers = :ets.match_object(@handlers_table, {{robot_module, :_}, :_, :_})
 
-    # Run callbacks concurrently with timeout
+    # Unlinked, because `safe_disarm/3` can only catch what the callback raises
+    # or throws. A callback can also be killed from outside - most commonly by
+    # a process it `start_link`ed failing to start, as reopening a vanished
+    # serial port does - and a linked task would pass that exit on to this
+    # controller, taking every robot's safety state and the other callbacks
+    # still running down with it.
     failures =
-      handlers
-      |> Task.async_stream(
-        fn {_robot, module, path, opts, _pid} ->
+      @task_supervisor
+      |> Task.Supervisor.async_stream_nolink(
+        handlers,
+        fn {{_robot, path}, module, opts} ->
           {path, safe_disarm(module, path, opts)}
         end,
         timeout: timeout,
@@ -665,9 +671,13 @@ defmodule BB.Safety.Controller do
         {:ok, {path, {:error, error}}}, acc ->
           [{path, error} | acc]
 
-        {:exit, {{_robot, _module, path, _opts, _pid}, :timeout}}, acc ->
+        {:exit, {{{_robot, path}, _module, _opts}, :timeout}}, acc ->
           Logger.error("Disarm failed for #{inspect(path)}: timed out after #{timeout}ms")
           [{path, {:timeout, timeout}} | acc]
+
+        {:exit, {{{_robot, path}, _module, _opts}, reason}}, acc ->
+          Logger.error("Disarm failed for #{inspect(path)}: exited #{inspect(reason)}")
+          [{path, {:exit, reason}} | acc]
       end)
 
     case failures do

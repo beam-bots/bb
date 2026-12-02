@@ -99,6 +99,31 @@ The `disarm/1` callback receives only options, not GenServer state. This design 
 
 The trade-off: you must pass all hardware access information at registration time.
 
+## Registrations Outlive Their Processes
+
+A registration belongs to the component at its path, not to the process that
+made it:
+
+- **The process crashes** - the registration is kept. A disarm that runs before
+  the supervisor has restarted the component, or when it can't be restarted at
+  all, still calls its `disarm/1` with the opts it registered.
+- **The process restarts** - the new process registers under the same path,
+  replacing the old registration. The next disarm calls `disarm/1` once, with
+  the new opts.
+- **The robot stops** - every registered handler is disarmed, then the robot's
+  registrations are removed.
+
+Keeping registrations for dead processes is what lets the safety controller
+disarm hardware in the cases where it matters most. When the topology
+supervisor gives up, or the robot stops, the supervisors shut every component
+down *before* they exit themselves, so by the time the safety controller hears
+that the robot has stopped, every component behind it has already gone. Their
+`disarm/1` callbacks still run.
+
+Because a registration is identified by its path, always register with the
+component's own `bb.path`. Two components registering under the same path
+would replace each other, and only one of them would be disarmed.
+
 ## Which Component Registers and Disarms?
 
 Exactly one component owns each piece of hardware, and that component is
@@ -139,6 +164,14 @@ Disarm callbacks run concurrently with a 5-second timeout per callback. This des
 - **Why timeout?** - Hung hardware shouldn't block system shutdown forever
 
 If any callback fails, times out, or raises, the robot transitions to `:error` rather than `:disarmed`.
+
+Each callback runs in its own task, unlinked from the safety controller, so a
+callback that dies cannot take the controller down with it. A callback that
+`start_link`s a process which fails to start - reopening a serial port that has
+gone away, say - is killed through that link even if it handles the
+`{:error, reason}` that `start_link` returns. That is reported as an
+`{:exit, reason}` failure for its path, the robot goes to `:error`, and every
+other callback still runs to completion.
 
 ## Hardware Error Reporting and Escalation
 
@@ -318,7 +351,8 @@ Always design physical systems assuming software may not execute cleanup.
 | Is the software safety system enough for hobby projects? | Yes |
 | Should I use hardware safety for research robots? | Recommended |
 | Is software safety enough for unattended operation? | No |
-| Can disarm callbacks run if my actuator process crashed? | Yes |
+| Can disarm callbacks run if my actuator process crashed? | Yes, with the opts it registered, until a restarted process registers new ones |
+| Does a crashing disarm callback stop the others from running? | No, it is reported as a failure and the robot enters `:error` |
 | Will disarm callbacks run if the BEAM VM crashes? | No |
 | What happens if a disarm callback fails? | Robot enters `:error` state |
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |

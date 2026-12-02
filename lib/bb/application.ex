@@ -9,6 +9,7 @@ defmodule BB.Application do
   @impl Application
   def start(_type, _args) do
     [
+      {Task.Supervisor, name: BB.Safety.Controller.TaskSupervisor},
       BB.Safety.Controller,
       BB.Command.ResultCache
     ]

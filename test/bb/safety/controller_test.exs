@@ -91,7 +91,7 @@ defmodule BB.Safety.ControllerTest do
       link :base do
         joint :joint1 do
           type :revolute
-          actuator :hanging, {BB.Test.FailingActuator, fail_mode: :hang}
+          actuator :hanging, {BB.Test.FailingActuator, fail_mode: :gated}
 
           limit do
             effort(~u(10 newton_meter))
@@ -311,6 +311,12 @@ defmodule BB.Safety.ControllerTest do
 
   describe "timeout handling" do
     test "a callback that never returns times out and transitions to error state" do
+      :persistent_term.put({BB.Test.FailingActuator, RobotWithHangingActuator}, self())
+
+      on_exit(fn ->
+        :persistent_term.erase({BB.Test.FailingActuator, RobotWithHangingActuator})
+      end)
+
       start_supervised!(RobotWithHangingActuator)
 
       :ok = BB.Safety.arm(RobotWithHangingActuator)

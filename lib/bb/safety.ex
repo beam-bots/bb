@@ -307,10 +307,17 @@ defmodule BB.Safety do
 
   Writes directly to ETS to avoid blocking on the Controller's mailbox.
 
+  The registration outlives the process that made it: if the process crashes,
+  its `disarm/1` still runs on the next disarm, with the opts it registered.
+  Registering again under the same path - as the restarted process does -
+  replaces it. Registrations are removed when the robot stops, after its
+  handlers have been disarmed.
+
   ## Options
 
   - `:robot` (required) - The robot module
-  - `:path` (required) - The path to this component (for logging)
+  - `:path` (required) - The path to this component. Identifies the
+    registration, so it must be the component's own path - pass `bb.path`.
   - `:opts` - Hardware-specific options passed to `disarm/1`
 
   ## Example
