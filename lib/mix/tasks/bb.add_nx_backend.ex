@@ -9,10 +9,13 @@ if Code.ensure_loaded?(Igniter) do
     #{@shortdoc}
 
     BB uses Nx for kinematics and motion planning. Nx defaults to
-    `Nx.BinaryBackend` — a pure-Elixir reference implementation that is fine
-    for sanity checks but orders of magnitude slower than the native backends.
-    This task prompts the user to pick a backend and applies the dep + config
-    changes.
+    `Nx.BinaryBackend`, a pure-Elixir implementation that needs no native code
+    and builds everywhere. BB's own tensor maths is small, so it is this task's
+    default too, and choosing it changes nothing in the project. The native
+    backends are much faster on large workloads, at the cost of native code:
+    EXLA compiles a C++ library when it is installed, Eigen and Torchx
+    download precompiled ones. This task prompts the user to pick a backend and
+    applies the dep + config changes.
 
     The `config :nx, default_backend: …` line is written to `config/runtime.exs`,
     not `config/config.exs`. BB performs compile-time tensor operations in
@@ -29,7 +32,7 @@ if Code.ensure_loaded?(Igniter) do
     # Interactive (prompts to choose a backend)
     mix bb.add_nx_backend
 
-    # Non-interactive (defaults to exla)
+    # Non-interactive (keeps the binary backend)
     mix bb.add_nx_backend --yes
 
     # Explicit choice
@@ -51,10 +54,11 @@ if Code.ensure_loaded?(Igniter) do
     alias Igniter.Util.IO, as: IgniterIO
 
     @backends [
-      {"EXLA (recommended — JIT-compiled native CPU/GPU)", :exla},
-      {"Torchx (libtorch — useful if you'll integrate with PyTorch models)", :torchx},
-      {"Eigen (Eigen C++ — great on embedded targets like the UNO Q or Raspberry Pi)", :eigen},
-      {"Binary (pure Elixir, slow, no extra dependencies)", :binary}
+      {"Binary (pure Elixir, works everywhere, no native code)", :binary},
+      {"EXLA (JIT-compiled CPU/GPU; compiles a native library when installed, needs a working C++ toolchain)",
+       :exla},
+      {"Eigen (downloads a precompiled library; needs FFTW installed on the system)", :eigen},
+      {"Torchx (downloads LibTorch; useful alongside PyTorch models)", :torchx}
     ]
 
     @packages %{
@@ -81,7 +85,7 @@ if Code.ensure_loaded?(Igniter) do
           apply_backend(igniter, backend)
 
         non_interactive?(igniter) ->
-          apply_backend(igniter, :exla)
+          apply_backend(igniter, :binary)
 
         true ->
           apply_backend(igniter, prompt_backend())
@@ -149,7 +153,7 @@ if Code.ensure_loaded?(Igniter) do
     defp apply_backend(igniter, :binary) do
       Igniter.add_notice(
         igniter,
-        "Nx will use the default BinaryBackend (pure Elixir). Performance will be limited; switch to EXLA, Torchx, or Eigen for serious workloads."
+        "Nx will use its default BinaryBackend (pure Elixir). For heavier workloads, switch to a native backend with `mix bb.add_nx_backend --backend exla` (or `torchx`, or `eigen`)."
       )
     end
 

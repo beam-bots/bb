@@ -109,19 +109,25 @@ defmodule Mix.Tasks.Bb.AddNxBackendTest do
     |> Igniter.assign(:test_mode?, false)
   end
 
+  defp assert_binary_backend_kept(igniter) do
+    igniter
+    |> assert_unchanged()
+    |> assert_has_notice(&(&1 =~ "mix bb.add_nx_backend --backend exla"))
+  end
+
   describe "non-interactive default" do
-    test "with --yes defaults to exla without prompting" do
+    test "with --yes keeps the binary backend without prompting" do
       outside_test_mode()
       |> Igniter.compose_task("bb.add_nx_backend", ["--yes"])
-      |> assert_dep_added("exla")
+      |> assert_binary_backend_kept()
 
       refute_received {:mix_shell, :prompt, _}
     end
 
-    test "under Igniter.Test defaults to exla without prompting" do
+    test "under Igniter.Test keeps the binary backend without prompting" do
       test_project()
       |> Igniter.compose_task("bb.add_nx_backend", [])
-      |> assert_dep_added("exla")
+      |> assert_binary_backend_kept()
 
       refute_received {:mix_shell, :prompt, _}
     end
@@ -137,6 +143,16 @@ defmodule Mix.Tasks.Bb.AddNxBackendTest do
 
       assert_received {:mix_shell, :prompt, ["Which Nx backend would you like to use?" <> _]}
       assert_dep_added(igniter, "nx_eigen")
+    end
+
+    test "accepting the prompt's default keeps the binary backend" do
+      send(self(), {:mix_shell_input, :prompt, ""})
+
+      outside_test_mode()
+      |> Igniter.compose_task("bb.add_nx_backend", [])
+      |> assert_binary_backend_kept()
+
+      assert_received {:mix_shell, :prompt, ["Which Nx backend would you like to use?" <> _]}
     end
   end
 

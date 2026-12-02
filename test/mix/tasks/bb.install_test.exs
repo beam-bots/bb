@@ -96,6 +96,32 @@ defmodule Mix.Tasks.Bb.InstallTest do
     assert mix.content =~ ~r/\{:exla, "~> [0-9.]+"\}/
   end
 
+  test "with --yes keeps the binary backend" do
+    igniter =
+      test_project()
+      |> Igniter.compose_task("bb.install", ["--yes"])
+
+    {_, mix} = Rewrite.source(igniter.rewrite, "mix.exs")
+    refute mix.content =~ ":exla"
+
+    case Rewrite.source(igniter.rewrite, "config/runtime.exs") do
+      {:ok, runtime} -> refute runtime.content =~ "default_backend"
+      {:error, _} -> :ok
+    end
+  end
+
+  test "with --yes and --backend exla installs EXLA" do
+    igniter =
+      test_project()
+      |> Igniter.compose_task("bb.install", ["--yes", "--backend", "exla"])
+
+    {_, runtime} = Rewrite.source(igniter.rewrite, "config/runtime.exs")
+    assert runtime.content =~ "config :nx, default_backend: EXLA.Backend"
+
+    {_, mix} = Rewrite.source(igniter.rewrite, "mix.exs")
+    assert mix.content =~ ~r/\{:exla, "~> [0-9.]+"\}/
+  end
+
   describe "flags given to bb.add_nx_backend" do
     setup do
       test_pid = self()
