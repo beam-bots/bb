@@ -262,9 +262,11 @@ defmodule BB.IgniterTest do
         {:code, device},
         config_file: "runtime.exs"
       )
-      |> assert_has_patch("config/runtime.exs", """
-      + |config :test, Test.Robot,
-      + |  params: [config: [widget: [device: System.get_env("WIDGET_DEVICE", "/dev/widget0")]]]
+      |> assert_creates("config/runtime.exs", """
+      import Config
+
+      config :test, Test.Robot,
+        params: [config: [widget: [device: System.get_env("WIDGET_DEVICE", "/dev/widget0")]]]
       """)
     end
 

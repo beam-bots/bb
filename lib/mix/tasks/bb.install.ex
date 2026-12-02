@@ -9,7 +9,8 @@ if Code.ensure_loaded?(Igniter) do
     #{@shortdoc}
 
     Composes `bb.add_robot` (scaffolds a robot module) and `bb.add_nx_backend`
-    (prompts to configure an Nx backend — defaults to EXLA).
+    (prompts to configure an Nx backend — defaults to the pure-Elixir binary
+    backend).
 
     ## Example
 
@@ -22,7 +23,7 @@ if Code.ensure_loaded?(Igniter) do
 
     * `--robot` - The module name for the robot (defaults to `{AppPrefix}.Robot`).
     * `--backend` - Nx backend to install: `exla`, `torchx`, `eigen`, or
-      `binary`. If omitted, the user is prompted (defaults to `exla` with
+      `binary`. If omitted, the user is prompted (defaults to `binary` with
       `--yes`).
     """
 
