@@ -83,6 +83,17 @@ defmodule BB.Safety.Controller do
   from the controller. If any callback fails or times out, the robot
   transitions to `:error` state.
 
+  ## A Disarm Stops Commands Already Running From Arming
+
+  An arm command - one that homes the robot first, say - runs while the robot
+  is still `:disarmed`, so a disarm requested meanwhile has nothing to disarm.
+  Every disarm request, accepted or not, therefore fences off the commands
+  running when it arrives: `arm/1` called from one of them returns
+  `{:error, :disarm_requested}`. A command started after the disarm is not
+  affected. The fence identifies a command by its process, so it covers
+  `arm/1` called from the command itself - as `BB.Command.Arm` does - but not
+  from another process the command starts.
+
   ## Arm Epochs
 
   Each successful arm allocates an *arm epoch* — a fencing token identifying
@@ -252,11 +263,20 @@ defmodule BB.Safety.Controller do
   Cannot arm while the robot's `BB.TopologySupervisor` is not running, whatever
   the safety state says - there would be no sensors, controllers or actuators
   behind it. Returns `{:error, :topology_not_running}` in that case.
+
+  Returns `{:error, :disarm_requested}` when called from a command that was
+  already running when a disarm was requested. See "A Disarm Stops Commands
+  Already Running From Arming" above.
   """
   @spec arm(module()) ::
           :ok
           | {:error,
-             :already_armed | :disarming | :in_error | :not_registered | :topology_not_running}
+             :already_armed
+             | :disarming
+             | :disarm_requested
+             | :in_error
+             | :not_registered
+             | :topology_not_running}
   def arm(robot_module), do: call(robot_module, :arm)
 
   @doc """
@@ -269,6 +289,10 @@ defmodule BB.Safety.Controller do
 
   When in `:error` state, the robot cannot be armed until `force_disarm/1`
   is called to acknowledge the failure and reset to `:disarmed`.
+
+  Whatever it returns, the request stops commands already running from arming
+  the robot afterwards. See "A Disarm Stops Commands Already Running From
+  Arming" above.
 
   ## Options
 
@@ -285,6 +309,12 @@ defmodule BB.Safety.Controller do
     call_timeout = timeout + 5_000
     call(robot_module, {:disarm, timeout}, call_timeout)
   end
+
+  @doc false
+  # For a disarm request that never reaches `disarm/2` - one routed to a
+  # command that is refused - so it still stops running commands from arming.
+  @spec fence_arming(module()) :: :ok | {:error, :not_registered}
+  def fence_arming(robot_module), do: call(robot_module, :fence_arming)
 
   @doc false
   # Called by `BB.Safety.DisarmOnStop` as it is stopped, just before the
@@ -385,6 +415,7 @@ defmodule BB.Safety.Controller do
        robot: robot_module,
        task_supervisor: task_supervisor,
        topology: nil,
+       fenced: %{},
        disarmed_for_stop?: false
      }}
   end
@@ -396,19 +427,22 @@ defmodule BB.Safety.Controller do
     {:reply, :ok, %{state | topology: Process.monitor(pid), disarmed_for_stop?: false}}
   end
 
-  def handle_call(:arm, _from, state) do
+  def handle_call(:arm, {caller, _tag}, state) do
     reply =
-      case lookup(state.robot) do
-        {:disarmed, _} -> arm_disarmed(state)
-        {:armed, _} -> {:error, :already_armed}
-        {:disarming, _} -> {:error, :disarming}
-        {:error, _} -> {:error, :in_error}
+      case {Map.has_key?(state.fenced, caller), lookup(state.robot)} do
+        {true, _} -> {:error, :disarm_requested}
+        {false, {:disarmed, _}} -> arm_disarmed(state)
+        {false, {:armed, _}} -> {:error, :already_armed}
+        {false, {:disarming, _}} -> {:error, :disarming}
+        {false, {:error, _}} -> {:error, :in_error}
       end
 
     {:reply, reply, state}
   end
 
   def handle_call({:disarm, timeout}, _from, state) do
+    state = fence_running_commands(state)
+
     reply =
       case lookup(state.robot) do
         {:disarmed, _} -> {:error, :already_disarmed}
@@ -420,12 +454,16 @@ defmodule BB.Safety.Controller do
     {:reply, reply, state}
   end
 
+  def handle_call(:fence_arming, _from, state) do
+    {:reply, :ok, fence_running_commands(state)}
+  end
+
   def handle_call(:hardware_stopping, _from, state) do
     if state.topology, do: Process.demonitor(state.topology, [:flush])
 
     Logger.info("Hardware for #{inspect(state.robot)} is stopping - disarming all handlers")
 
-    state = %{state | topology: nil}
+    state = fence_running_commands(%{state | topology: nil})
     disarm_for_stop(state)
 
     {:reply, :ok, %{state | disarmed_for_stop?: true}}
@@ -503,9 +541,16 @@ defmodule BB.Safety.Controller do
 
   @impl GenServer
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{topology: ref} = state) do
-    state = %{state | topology: nil}
+    state = fence_running_commands(%{state | topology: nil})
     force_disarm_for_topology_failure(state, reason)
     {:noreply, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    case state.fenced do
+      %{^pid => ^ref} -> {:noreply, %{state | fenced: Map.delete(state.fenced, pid)}}
+      _ -> {:noreply, state}
+    end
   end
 
   # Without its task supervisor the controller cannot run a disarm, so it
@@ -664,6 +709,22 @@ defmodule BB.Safety.Controller do
   defp terminate_log_level(reason) when reason in [:normal, :shutdown], do: :warning
   defp terminate_log_level({:shutdown, _}), do: :warning
   defp terminate_log_level(_reason), do: :error
+
+  # Every command running now is refused if it later tries to arm. The
+  # registry is gone if the robot's supervisor was killed, and then so are
+  # its commands.
+  defp fence_running_commands(state) do
+    fenced =
+      state.robot
+      |> BB.Command.list()
+      |> Enum.reduce(state.fenced, fn %{pid: pid}, fenced ->
+        Map.put_new_lazy(fenced, pid, fn -> Process.monitor(pid) end)
+      end)
+
+    %{state | fenced: fenced}
+  rescue
+    ArgumentError -> state
+  end
 
   # Runs in the caller of `force_disarm/1`, never in the controller:
   # `BB.TopologySupervisor.init/1` calls `register_topology_supervisor/1`, so

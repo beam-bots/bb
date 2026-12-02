@@ -158,6 +158,10 @@ defmodule BB.Safety do
   Cannot arm while the robot's topology supervisor is not running, whichever
   path is taken.
 
+  A disarm requested while the arm command is running wins: the command's
+  arm is refused with `{:error, :disarm_requested}` and the robot stays
+  `:disarmed`. See `BB.Safety.Controller`.
+
   Returns `:ok` or `{:error, :already_armed | :in_error | :not_registered |
   :topology_not_running | term()}`. When routed through a command, the error reason is whatever the
   command returned (typically a `BB.Error.State` exception or a
@@ -200,8 +204,14 @@ defmodule BB.Safety do
   @spec disarm(module(), keyword()) :: :ok | {:error, term()}
   def disarm(robot_module, opts \\ []) do
     case routed_command(robot_module, :__bb_disarm_command__) do
-      nil -> Controller.disarm(robot_module, opts)
-      command_name -> route_disarm(robot_module, command_name)
+      nil ->
+        Controller.disarm(robot_module, opts)
+
+      command_name ->
+        # The command may be refused - while an arm command is still running,
+        # the robot is `:disarmed` - and must not leave that arm to go ahead.
+        Controller.fence_arming(robot_module)
+        route_disarm(robot_module, command_name)
     end
   end
 
