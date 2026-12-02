@@ -235,6 +235,52 @@ defmodule BB.Safety.DisarmFailurePathsTest do
       assert_receive {:disarmed, @shoulder, ^shoulder}
       assert_receive {:disarmed, @elbow, ^elbow}
     end
+
+    test "disarms each handler exactly once and ends disarmed, not in error" do
+      # The PubSub registry links to its subscribers, and is stopped with the robot.
+      Process.flag(:trap_exit, true)
+      :ok = BB.Safety.arm(TwoActuatorRobot)
+      BB.PubSub.subscribe(TwoActuatorRobot, [:state_machine])
+
+      stop_supervised!(TwoActuatorRobot)
+
+      assert_receive {:bb, [:state_machine],
+                      %BB.Message{payload: %Transition{from: :armed, to: :disarming}}}
+
+      assert_receive {:bb, [:state_machine],
+                      %BB.Message{payload: %Transition{from: :disarming, to: :disarmed}}}
+
+      assert_receive {:disarmed, @shoulder, _shoulder}
+      assert_receive {:disarmed, @elbow, _elbow}
+
+      refute_received {:disarmed, _path, _incarnation}
+      refute_received {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :error}}}
+    end
+  end
+
+  describe "a process the hardware depends on crashing" do
+    setup do
+      start_robot(TwoActuatorRobot)
+    end
+
+    test "disarms every handler before the hardware is restarted, and leaves the robot disarmed",
+         %{shoulder: shoulder, elbow: elbow} do
+      :ok = BB.Safety.arm(TwoActuatorRobot)
+      BB.PubSub.subscribe(TwoActuatorRobot, [:state_machine])
+
+      TwoActuatorRobot
+      |> BB.Process.whereis(BB.Robot.Runtime)
+      |> Process.exit(:kill)
+
+      assert_receive {:disarmed, @shoulder, ^shoulder}
+      assert_receive {:disarmed, @elbow, ^elbow}
+      assert_receive {:actuator_init, @shoulder, _restarted_shoulder}
+      assert_receive {:actuator_init, @elbow, _restarted_elbow}
+
+      assert BB.Safety.state(TwoActuatorRobot) == :disarmed
+      refute_received {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :error}}}
+      assert :ok = BB.Safety.arm(TwoActuatorRobot)
+    end
   end
 
   describe "the robot's supervisor being killed" do

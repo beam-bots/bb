@@ -28,14 +28,24 @@ defmodule BB.Safety.Controller do
   ## When the Disarm Callbacks Run
 
   - **On `disarm/2`** - the operator's disarm.
-  - **When the topology supervisor stops** - see "Recovering from Hardware
+  - **When the topology supervisor gives up** - see "Recovering from Hardware
     Failure" in `BB.Safety`. The robot is latched in `:error`.
-  - **When the controller itself terminates** - the robot is being stopped,
-    its supervisor was killed, or the controller crashed. A crashed
-    controller's supervisor stops and restarts everything started after it,
-    so the hardware is restarted under the new controller, which starts
-    `:disarmed`. This runs whatever the robot's state, so a robot is disarmed
-    on the way down even if it was never armed.
+  - **When the robot's hardware is about to be stopped** - the robot is being
+    stopped, or its supervisor is restarting everything after one of the
+    processes the hardware depends on. `BB.Safety.DisarmOnStop`, the robot's
+    last child and so the first to be stopped, asks for this disarm before
+    the topology is shut down, while the hardware-facing processes are all
+    still running. An armed robot goes through `:disarming` to `:disarmed`
+    (or `:error` if a callback fails) exactly as on `disarm/2`, and the
+    topology stopping afterwards is expected rather than a fault.
+  - **When the controller itself terminates** without that having happened
+    first - its robot's supervisor was killed, or the controller crashed.
+    The supervisor then stops and restarts everything started after the
+    controller, so the hardware is restarted under the new controller, which
+    starts `:disarmed`.
+
+  The last two run whatever the robot's state, so a robot is disarmed on the
+  way down even if it was never armed.
 
   A controller killed outright (`Process.exit(pid, :kill)`) cannot run its
   callbacks. The supervisor still stops every hardware-facing process and
@@ -276,6 +286,19 @@ defmodule BB.Safety.Controller do
     call(robot_module, {:disarm, timeout}, call_timeout)
   end
 
+  @doc false
+  # Called by `BB.Safety.DisarmOnStop` as it is stopped, just before the
+  # topology is.
+  @spec hardware_stopping(module()) :: :ok
+  def hardware_stopping(robot_module) do
+    call(robot_module, :hardware_stopping, :infinity)
+    :ok
+  catch
+    # The controller is stopping too - its supervisor was killed - and disarms
+    # in its own `terminate/2`.
+    :exit, _reason -> :ok
+  end
+
   @doc """
   Force disarm from error state.
 
@@ -357,14 +380,20 @@ defmodule BB.Safety.Controller do
     # supervisor went down.
     {:ok, task_supervisor} = Task.Supervisor.start_link()
 
-    {:ok, %{robot: robot_module, task_supervisor: task_supervisor, topology: nil}}
+    {:ok,
+     %{
+       robot: robot_module,
+       task_supervisor: task_supervisor,
+       topology: nil,
+       disarmed_for_stop?: false
+     }}
   end
 
   @impl GenServer
   def handle_call({:register_topology_supervisor, pid}, _from, state) do
     if state.topology, do: Process.demonitor(state.topology, [:flush])
 
-    {:reply, :ok, %{state | topology: Process.monitor(pid)}}
+    {:reply, :ok, %{state | topology: Process.monitor(pid), disarmed_for_stop?: false}}
   end
 
   def handle_call(:arm, _from, state) do
@@ -389,6 +418,17 @@ defmodule BB.Safety.Controller do
       end
 
     {:reply, reply, state}
+  end
+
+  def handle_call(:hardware_stopping, _from, state) do
+    if state.topology, do: Process.demonitor(state.topology, [:flush])
+
+    Logger.info("Hardware for #{inspect(state.robot)} is stopping - disarming all handlers")
+
+    state = %{state | topology: nil}
+    disarm_for_stop(state)
+
+    {:reply, :ok, %{state | disarmed_for_stop?: true}}
   end
 
   def handle_call(:transition_to_error, _from, state) do
@@ -477,6 +517,8 @@ defmodule BB.Safety.Controller do
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
 
   @impl GenServer
+  def terminate(_reason, %{disarmed_for_stop?: true}), do: :ok
+
   def terminate(reason, state) do
     Logger.log(
       terminate_log_level(reason),

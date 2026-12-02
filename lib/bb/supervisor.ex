@@ -145,7 +145,8 @@ defmodule BB.Supervisor do
       command_supervisor_child,
       runtime_child,
       bridge_supervisor_child,
-      topology_supervisor_child
+      topology_supervisor_child,
+      {BB.Safety.DisarmOnStop, robot_module}
     ]
   end
 end
