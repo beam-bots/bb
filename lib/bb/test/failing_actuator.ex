@@ -12,11 +12,12 @@ defmodule BB.Test.FailingActuator do
   - `:error` - returns `{:error, :hardware_failure}`.
   - `:raise` - raises.
   - `:throw` - throws `:hardware_timeout`.
-  - `:hang` - never returns.
   - `:gated` - sends `{:disarming, pid}` to the process stored under
     `{BB.Test.FailingActuator, robot}` in `:persistent_term`, then waits for
     that process to send `pid` `:release` before succeeding. A test can then
-    hold a disarm open without guessing how long it takes.
+    hold a disarm open without guessing how long it takes. The gate also opens
+    if that process exits, so the disarm that runs when the robot is stopped
+    after its test has finished does not hold up the safety controller.
   - anything else, or nothing - succeeds.
 
   Commands are accepted and ignored.
@@ -32,7 +33,6 @@ defmodule BB.Test.FailingActuator do
       :error -> {:error, :hardware_failure}
       :raise -> raise "Hardware communication failed"
       :throw -> throw(:hardware_timeout)
-      :hang -> Process.sleep(:infinity)
       :gated -> await_release(opts[:robot])
       _ -> :ok
     end
@@ -55,10 +55,13 @@ defmodule BB.Test.FailingActuator do
   def handle_command(_message, state), do: {:noreply, state}
 
   defp await_release(robot) do
-    send(:persistent_term.get({__MODULE__, robot}), {:disarming, self()})
+    holder = :persistent_term.get({__MODULE__, robot})
+    holder_ref = Process.monitor(holder)
+    send(holder, {:disarming, self()})
 
     receive do
       :release -> :ok
+      {:DOWN, ^holder_ref, :process, ^holder, _reason} -> :ok
     end
   end
 end

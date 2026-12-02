@@ -99,6 +99,31 @@ The `disarm/1` callback receives only options, not GenServer state. This design 
 
 The trade-off: you must pass all hardware access information at registration time.
 
+## Registrations Outlive Their Processes
+
+A registration belongs to the component at its path, not to the process that
+made it:
+
+- **The process crashes** - the registration is kept. A disarm that runs before
+  the supervisor has restarted the component, or when it can't be restarted at
+  all, still calls its `disarm/1` with the opts it registered.
+- **The process restarts** - the new process registers under the same path,
+  replacing the old registration. The next disarm calls `disarm/1` once, with
+  the new opts.
+- **The robot stops** - every registered handler is disarmed, then the robot's
+  registrations are removed.
+
+Keeping registrations for dead processes is what lets the safety controller
+disarm hardware in the cases where it matters most. When the topology
+supervisor gives up, or the robot stops, the supervisors shut every component
+down *before* they exit themselves, so by the time the safety controller hears
+that the robot has stopped, every component behind it has already gone. Their
+`disarm/1` callbacks still run.
+
+Because a registration is identified by its path, always register with the
+component's own `bb.path`. Two components registering under the same path
+would replace each other, and only one of them would be disarmed.
+
 ## Which Component Registers and Disarms?
 
 Exactly one component owns each piece of hardware, and that component is
@@ -319,7 +344,7 @@ Always design physical systems assuming software may not execute cleanup.
 | Is the software safety system enough for hobby projects? | Yes |
 | Should I use hardware safety for research robots? | Recommended |
 | Is software safety enough for unattended operation? | No |
-| Can disarm callbacks run if my actuator process crashed? | Yes |
+| Can disarm callbacks run if my actuator process crashed? | Yes, with the opts it registered, until a restarted process registers new ones |
 | Will disarm callbacks run if the BEAM VM crashes? | No |
 | What happens if a disarm callback fails? | Robot enters `:error` state |
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |
