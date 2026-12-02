@@ -66,21 +66,17 @@ parameters do
 end
 ```
 
-The bus is written to `config/config.exs` as a startup parameter for the robot:
+The bus and address are written to `config/config.exs` as startup parameters for the robot:
 
 ```elixir
 # config/config.exs
-config :my_robot_firmware, MyRobotFirmware.Robot, params: [config: [pca9685: [bus: "i2c-1"]]]
-```
-
-The address defaults to `0x40`, a board with no address jumpers set. If yours is jumpered to another address, add it beside the bus:
-
-```elixir
 config :my_robot_firmware, MyRobotFirmware.Robot,
-  params: [config: [pca9685: [bus: "i2c-1", address: 0x41]]]
+  params: [config: [pca9685: [bus: "i2c-1", address: 0x40]]]
 ```
 
-For a second board, run the installer again with another name, e.g. `--name pca9685_b`.
+The address defaults to `0x40`, a board with no address jumpers set. If yours is jumpered to another address, pass it to the installer, e.g. `--address 0x41`.
+
+For a second board, run the installer again with another name and its address, e.g. `--name pca9685_b --address 0x41`.
 
 ## Step 4: Configure Your Robot
 
