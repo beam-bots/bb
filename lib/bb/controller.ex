@@ -76,20 +76,24 @@ defmodule BB.Controller do
   ### Safety Registration
 
   If your controller manages hardware that needs to be made safe when disarmed,
-  implement the optional `disarm/1` callback:
+  implement the optional `disarm/1` callback and register with
+  `BB.Safety.register/2` in `init/1`. Registration is not automatic:
+  without it, `disarm/1` never runs. Pass the options `disarm/1` needs, since
+  it is called without your process's state, possibly after it has crashed:
 
       defmodule MyController do
         use BB.Controller, options_schema: [bus: [type: :string, required: true]]
 
         @impl BB.Controller
-        def init(opts), do: {:ok, %{}}
+        def init(opts) do
+          bb = Keyword.fetch!(opts, :bb)
+          BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path, opts: [bus: opts[:bus]])
+          {:ok, %{}}
+        end
 
         @impl BB.Controller
         def disarm(opts), do: disable_hardware(opts[:bus])
       end
-
-  When `disarm/1` is implemented, the framework automatically registers your
-  controller with `BB.Safety`.
   """
 
   # ----------------------------------------------------------------------------

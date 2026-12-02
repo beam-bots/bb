@@ -11,7 +11,6 @@ defmodule BB.Actuator.Server do
   - Subscription to parameter changes
   - Subscription to the actuator's own command topic
   - Delegation of GenServer callbacks to user module
-  - Automatic safety registration
 
   User modules implement the `BB.Actuator` behaviour and define callbacks.
   This server wraps them, providing the actual GenServer implementation.

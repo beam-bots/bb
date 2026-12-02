@@ -10,7 +10,6 @@ defmodule BB.Controller.Server do
   - Parameter reference resolution at startup
   - Subscription to parameter changes
   - Delegation of GenServer callbacks to user module
-  - Optional safety registration (only if controller implements `disarm/1`)
 
   User modules implement the `BB.Controller` behaviour and define callbacks.
   This server wraps them, providing the actual GenServer implementation.

@@ -103,9 +103,23 @@ defmodule BB.Actuator do
 
   ### Safety Registration
 
-  Safety registration is automatic - the framework registers your module with
-  `BB.Safety` using the resolved options. You don't need to call `BB.Safety.register`
-  manually.
+  Registration is not automatic. `disarm/1` only runs if your actuator
+  registers with `BB.Safety.register/2` in `init/1`, passing the options
+  `disarm/1` needs - it is called without your process's state, possibly
+  after your process has crashed:
+
+      @impl BB.Actuator
+      def init(opts) do
+        bb = Keyword.fetch!(opts, :bb)
+
+        BB.Safety.register(__MODULE__,
+          robot: bb.robot,
+          path: bb.path,
+          opts: [pin: opts[:pin]]
+        )
+
+        {:ok, %{pin: opts[:pin]}}
+      end
 
   ## API
 
