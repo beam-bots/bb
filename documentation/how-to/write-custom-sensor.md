@@ -307,17 +307,35 @@ defmodule MyArm.Robot do
   use BB
 
   parameters do
-    group :gains do
-      param :kp, type: :float, default: 1.0
+    group :config do
+      group :shoulder_pid do
+        param :kp, type: :float, default: 1.0, min: 0.0, doc: "Proportional gain"
+        param :ki, type: :float, default: 0.0, min: 0.0, doc: "Integral gain"
+        param :kd, type: :float, default: 0.0, min: 0.0, doc: "Derivative gain"
+      end
     end
   end
 
   controllers do
-    controller :pid_shoulder, {BB.PidController,
-      input: [:sensor, :shoulder_encoder],
-      output: [:actuator, :shoulder_pwm],
-      kp: param([:gains, :kp])
-    }
+    controller :pca9685, {BB.Servo.PCA9685.Controller, bus: "i2c-1", address: 0x40}
+
+    controller :shoulder_pid,
+               {BB.PID.Controller,
+                kp: param([:config, :shoulder_pid, :kp]),
+                ki: param([:config, :shoulder_pid, :ki]),
+                kd: param([:config, :shoulder_pid, :kd]),
+                output_min: -1.5708,
+                output_max: 1.5708,
+                setpoint_topic: [:actuator, :base, :shoulder, :pid],
+                setpoint_message: BB.Message.Actuator.Command.Position,
+                setpoint_path: [:position],
+                measurement_topic: [:sensor, :base, :shoulder, :shoulder_encoder],
+                measurement_message: BB.Message.Sensor.JointState,
+                measurement_path: [:positions, 0],
+                output_topic: [:actuator, :base, :shoulder, :shoulder_pwm],
+                output_message: BB.Message.Actuator.Command.Position,
+                output_field: :position,
+                output_frame_id: :shoulder}
   end
 
   topology do
@@ -333,14 +351,14 @@ defmodule MyArm.Robot do
         end
 
         # Open-loop PWM servo behind a 100:1 reduction.
-        actuator :shoulder_pwm, {BB.Servo.Pigpio.Actuator, pin: 17} do
+        actuator :shoulder_pwm, {BB.Servo.PCA9685.Actuator, channel: 0, controller: :pca9685} do
           transmission do
             reduction 100.0
           end
         end
 
         # Magnetic encoder reading the output shaft directly.
-        sensor :shoulder_encoder, {AS5600.Sensor, address: 0x36} do
+        sensor :shoulder_encoder, {MyEncoder, address: 0x36} do
           transmission do
             reduction 1.0
           end
@@ -352,6 +370,8 @@ defmodule MyArm.Robot do
   end
 end
 ```
+
+`MyEncoder` is the encoder sensor from the steps above; `BB.PID.Controller` comes from `bb_pid_controller` and `BB.Servo.PCA9685.*` from `bb_servo_pca9685`. Send the PID its target as a `Command.Position` on `[:actuator, :base, :shoulder, :pid]`.
 
 Both the PID's input (the encoder's `JointState`) and its output (the actuator's `Command.Position`) are in joint-space. The encoder driver doesn't know about the actuator's reduction; the actuator doesn't know about the encoder's. Each runs through its own transmission and the PID itself doesn't need to know there's a chain.
 
