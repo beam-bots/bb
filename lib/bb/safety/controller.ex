@@ -227,9 +227,12 @@ defmodule BB.Safety.Controller do
   registering process dies, until the controller stops. See "Handler
   Registrations Outlive Their Processes" above.
 
-  Writes directly to ETS to avoid blocking on the Controller's mailbox. Raises
-  if the robot's safety controller is not running, since a registration made
-  then would never be disarmed.
+  Writes directly to ETS to avoid blocking on the Controller's mailbox.
+
+  A component inside a running robot always has a controller to register
+  with: the controller starts before the robot's hardware processes and stops
+  after them. One started on its own - in a unit test, say - has none, so its
+  registration is dropped with a warning, and there is no robot to disarm it.
   """
   @spec register(module(), keyword()) :: :ok
   def register(module, opts) do
@@ -613,13 +616,12 @@ defmodule BB.Safety.Controller do
     :ok
   rescue
     ArgumentError ->
-      reraise ArgumentError,
-              [
-                message:
-                  "cannot register #{inspect(module)} at #{inspect(path)}: " <>
-                    "the safety controller for #{inspect(robot_module)} is not running"
-              ],
-              __STACKTRACE__
+      Logger.warning(
+        "Not registering #{inspect(module)} at #{inspect(path)} for disarm: " <>
+          "#{inspect(robot_module)} has no running safety controller"
+      )
+
+      :ok
   end
 
   # Unique rather than counted, so an epoch is never reissued to a robot whose

@@ -356,6 +356,18 @@ defmodule BB.Safety.ControllerTest do
     end
   end
 
+  describe "register/2" do
+    test "drops a registration for a robot that is not running, rather than raising" do
+      assert :ok =
+               BB.Safety.register(BB.Test.MockActuator,
+                 robot: __MODULE__.NoSuchRobot,
+                 path: [:base, :joint1, :servo]
+               )
+
+      assert BB.Safety.Controller.registered_handlers(__MODULE__.NoSuchRobot) == []
+    end
+  end
+
   describe "report_error/3" do
     test "publishes a hardware error message" do
       start_supervised!(RobotForReporting)
