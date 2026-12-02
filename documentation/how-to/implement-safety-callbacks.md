@@ -15,7 +15,7 @@ Implement `disarm/1` callbacks for actuators and controllers that control physic
 
 ## The Core Requirement
 
-The `disarm/1` callback must make hardware safe **without access to GenServer state**. This is critical because the callback may be invoked after your process has crashed.
+The `disarm/1` callback must make hardware safe **without access to GenServer state**. The safety controller calls it from a task of its own, never from your process, and by then your process may have crashed or be stuck.
 
 ## Step 1: Register with the Safety Controller
 
@@ -23,127 +23,128 @@ In your `init/1`, register with the safety controller and provide all options ne
 
 ```elixir
 defmodule MyActuator do
-  use GenServer
-  use BB.Actuator
+  use BB.Actuator,
+    options_schema: [
+      enable_pin: [type: :pos_integer, required: true, doc: "GPIO pin enabling the driver"]
+    ]
 
-  @impl GenServer
-  def init({bb, opts}) do
-    # Register with safety controller
+  @impl BB.Actuator
+  def init(opts) do
+    bb = Keyword.fetch!(opts, :bb)
+
     BB.Safety.register(__MODULE__,
-      robot: bb.robot_module,
+      robot: bb.robot,
       path: bb.path,
-      opts: [
-        # Include everything disarm/1 needs
-        pin: opts[:pin],
-        bus: opts[:bus],
-        address: opts[:address]
-      ]
+      # Everything disarm/1 needs, and nothing else - this list is all it gets
+      opts: [enable_pin: Keyword.fetch!(opts, :enable_pin)]
     )
 
-    {:ok, %{bb: bb, opts: opts}}
+    {:ok, %{bb: bb, enable_pin: Keyword.fetch!(opts, :enable_pin)}}
   end
 end
 ```
+
+`:robot` and `:path` identify the registration. Only the keyword list under
+`:opts` is stored for `disarm/1`.
 
 ## Step 2: Implement the disarm/1 Callback
 
-The callback receives only the options you provided at registration:
+The callback receives exactly the keyword list you registered under `:opts` -
+here `[enable_pin: 17]`, say. It does not receive `:robot` or `:path`; if
+`disarm/1` needs either, put it in `:opts` yourself.
 
 ```elixir
 @impl BB.Actuator
 def disarm(opts) do
-  # opts contains: :robot, :path, and your custom :opts
-  pin = opts[:opts][:pin]
-  bus = opts[:opts][:bus]
+  enable_pin = Keyword.fetch!(opts, :enable_pin)
 
-  # Make hardware safe - this must work even if the actuator process is dead
-  case connect_and_disable(bus, pin) do
-    :ok -> :ok
-    {:error, reason} -> {:error, reason}
+  # Open a fresh handle - don't rely on one held by the actuator process
+  with {:ok, enable} <- Circuits.GPIO.open(enable_pin, :output) do
+    Circuits.GPIO.write(enable, 0)
+    Circuits.GPIO.close(enable)
   end
 end
-
-defp connect_and_disable(bus, pin) do
-  # Open a fresh connection - don't rely on cached references
-  {:ok, device} = SomeHardware.open(bus)
-  SomeHardware.set_output(device, pin, 0)
-  SomeHardware.close(device)
-  :ok
-end
 ```
+
+`Circuits.GPIO.open/2` returns `{:error, reason}` when it can't open the pin,
+and the `with` passes that straight back, so a failed disarm is reported rather
+than mistaken for success.
 
 ## Common Patterns
 
-### GPIO-based servos (e.g., pigpio)
+### Drivers with an enable pin
+
+The example above is the general shape for a driver the actuator owns outright:
+reopen the hardware from the registered opts and drive it to its safe state.
+The same applies to any output the actuator can reach on its own - an enable
+line, a brake, a relay cutting motor power.
+
+### PCA9685 PWM servos (`bb_servo_pca9685`)
+
+`bb_servo_pca9685` takes a different approach, and it is worth knowing why. The
+PCA9685's I²C bus handle, and its output-enable (OE) GPIO if one is wired, live
+inside the controller's device process. So neither component reopens the
+hardware: both disarm by calling the live controller.
+
+Each actuator registers its robot, controller name and channel, and zeroes that
+channel's pulse width:
 
 ```elixir
+BB.Safety.register(__MODULE__,
+  robot: state.bb.robot,
+  path: state.bb.path,
+  opts: [robot: state.bb.robot, controller: state.controller, channel: state.channel]
+)
+
 @impl BB.Actuator
 def disarm(opts) do
-  pin = opts[:opts][:pin]
+  robot = Keyword.fetch!(opts, :robot)
+  controller = Keyword.fetch!(opts, :controller)
+  channel = Keyword.fetch!(opts, :channel)
 
-  # Open fresh GPIO connection
-  {:ok, gpio} = Pigpio.connect()
-  Pigpio.set_servo_pulsewidth(gpio, pin, 0)
-  :ok
-rescue
-  _ -> {:error, :gpio_connection_failed}
-end
-```
-
-### I2C-based controllers (e.g., PCA9685)
-
-```elixir
-@impl BB.Actuator
-def disarm(opts) do
-  channel = opts[:opts][:channel]
-  controller_name = opts[:opts][:controller]
-
-  # Get controller process (it might still be alive)
-  case BB.Process.whereis(opts[:robot], controller_name) do
-    {:ok, pid} ->
-      # Use controller to disable channel
-      GenServer.call(pid, {:disable_channel, channel})
-
-    {:error, _} ->
-      # Controller is dead - connect directly to hardware
-      bus = opts[:opts][:bus]
-      address = opts[:opts][:address]
-      direct_disable(bus, address, channel)
+  case BB.Process.call(robot, controller, {:pulse_width, channel, 0}) do
+    :ok -> :ok
+    {:ok, _} -> :ok
+    {:error, reason} -> {:error, reason}
   end
 end
-
-defp direct_disable(bus, address, channel) do
-  {:ok, ref} = Circuits.I2C.open(bus)
-  # Write directly to PCA9685 registers to disable channel
-  Circuits.I2C.write(ref, address, <<0x06 + channel * 4, 0, 0, 0, 0>>)
-  Circuits.I2C.close(ref)
-  :ok
-end
 ```
 
-### Serial-based servos (e.g., Dynamixel)
+The robot module goes in `:opts` because `disarm/1` isn't given it any other way.
+
+The controller registers too, and its `disarm/1` pulls the OE pin high, cutting
+every output at once (it returns `:ok` when no OE pin is configured, leaving the
+channels to the actuators).
+
+The trade-off is that this only works while the controller process is alive. If
+it has crashed or is stuck, the call exits, `disarm/1` fails, and the robot goes
+to `:error` - which is the honest answer, because the outputs may still be
+driving. Wiring the OE pin gives you a kill that covers every channel at once,
+and a clean controller shutdown pulls it high on the way out.
+
+### Serial-based servos
 
 This pattern applies when the **actuator owns the serial port** (a single servo
-on its own port):
+on its own port). The packet encoding is your driver's own -
+`MyServo.Protocol.torque_off_packet/1` stands in for it here:
 
 ```elixir
 @impl BB.Actuator
 def disarm(opts) do
-  servo_id = opts[:opts][:servo_id]
-  port = opts[:opts][:port]
-  baud = opts[:opts][:baud]
+  servo_id = Keyword.fetch!(opts, :servo_id)
+  port = Keyword.fetch!(opts, :port)
+  baud = Keyword.fetch!(opts, :baud)
 
-  # Open fresh serial connection
+  # Open a fresh serial connection
   {:ok, uart} = Circuits.UART.start_link()
-  :ok = Circuits.UART.open(uart, port, speed: baud)
 
-  # Send torque disable command
-  packet = Robotis.Protocol.V2.write_packet(servo_id, 64, <<0>>)
-  Circuits.UART.write(uart, packet)
-
-  Circuits.UART.close(uart)
-  GenServer.stop(uart)
-  :ok
+  try do
+    with :ok <- Circuits.UART.open(uart, port, speed: baud) do
+      Circuits.UART.write(uart, MyServo.Protocol.torque_off_packet(servo_id))
+    end
+  after
+    GenServer.stop(uart)
+  end
 end
 ```
 
@@ -158,36 +159,34 @@ Driver](integrate-servo-driver.md) for the controller-side example.
 
 ## Step 3: Handle Registration Options
 
-Pass all hardware-specific options needed for disarm:
+Pass everything `disarm/1` needs to reach the hardware - and only that, since
+the list is all it gets:
 
 ```elixir
-# For an I2C servo
+# A driver that reopens its own hardware
 BB.Safety.register(__MODULE__,
-  robot: bb.robot_module,
+  robot: bb.robot,
   path: bb.path,
-  opts: [
-    channel: opts[:channel],
-    controller: opts[:controller],
-    # Fallback for direct hardware access
-    bus: opts[:bus] || "i2c-1",
-    address: opts[:address] || 0x40
-  ]
+  opts: [enable_pin: opts[:enable_pin]]
 )
 
-# For a GPIO servo
+# A driver that disarms through a controller process
 BB.Safety.register(__MODULE__,
-  robot: bb.robot_module,
+  robot: bb.robot,
   path: bb.path,
-  opts: [
-    pin: opts[:pin],
-    gpio_host: opts[:gpio_host] || "localhost"
-  ]
+  opts: [robot: bb.robot, controller: opts[:controller], channel: opts[:channel]]
 )
 ```
 
 ## Testing Safety Callbacks
 
-Test that disarm works after process crash:
+Call `disarm/1` directly, with no robot running. Your process isn't there, so
+this is the situation the callback has to cope with:
+
+```elixir
+# test/test_helper.exs
+Mimic.copy(Circuits.GPIO)
+```
 
 ```elixir
 defmodule MyActuator.SafetyTest do
@@ -196,38 +195,18 @@ defmodule MyActuator.SafetyTest do
 
   setup :verify_on_exit!
 
-  test "disarm works after actuator crash" do
-    # Start robot
-    {:ok, sup} = BB.Supervisor.start_link(MyRobot.Robot)
-    {:ok, cmd} = MyRobot.Robot.arm()
-    BB.Command.await(cmd)
+  test "disarm reopens the enable pin and drives it low" do
+    expect(Circuits.GPIO, :open, fn 17, :output -> {:ok, :enable} end)
+    expect(Circuits.GPIO, :write, fn :enable, 0 -> :ok end)
+    expect(Circuits.GPIO, :close, fn :enable -> :ok end)
 
-    # Get actuator pid
-    {:ok, actuator_pid} = BB.Process.whereis(MyRobot.Robot, [:joint, :servo])
-
-    # Expect disarm to be called
-    expect(SomeHardware, :set_output, fn _device, _pin, 0 -> :ok end)
-
-    # Kill the actuator
-    Process.exit(actuator_pid, :kill)
-
-    # Disarm should still work
-    assert :ok = BB.Safety.disarm(MyRobot.Robot)
+    assert :ok = MyActuator.disarm(enable_pin: 17)
   end
 
-  test "disarm callback can access hardware directly" do
-    # Test the callback in isolation
-    opts = %{
-      robot: MyRobot.Robot,
-      path: [:joint, :servo],
-      opts: [pin: 18, bus: "i2c-1"]
-    }
+  test "disarm reports a pin it can't open" do
+    expect(Circuits.GPIO, :open, fn 17, :output -> {:error, :not_found} end)
 
-    expect(SomeHardware, :open, fn "i2c-1" -> {:ok, :mock_device} end)
-    expect(SomeHardware, :set_output, fn :mock_device, 18, 0 -> :ok end)
-    expect(SomeHardware, :close, fn :mock_device -> :ok end)
-
-    assert :ok = MyActuator.disarm(opts)
+    assert {:error, :not_found} = MyActuator.disarm(enable_pin: 17)
   end
 end
 ```
@@ -245,7 +224,7 @@ def disarm(opts) do
 
     {:error, reason} ->
       # Log the failure - operator will need to manually intervene
-      Logger.error("Failed to disarm #{inspect(opts[:path])}: #{inspect(reason)}")
+      Logger.error("Failed to disarm #{inspect(opts)}: #{inspect(reason)}")
       {:error, reason}
   end
 end
@@ -265,13 +244,15 @@ BB.Safety.force_disarm(MyRobot.Robot)
 ```elixir
 # BAD - state is not available in disarm/1
 def disarm(_opts) do
-  Pigpio.set_servo_pulsewidth(@gpio_ref, @pin, 0)  # Module attributes won't help
+  Circuits.GPIO.write(@enable_handle, 0)  # Module attributes won't help
 end
 
 # GOOD - use only opts
 def disarm(opts) do
-  {:ok, gpio} = Pigpio.connect()
-  Pigpio.set_servo_pulsewidth(gpio, opts[:opts][:pin], 0)
+  with {:ok, enable} <- Circuits.GPIO.open(Keyword.fetch!(opts, :enable_pin), :output) do
+    Circuits.GPIO.write(enable, 0)
+    Circuits.GPIO.close(enable)
+  end
 end
 ```
 
@@ -280,29 +261,34 @@ end
 ```elixir
 # BAD - cached reference may be stale
 def init(opts) do
-  {:ok, gpio} = Pigpio.connect()
-  BB.Safety.register(__MODULE__, ..., opts: [gpio: gpio])  # Reference won't survive crash
+  {:ok, enable} = Circuits.GPIO.open(opts[:enable_pin], :output)
+  BB.Safety.register(__MODULE__, ..., opts: [enable: enable])  # Reference may not outlive this process
 end
 
-# GOOD - open fresh connection in disarm
+# GOOD - open a fresh handle in disarm
 def disarm(opts) do
-  {:ok, gpio} = Pigpio.connect(opts[:opts][:host])
-  # ...
+  with {:ok, enable} <- Circuits.GPIO.open(Keyword.fetch!(opts, :enable_pin), :output) do
+    # ...
+  end
 end
 ```
 
 ### Not handling connection failures
 
+The safety controller catches a callback that raises and treats it as a failed
+disarm, so the robot still goes to `:error` - but the reason it records is the
+exception, not what went wrong with the hardware.
+
 ```elixir
-# BAD - crash on connection failure
+# BAD - a failed open raises a MatchError
 def disarm(opts) do
-  {:ok, device} = SomeHardware.open(opts[:opts][:bus])
+  {:ok, device} = SomeHardware.open(Keyword.fetch!(opts, :bus))
   # ...
 end
 
-# GOOD - handle failures gracefully
+# GOOD - return the failure
 def disarm(opts) do
-  case SomeHardware.open(opts[:opts][:bus]) do
+  case SomeHardware.open(Keyword.fetch!(opts, :bus)) do
     {:ok, device} ->
       SomeHardware.disable(device)
       :ok
@@ -318,9 +304,10 @@ end
 Before deploying your actuator:
 
 - [ ] `disarm/1` works without GenServer state
-- [ ] `disarm/1` opens fresh hardware connections
+- [ ] `disarm/1` reads its options from the keyword list registered under `:opts`
+- [ ] `disarm/1` opens fresh hardware connections, or returns an error when the process it depends on is gone
 - [ ] `disarm/1` handles connection failures gracefully
-- [ ] Test passes after killing actuator process
+- [ ] Tests call `disarm/1` directly, with no robot running
 - [ ] All hardware-specific options are passed at registration
 - [ ] Timeout is considered (5 second limit per callback)
 
