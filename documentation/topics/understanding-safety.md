@@ -110,10 +110,9 @@ their own commands on `BB.Safety.armed?/1`.
 Which component owns the hardware depends on the driver shape:
 
 - **Standalone actuator** (independent channel — e.g. PWM servos like
-  `bb_servo_pca9685`, `bb_servo_pigpio`). Each actuator owns its own GPIO pin or
-  PWM channel, so **each actuator registers and implements `disarm/1`**. Its
-  disarm makes that one channel safe (e.g. zero the pulse width, disable the
-  channel).
+  `bb_servo_pca9685`). Each actuator owns its own GPIO pin or PWM channel, so
+  **each actuator registers and implements `disarm/1`**. Its disarm makes that
+  one channel safe (e.g. zero the pulse width, disable the channel).
 
 - **Controller + actuator** (shared serial bus — e.g. `bb_servo_feetech`,
   `bb_servo_robotis`). A single controller owns the serial port; the actuators
