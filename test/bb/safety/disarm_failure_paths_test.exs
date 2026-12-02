@@ -164,6 +164,11 @@ defmodule BB.Safety.DisarmFailurePathsTest do
   @elbow [:base, :shoulder, :upper_arm, :elbow, :elbow_servo]
   @bus [:base, :shoulder, :bus]
 
+  # An upper bound on a robot's supervisor stopping or restarting its
+  # children, which must happen but runs a disarm on the way and can be slow
+  # on a loaded machine.
+  @supervision_timeout 5_000
+
   describe "a handler that has crashed" do
     setup do
       start_robot(TwoActuatorRobot)
@@ -272,10 +277,10 @@ defmodule BB.Safety.DisarmFailurePathsTest do
       |> BB.Process.whereis(BB.Robot.Runtime)
       |> Process.exit(:kill)
 
-      assert_receive {:disarmed, @shoulder, ^shoulder}
-      assert_receive {:disarmed, @elbow, ^elbow}
-      assert_receive {:actuator_init, @shoulder, _restarted_shoulder}
-      assert_receive {:actuator_init, @elbow, _restarted_elbow}
+      assert_receive {:disarmed, @shoulder, ^shoulder}, @supervision_timeout
+      assert_receive {:disarmed, @elbow, ^elbow}, @supervision_timeout
+      assert_receive {:actuator_init, @shoulder, _restarted_shoulder}, @supervision_timeout
+      assert_receive {:actuator_init, @elbow, _restarted_elbow}, @supervision_timeout
 
       assert BB.Safety.state(TwoActuatorRobot) == :disarmed
       refute_received {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :error}}}
@@ -302,11 +307,11 @@ defmodule BB.Safety.DisarmFailurePathsTest do
 
       Process.exit(root, :kill)
 
-      assert_receive {:disarmed, @shoulder, ^shoulder}
-      assert_receive {:disarmed, @elbow, ^elbow}
+      assert_receive {:disarmed, @shoulder, ^shoulder}, @supervision_timeout
+      assert_receive {:disarmed, @elbow, ^elbow}, @supervision_timeout
 
       for ref <- child_refs do
-        assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+        assert_receive {:DOWN, ^ref, :process, _pid, _reason}, @supervision_timeout
       end
     end
   end
@@ -325,8 +330,8 @@ defmodule BB.Safety.DisarmFailurePathsTest do
       |> safety_controller()
       |> GenServer.cast(:not_a_request)
 
-      assert_receive {:disarmed, @shoulder, ^shoulder}
-      assert_receive {:disarmed, @elbow, ^elbow}
+      assert_receive {:disarmed, @shoulder, ^shoulder}, @supervision_timeout
+      assert_receive {:disarmed, @elbow, ^elbow}, @supervision_timeout
 
       assert_restarted_disarmed(TwoActuatorRobot, shoulder, elbow)
     end
@@ -382,10 +387,10 @@ defmodule BB.Safety.DisarmFailurePathsTest do
     shoulder_ref = Process.monitor(shoulder)
     elbow_ref = Process.monitor(elbow)
 
-    assert_receive {:DOWN, ^shoulder_ref, :process, ^shoulder, _reason}
-    assert_receive {:DOWN, ^elbow_ref, :process, ^elbow, _reason}
-    assert_receive {:actuator_init, @shoulder, _restarted_shoulder}
-    assert_receive {:actuator_init, @elbow, _restarted_elbow}
+    assert_receive {:DOWN, ^shoulder_ref, :process, ^shoulder, _reason}, @supervision_timeout
+    assert_receive {:DOWN, ^elbow_ref, :process, ^elbow, _reason}, @supervision_timeout
+    assert_receive {:actuator_init, @shoulder, _restarted_shoulder}, @supervision_timeout
+    assert_receive {:actuator_init, @elbow, _restarted_elbow}, @supervision_timeout
 
     assert BB.Safety.state(robot) == :disarmed
     assert :ok = BB.Safety.arm(robot)

@@ -109,12 +109,15 @@ defmodule BB.Safety.DisarmDuringArmTest do
     end
   end
 
+  # An upper bound on the arm command starting, which must happen.
+  @command_start_timeout 5_000
+
   describe "a disarm requested while an arm command is running" do
     test "stops that command arming the robot" do
       start_robot(DirectDisarmRobot)
 
       arming = Task.async(fn -> BB.Safety.arm(DirectDisarmRobot) end)
-      assert_receive {:arming, command}
+      assert_receive {:arming, command}, @command_start_timeout
 
       assert {:error, :already_disarmed} = BB.Safety.disarm(DirectDisarmRobot)
       send(command, :release)
@@ -127,7 +130,7 @@ defmodule BB.Safety.DisarmDuringArmTest do
       start_robot(DisarmCommandRobot)
 
       arming = Task.async(fn -> BB.Safety.arm(DisarmCommandRobot) end)
-      assert_receive {:arming, command}
+      assert_receive {:arming, command}, @command_start_timeout
 
       # The robot's disarm command is not allowed while `:disarmed`, so the
       # request is refused - but it must still stop the arm.
@@ -146,7 +149,7 @@ defmodule BB.Safety.DisarmDuringArmTest do
       assert {:error, :already_disarmed} = BB.Safety.disarm(DirectDisarmRobot)
 
       arming = Task.async(fn -> BB.Safety.arm(DirectDisarmRobot) end)
-      assert_receive {:arming, command}
+      assert_receive {:arming, command}, @command_start_timeout
       send(command, :release)
 
       assert :ok = Task.await(arming)

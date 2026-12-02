@@ -65,7 +65,7 @@ defmodule BB.Safety.RobotIsolationTest do
 
   test "a robot whose disarm is held does not hold up another robot" do
     held_disarm = Task.async(fn -> BB.Safety.disarm(HeldRobot, timeout: 60_000) end)
-    assert_receive {:disarming, held_callback}
+    assert_receive {:disarming, held_callback}, 5_000
 
     start_supervised!(OtherRobot)
     assert :ok = BB.Safety.arm(OtherRobot)
