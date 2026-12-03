@@ -11,6 +11,19 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.37.0](https://github.com/beam-bots/bb/compare/v0.36.0...v0.37.0) (2026-12-03)
+### Breaking Changes:
+
+* safety: one safety controller per robot, and close the open risks from #352 (#353) by James Harton
+
+
+
+### Bug Fixes:
+
+* safety: run every disarm callback after crashes, and survive a callback that dies (#352) by James Harton
+
+* keep configured robot options when `SIMULATE` is set (#350) by James Harton
+
 ## [v0.36.0](https://github.com/beam-bots/bb/compare/v0.35.0...v0.36.0) (2026-12-02)
 ### Breaking Changes:
 
