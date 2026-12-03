@@ -45,3 +45,23 @@ defmodule MultiInputEstimator do
   @impl BB.Estimator
   def handle_input(%BB.Message{}, state), do: {:noreply, state}
 end
+
+defmodule FarewellEstimator do
+  @moduledoc false
+  # Test estimator that echoes its input on `:out` and, when stopped,
+  # publishes the last input it saw once more on its way out.
+  use BB.Estimator
+
+  @impl BB.Estimator
+  def init(_opts) do
+    Process.flag(:trap_exit, true)
+    {:ok, %{last: nil}}
+  end
+
+  @impl BB.Estimator
+  def handle_input(%BB.Message{} = msg, state), do: {:reply, [out: msg], %{state | last: msg}}
+
+  @impl BB.Estimator
+  def terminate(_reason, %{last: nil}), do: :ok
+  def terminate(_reason, %{last: msg}), do: {:reply, [out: msg]}
+end
