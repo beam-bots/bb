@@ -10,7 +10,7 @@ This document explains the design and limitations of Beam Bots' safety system - 
 
 ## Overview
 
-Beam Bots provides a software safety system through the `BB.Safety` module and `BB.Safety.Controller`. The system coordinates disarm operations across all hardware-controlling processes in a robot.
+Beam Bots provides a software safety system through the `BB.Safety` module and a `BB.Safety.Controller` for each robot. The system coordinates disarm operations across all hardware-controlling processes in a robot.
 
 ## Why Software Safety Exists
 
@@ -25,7 +25,7 @@ The software safety system provides a centralised way to handle all these cases 
 
 ## The Safety State Machine
 
-Every robot has a safety state managed by `BB.Safety.Controller`:
+Every robot has a safety state managed by its own `BB.Safety.Controller`:
 
 ```
 :disarmed ──arm──→ :armed
@@ -47,6 +47,33 @@ Every robot has a safety state managed by `BB.Safety.Controller`:
 | `:error` | Disarm attempted but callbacks failed; hardware may not be safe |
 
 Commands are rejected while in `:disarming` state. The `:error` state prevents re-arming until an operator acknowledges the failure with `BB.Safety.force_disarm/1`.
+
+## Each Robot Has Its Own Safety Controller
+
+A robot's safety controller is part of the robot's own supervision tree: it is
+started straight after the robot's registries and before everything else, so
+it is the last of the robot's processes to stop. It owns the robot's safety
+state and registrations, and runs the robot's disarm callbacks. Because each
+robot has its own, one robot's slow disarm callback cannot hold up arming,
+disarming or starting another robot.
+
+The robot's root supervisor is `:rest_for_one`, so a process failing takes
+down everything started after it. For the safety controller, that is
+everything that touches hardware: the runtime, commands, bridges and the
+whole topology. If the controller fails:
+
+- **It crashes** - it still disarms every registered handler on its way down,
+  while the hardware processes are still running. Then everything after it is
+  stopped and restarted under a new controller, the components register
+  again, and the robot comes back `:disarmed`.
+- **It is killed outright** (`Process.exit(pid, :kill)`) - no disarm callback
+  can run. Every hardware process and command is still stopped, and nothing
+  can command motion until the robot is armed again, but the hardware is left
+  in whatever state those processes leave it in when they stop.
+
+The same holds for the processes the hardware depends on. If the runtime, the
+command or task supervisor or the bridge supervisor fails, the robot is
+disarmed and its hardware restarted, and the robot comes back `:disarmed`.
 
 ## Arm Epochs
 
@@ -111,26 +138,55 @@ made it:
   replacing the old registration. The next disarm calls `disarm/1` once, with
   the new opts.
 - **The robot stops** - every registered handler is disarmed, then the robot's
-  registrations are removed.
+  registrations go with its safety controller.
 
 Keeping registrations for dead processes is what lets the safety controller
 disarm hardware in the cases where it matters most. When the topology
-supervisor gives up, or the robot stops, the supervisors shut every component
-down *before* they exit themselves, so by the time the safety controller hears
-that the robot has stopped, every component behind it has already gone. Their
-`disarm/1` callbacks still run.
+supervisor gives up, it shuts every component down *before* it exits itself,
+so by the time the safety controller hears that the topology has stopped,
+every component behind it has already gone. Their `disarm/1` callbacks still
+run.
 
 Because a registration is identified by its path, always register with the
 component's own `bb.path`. Two components registering under the same path
 would replace each other, and only one of them would be disarmed.
 
+## Arming Checks Every Disarm Is Registered
+
+Nothing registers a component for it, so a component that implements
+`disarm/1` but never calls `BB.Safety.register/2` would never be disarmed.
+Arming refuses that robot. Every arm - `BB.Safety.arm/1`, the robot's arm
+command, or `BB.Safety.Controller.arm/1` from a custom one - checks each
+running actuator, sensor and controller, and returns
+`{:error, %BB.Error.Safety.DisarmNotRegistered{}}` naming every one that
+exports `disarm/1` but has no registration at its own `bb.path`. The robot
+stays `:disarmed`.
+
+- **Actuators** must implement `disarm/1`, so every actuator must register,
+  even one whose `disarm/1` does nothing.
+- **Sensors and controllers** are checked only if they implement `disarm/1`.
+  One with nothing to make safe leaves it out and needn't register.
+- **Simulation** checks what is actually running. `BB.Sim.Actuator` replaces
+  each actuator and registers itself; a controller with `simulation: :omit`
+  isn't running, and `BB.Sim.Controller` (`simulation: :mock`) has no
+  `disarm/1`. A controller with `simulation: :start` is checked as usual.
+
+The check runs on every arm rather than once at startup, because registration
+has no deadline - a component may register from `handle_continue/2`, and a
+restarted one registers again. Before checking, arming waits for each
+unregistered component to finish its `init/1` and `handle_continue/2`, so a
+component that registers there is not refused for being armed too soon after
+it started. One that registers later than that - after connecting to its
+hardware asynchronously, say - is refused until it has.
+
 ## Which Component Registers and Disarms?
 
 Exactly one component owns each piece of hardware, and that component is
 responsible for its safety: it registers with `BB.Safety.register/2` at init and
-implements the `disarm/1` callback that makes its hardware safe. Other components
-that share the same hardware do not register and do not disarm — they only gate
-their own commands on `BB.Safety.armed?/1`.
+implements the `disarm/1` callback that makes its hardware safe. Other
+components that share the same hardware gate their own commands on
+`BB.Safety.armed?/1`, and don't implement `disarm/1` unless their behaviour
+requires it - an actuator's does, so a delegating actuator registers a no-op.
 
 Which component owns the hardware depends on the driver shape:
 
@@ -143,13 +199,16 @@ Which component owns the hardware depends on the driver shape:
   `bb_servo_robotis`). A single controller owns the serial port; the actuators
   cannot open it independently. So **the controller registers and implements
   `disarm/1`**, disabling torque on every servo on the bus in one bulk write. The
-  actuators delegate: their `disarm/1` is `def disarm(_opts), do: :ok` and they
-  gate commands on `BB.Safety.armed?/1`.
+  actuators delegate: their `disarm/1` is `def disarm(_opts), do: :ok`, they
+  still register it so that arming knows it was considered, and they gate
+  commands on `BB.Safety.armed?/1`.
 
 The rule is the same in both shapes: *whoever owns the hardware connection
 registers and disarms.* A no-op `disarm/1` is only safe when another component —
 the controller that owns the bus — has registered to disarm that hardware. Never
-leave a hardware resource with no registered owner.
+leave a hardware resource with no registered owner. Arming can tell that a
+component hasn't registered, but not whether a registered `disarm/1` actually
+makes anything safe.
 
 See [How to Implement Safety Callbacks](../how-to/implement-safety-callbacks.md)
 and [How to Integrate a Servo Driver](../how-to/integrate-servo-driver.md) for
@@ -165,7 +224,7 @@ Disarm callbacks run concurrently with a 5-second timeout per callback. This des
 
 If any callback fails, times out, or raises, the robot transitions to `:error` rather than `:disarmed`.
 
-Each callback runs in its own task, unlinked from the safety controller, so a
+Each callback runs in its own task, unlinked from the robot's safety controller, so a
 callback that dies cannot take the controller down with it. A callback that
 `start_link`s a process which fails to start - reopening a serial port that has
 gone away, say - is killed through that link even if it handles the
@@ -222,9 +281,9 @@ Software safety is one layer in a multi-layered approach:
    └── Independent of BEAM VM
 
 3. BB.Safety controller (software-managed, best effort)
-   ├── Centralised arm/disarm state
+   ├── One per robot, owning its arm/disarm state
    ├── Calls registered disarm callbacks
-   └── Handles robot supervisor crashes
+   └── Disarms when the robot stops or crashes
 
 4. Individual process state (application-level)
    ├── Per-actuator enable/disable
@@ -317,6 +376,15 @@ pipeline. Default behaviour is preserved.
 
 - **Arm command fails before flipping state** — the robot stays
   `:disarmed`. The caller receives the error.
+- **Disarm requested while an arm command is running** — the disarm wins.
+  The robot is still `:disarmed`, so the disarm itself has nothing to do,
+  but `BB.Safety.Controller.arm/1` refuses any command that was already
+  running when a disarm was requested, with `{:error, :disarm_requested}`.
+  This holds whether or not the disarm went through a `disarm`-flagged
+  command, and whether or not that command was allowed to run. Commands
+  started after the disarm arm as normal. The command is identified by its
+  process, so call `BB.Safety.Controller.arm/1` from the command itself, not
+  from a process it starts.
 - **Disarm command fails before flipping state** — the robot is
   escalated to `:error`. By the time a disarm sequence has been started,
   any partial completion may have left hardware in an unsafe state, so
@@ -335,10 +403,20 @@ The DSL transformer rejects:
 
 ## Shutdown Behaviour
 
-When the safety controller terminates (e.g., during application shutdown), it attempts to disarm all armed robots. This is best-effort:
+A robot is disarmed whenever it stops - stopped deliberately, or as its
+application shuts down - and whatever its safety state, so hardware is made
+safe even if the robot was never armed. The disarm runs first, before the
+topology and its hardware processes are stopped, so a callback that talks to
+a live process still can. An armed robot goes `:armed` → `:disarming` →
+`:disarmed` exactly as on `BB.Safety.disarm/2`, each callback runs once, and a
+deliberate stop is not mistaken for a hardware failure.
+
+If the robot's supervisor is killed instead, the safety controller disarms as
+it terminates, after the other processes have gone. This is best-effort:
 
 - **Normal shutdown** - Callbacks have time to complete
 - **Quick shutdown** - Callbacks may be interrupted
+- **Safety controller killed outright** - No callbacks run
 - **VM crash** - No callbacks run
 
 Always design physical systems assuming software may not execute cleanup.
@@ -360,11 +438,15 @@ Always design physical systems assuming software may not execute cleanup.
 | Can commands execute while disarming? | No, rejected with `:disarming` error |
 | Can a command outlive the arming session that authorised it? | No, it is refused as a stale arm epoch |
 | How do I tell whether the robot re-armed while I wasn't looking? | Compare `BB.Safety.epoch/1` against the one you last acted under |
-| Are robots disarmed on shutdown? | Yes, best-effort during controller terminate |
+| Are robots disarmed on shutdown? | Yes, once, before their hardware processes are stopped |
+| Can one robot's slow disarm delay another robot? | No, each robot has its own safety controller |
+| What happens if the safety controller crashes? | It disarms on the way down, and the robot's hardware is restarted under a new one, `:disarmed` |
+| Can a disarm requested during an arm command be undone? | No, that command's arm is refused with `{:error, :disarm_requested}` |
 | What happens when a hardware error is reported? | Event is published to `[:safety, :error]`; no state change. Components escalate by crashing. |
 | How is the robot force-disarmed on persistent failure? | When the topology supervisor exhausts its restart budget and stops, the safety controller force-disarms and transitions to `:error`. |
 | How do I recover after the topology supervisor stops? | Call `force_disarm/1`; it acknowledges the fault and restarts the topology. |
 | Can I arm a robot whose topology supervisor isn't running? | No, arming returns `{:error, :topology_not_running}` |
+| Can I arm a robot with a component that implements `disarm/1` but never registered it? | No, arming returns a `BB.Error.Safety.DisarmNotRegistered` naming it |
 | How do I tune how much failure the robot tolerates? | Set `topology_max_restarts` and `topology_max_seconds` in settings. |
 
 ## Related Documentation

@@ -47,6 +47,14 @@ end
 `:robot` and `:path` identify the registration. Only the keyword list under
 `:opts` is stored for `disarm/1`.
 
+Register under your component's own `bb.path`. Arming checks every running
+actuator, sensor and controller that implements `disarm/1` for a registration
+at its path, and refuses with `BB.Error.Safety.DisarmNotRegistered` if one is
+missing - nothing else would ever call that `disarm/1`. Registering from
+`handle_continue/2` is fine: arming waits for it to finish. Registering any
+later than that - once some asynchronous connection comes up, say - means the
+robot can't be armed until it has.
+
 ## Step 2: Implement the disarm/1 Callback
 
 The callback receives exactly the keyword list you registered under `:opts` -
@@ -152,7 +160,14 @@ When many servos **share one serial bus** (the usual case — `bb_servo_feetech`
 `bb_servo_robotis`), the controller owns the port, not the actuators. There the
 *controller* registers and implements `disarm/1` (disabling torque on every
 servo in one bulk write), and each actuator's `disarm/1` is `def disarm(_opts),
-do: :ok`. See [Which Component Registers and
+do: :ok`. The actuator still registers that no-op, with no `:opts`, or the
+robot can't be armed:
+
+```elixir
+BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+```
+
+See [Which Component Registers and
 Disarms?](../topics/understanding-safety.md#which-component-registers-and-disarms)
 for the rule, and [How to Integrate a Servo
 Driver](integrate-servo-driver.md) for the controller-side example.
@@ -303,6 +318,7 @@ end
 
 Before deploying your actuator:
 
+- [ ] The component registers under its own `bb.path` - even with a no-op `disarm/1` - or the robot can't be armed
 - [ ] `disarm/1` works without GenServer state
 - [ ] `disarm/1` reads its options from the keyword list registered under `:opts`
 - [ ] `disarm/1` opens fresh hardware connections, or returns an error when the process it depends on is gone

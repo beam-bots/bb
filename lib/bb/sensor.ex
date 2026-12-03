@@ -86,20 +86,32 @@ defmodule BB.Sensor do
 
   Most sensors don't require safety callbacks since they only read data.
   If your sensor controls hardware that needs to be disabled on disarm
-  (e.g., a spinning LIDAR), implement the optional `disarm/1` callback:
+  (e.g., a spinning LIDAR), implement the optional `disarm/1` callback and
+  register with `BB.Safety.register/2` in `init/1`. Registration is not
+  automatic: without it, `disarm/1` never runs. Pass the options `disarm/1`
+  needs, since it is called without your process's state, possibly after it
+  has crashed:
 
       defmodule MyHardwareSensor do
         use BB.Sensor
 
         @impl BB.Sensor
-        def init(opts), do: {:ok, %{}}
+        def init(opts) do
+          bb = Keyword.fetch!(opts, :bb)
+          BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path, opts: [])
+          {:ok, %{}}
+        end
 
         @impl BB.Sensor
         def disarm(opts), do: stop_hardware(opts)
       end
 
-  When `disarm/1` is implemented, the framework automatically registers your
-  sensor with `BB.Safety`.
+  Arming checks that each running sensor implementing `disarm/1` has a
+  registration at its own `bb.path`, and refuses with
+  `BB.Error.Safety.DisarmNotRegistered` if one hasn't. It checks on every arm,
+  after waiting for any unregistered sensor to finish `init/1` and
+  `handle_continue/2`, so registering from either is fine. A sensor without
+  `disarm/1` isn't checked.
   """
 
   # ----------------------------------------------------------------------------

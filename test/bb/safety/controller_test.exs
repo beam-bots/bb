@@ -6,8 +6,8 @@ defmodule BB.Safety.ControllerTest do
   @moduledoc """
   Tests for BB.Safety.Controller error state handling and force_disarm/1.
 
-  These tests must run synchronously because they interact with the global
-  BB.Safety.Controller GenServer and need robots in a clean state.
+  These tests must run synchronously because some lift the test log filter,
+  which is global, and their test doubles report through `:persistent_term`.
   """
   use ExUnit.Case, async: false
 
@@ -356,6 +356,18 @@ defmodule BB.Safety.ControllerTest do
     end
   end
 
+  describe "register/2" do
+    test "drops a registration for a robot that is not running, rather than raising" do
+      assert :ok =
+               BB.Safety.register(BB.Test.MockActuator,
+                 robot: __MODULE__.NoSuchRobot,
+                 path: [:base, :joint1, :servo]
+               )
+
+      assert :ets.whereis(Module.concat(__MODULE__.NoSuchRobot, SafetyHandlers)) == :undefined
+    end
+  end
+
   describe "report_error/3" do
     test "publishes a hardware error message" do
       start_supervised!(RobotForReporting)
@@ -388,7 +400,9 @@ defmodule BB.Safety.ControllerTest do
         {:hardware_error, 0x04}
       )
 
-      :sys.get_state(BB.Safety.Controller)
+      RobotForReporting
+      |> BB.Process.whereis(BB.Safety.Controller)
+      |> :sys.get_state()
 
       assert BB.Safety.armed?(RobotForReporting)
       refute_received {:bb, [:state_machine], _}
@@ -496,7 +510,10 @@ defmodule BB.Safety.ControllerTest do
     # Stopping the topology latches :error, and the public force_disarm/1 would
     # restart it. Acknowledge through the controller alone to reach :disarmed
     # with no topology behind it.
-    :ok = GenServer.call(BB.Safety.Controller, {:force_disarm, RobotWithHardwareController})
+    :ok =
+      RobotWithHardwareController
+      |> BB.Process.whereis(BB.Safety.Controller)
+      |> GenServer.call(:force_disarm)
   end
 
   # `test_helper.exs` filters out the safety controller's log output to keep

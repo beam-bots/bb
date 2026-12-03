@@ -7,8 +7,8 @@ defmodule BB.Safety.CommandRoutingTest do
   Tests for arm/disarm command routing — the bridge between
   `BB.Safety.arm/1` / `BB.Safety.disarm/2` and DSL-flagged user commands.
 
-  These tests must run synchronously because they interact with the global
-  `BB.Safety.Controller` GenServer.
+  These tests must run synchronously because their handlers record calls in
+  a named ETS table.
   """
   use ExUnit.Case, async: false
 

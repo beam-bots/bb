@@ -456,7 +456,7 @@ end
 
 `BB.Safety.report_error/3` is a notification only — it publishes a `BB.Safety.HardwareError` event but does not change safety state. Escalation happens through the supervision tree: if your process crashes often enough to exhaust the topology supervisor's restart budget, the safety controller force-disarms the robot.
 
-Sensors that also control hardware (e.g. a spinning LIDAR you can switch off) should implement the optional `disarm/1` callback from the `BB.Sensor` behaviour. When that callback is present, `BB.Sensor.Server` automatically registers the sensor with `BB.Safety`.
+Sensors that also control hardware (e.g. a spinning LIDAR you can switch off) should implement the optional `disarm/1` callback from the `BB.Sensor` behaviour, and register with `BB.Safety.register/2` in `init/1`. Registration is not automatic: a sensor that implements `disarm/1` but never registers is never disarmed. See [How to Implement Safety Callbacks](implement-safety-callbacks.md).
 
 ## Common pitfalls
 

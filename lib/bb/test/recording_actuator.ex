@@ -11,6 +11,9 @@ defmodule BB.Test.RecordingActuator do
 
       :persistent_term.put({BB.Test.RecordingActuator, MyRobot}, self())
 
+  It registers its no-op `disarm/1`, since arming refuses an actuator that
+  hasn't.
+
   The actuator looks up the recipient at init and sends
   `{:received, :command, message}` for each command, whichever transport
   delivered it - a driver can't tell, and shouldn't need to.
@@ -54,6 +57,7 @@ defmodule BB.Test.RecordingActuator do
   def init(opts) do
     bb = Keyword.fetch!(opts, :bb)
     recipient = :persistent_term.get({__MODULE__, bb.robot}, nil)
+    BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
 
     case Keyword.get(opts, :subscribe_to) do
       nil -> :ok

@@ -93,7 +93,7 @@ defmodule BB.Process do
          [
            wrapper_module,
            init_arg,
-           [name: via(robot_module, name)]
+           [name: component_via(robot_module, name, callback_module, full_path)]
          ]}
     }
   end
@@ -113,9 +113,13 @@ defmodule BB.Process do
          [
            BB.Actuator.Server,
            init_arg,
-           [name: via(robot_module, name)]
+           [name: component_via(robot_module, name, BB.Sim.Actuator, full_path)]
          ]}
     }
+  end
+
+  defp component_via(robot_module, name, callback_module, full_path) do
+    via(robot_module, name, {:component, callback_module, full_path})
   end
 
   defp wrapper_for_type(:actuator), do: BB.Actuator.Server
@@ -173,6 +177,21 @@ defmodule BB.Process do
   @spec via(module, key, term) :: {:via, module, {atom, key, term}}
   def via(robot_module, name, value) do
     {:via, Registry, {registry_name(robot_module), name, value}}
+  end
+
+  @doc """
+  The robot's running actuators, sensors and controllers.
+
+  Returns each one's full path, the callback module it is running - under
+  simulation that is the substitute, such as `BB.Sim.Actuator` - and its pid.
+  A component is listed from just before its `init/1` runs until shortly after
+  it exits.
+  """
+  @spec components(module) :: [{[atom], module, pid}]
+  def components(robot_module) do
+    Registry.select(registry_name(robot_module), [
+      {{:_, :"$1", {:component, :"$2", :"$3"}}, [], [{{:"$3", :"$2", :"$1"}}]}
+    ])
   end
 
   @doc """

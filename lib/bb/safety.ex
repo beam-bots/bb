@@ -10,6 +10,13 @@ defmodule BB.Safety do
   The `disarm/1` callback that components implement is now defined in `BB.Controller`
   and `BB.Actuator` behaviours.
 
+  Each robot has its own `BB.Safety.Controller`, started in the robot's
+  supervision tree, and these functions go to that robot's controller. A robot
+  that is not running reads as `:disarmed`, and calls that change its state
+  return `{:error, :not_registered}`. See `BB.Safety.Controller` for when the
+  disarm callbacks run, including when the robot stops or its controller
+  crashes.
+
   ## Safety States
 
   - `:disarmed` - Robot is safely disarmed, all disarm callbacks succeeded
@@ -158,8 +165,16 @@ defmodule BB.Safety do
   Cannot arm while the robot's topology supervisor is not running, whichever
   path is taken.
 
+  Cannot arm while a running actuator, sensor or controller implements
+  `disarm/1` but has not registered it with `register/2`: the error is a
+  `BB.Error.Safety.DisarmNotRegistered` naming each one.
+
+  A disarm requested while the arm command is running wins: the command's
+  arm is refused with `{:error, :disarm_requested}` and the robot stays
+  `:disarmed`. See `BB.Safety.Controller`.
+
   Returns `:ok` or `{:error, :already_armed | :in_error | :not_registered |
-  :topology_not_running | term()}`. When routed through a command, the error reason is whatever the
+  :topology_not_running | %BB.Error.Safety.DisarmNotRegistered{} | term()}`. When routed through a command, the error reason is whatever the
   command returned (typically a `BB.Error.State` exception or a
   `:command_failed` tuple).
   """
@@ -200,8 +215,14 @@ defmodule BB.Safety do
   @spec disarm(module(), keyword()) :: :ok | {:error, term()}
   def disarm(robot_module, opts \\ []) do
     case routed_command(robot_module, :__bb_disarm_command__) do
-      nil -> Controller.disarm(robot_module, opts)
-      command_name -> route_disarm(robot_module, command_name)
+      nil ->
+        Controller.disarm(robot_module, opts)
+
+      command_name ->
+        # The command may be refused - while an arm command is still running,
+        # the robot is `:disarmed` - and must not leave that arm to go ahead.
+        Controller.fence_arming(robot_module)
+        route_disarm(robot_module, command_name)
     end
   end
 

@@ -203,7 +203,7 @@ This registry is used internally for routing messages and looking up components.
 
 ## Supervision Strategies
 
-By default, BB uses `:one_for_one` supervision - if a child crashes, only that child restarts. This is appropriate for most robotics applications where components are independent.
+By default, BB uses `:one_for_one` supervision throughout the robot's topology - if a child crashes, only that child restarts. This is appropriate for most robotics applications where components are independent. The robot's root supervisor is the exception: it is `:rest_for_one`, so that if the robot's safety controller or the runtime fails, the hardware is disarmed and restarted along with it rather than left running.
 
 You can customise the supervisor module in your robot's settings:
 

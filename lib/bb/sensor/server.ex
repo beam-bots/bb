@@ -11,7 +11,6 @@ defmodule BB.Sensor.Server do
   - Subscription to parameter changes
   - For joint-attached sensors, transmission resolution and a `:sensor_profile` opt
   - Delegation of GenServer callbacks to user module
-  - Optional safety registration (only if sensor implements `disarm/1`)
 
   User modules implement the `BB.Sensor` behaviour and define callbacks.
   This server wraps them, providing the actual GenServer implementation.

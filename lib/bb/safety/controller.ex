@@ -4,34 +4,87 @@
 
 defmodule BB.Safety.Controller do
   @moduledoc """
-  Global safety controller that owns arm/disarm state for all robots.
+  A robot's safety controller: owns its arm/disarm state and runs its disarm
+  callbacks.
 
-  Part of BB's application supervision tree (not per-robot), so it survives
-  robot crashes and maintains safety state. Runs at high scheduler priority.
+  Every robot has its own, started by `BB.Supervisor` straight after the
+  registries it needs and before anything else, so it is the last of the
+  robot's processes to stop. One robot's slow disarm therefore holds up no
+  other robot. It runs at high scheduler priority and traps exits.
 
-  Uses two ETS tables:
+  Each controller owns two ETS tables, named after its robot:
 
-  1. **Robots table** (protected set) - safety state per robot, writes only via GenServer
-  2. **Handlers table** (public set) - direct writes for registration, one row per
-     `{robot, path}`
+  1. **State table** (protected) - the robot's safety state and arm epoch,
+     written only by the controller and read directly by `state/1`,
+     `armed?/1`, `epoch/1` and friends without a message round trip
+  2. **Handlers table** (public) - one row per registered path, written
+     directly by `register/2`
 
-  Monitors robot supervisors and cleans up state when they terminate.
+  Both go with the controller. While it is not running - before the robot
+  starts, after it stops, or while a crashed controller is being replaced -
+  the robot reads as `:disarmed` with no epoch, and the calls return
+  `{:error, :not_registered}`.
+
+  ## When the Disarm Callbacks Run
+
+  - **On `disarm/2`** - the operator's disarm.
+  - **When the topology supervisor gives up** - see "Recovering from Hardware
+    Failure" in `BB.Safety`. The robot is latched in `:error`.
+  - **When the robot's hardware is about to be stopped** - the robot is being
+    stopped, or its supervisor is restarting everything after one of the
+    processes the hardware depends on. `BB.Safety.DisarmOnStop`, the robot's
+    last child and so the first to be stopped, asks for this disarm before
+    the topology is shut down, while the hardware-facing processes are all
+    still running. An armed robot goes through `:disarming` to `:disarmed`
+    (or `:error` if a callback fails) exactly as on `disarm/2`, and the
+    topology stopping afterwards is expected rather than a fault.
+  - **When the controller itself terminates** without that having happened
+    first - its robot's supervisor was killed, or the controller crashed.
+    The supervisor then stops and restarts everything started after the
+    controller, so the hardware is restarted under the new controller, which
+    starts `:disarmed`.
+
+  The last two run whatever the robot's state, so a robot is disarmed on the
+  way down even if it was never armed.
+
+  A controller killed outright (`Process.exit(pid, :kill)`) cannot run its
+  callbacks. The supervisor still stops every hardware-facing process and
+  command, and restarts them under a new controller, `:disarmed`; but the
+  hardware is left in whatever state those processes leave it in when they
+  stop.
 
   ## Handler Registrations Outlive Their Processes
 
   A registration belongs to the component at its path, not to the process that
   made it. It is kept when that process dies, replaced when the restarted
-  process registers again, and removed only when the robot itself stops - after
+  process registers again, and removed only when the controller stops - after
   its handlers have been disarmed.
 
   `disarm/1` exists to make hardware safe after the process that drove it has
   gone, so its registration has to survive that process. Dropping it on the
   process's `:DOWN` would skip the hardware in any disarm that ran before the
   replacement registered, or that ran because the replacement never came: when
-  the topology supervisor gives up or the robot stops, every handler is shut
-  down - and its `:DOWN` delivered - before the supervisor's own. Keying by path
-  also means each component is disarmed exactly once, with the options it most
-  recently registered.
+  the topology supervisor gives up, every handler is shut down - and its
+  `:DOWN` delivered - before the supervisor's own. Keying by path also means
+  each component is disarmed exactly once, with the options it most recently
+  registered.
+
+  ## Arming Requires Every Disarm to Be Registered
+
+  `arm/1` refuses with `BB.Error.Safety.DisarmNotRegistered` while any running
+  actuator, sensor or controller exports `disarm/1` but has no registration at
+  its path. Nothing else would ever call that `disarm/1`. The check reads the
+  components that are actually running, so under simulation it sees
+  `BB.Sim.Actuator` in place of the real actuator and ignores controllers left
+  out with `simulation: :omit`. A component without `disarm/1` has nothing to
+  check.
+
+  It runs on every arm, not at startup, because registration has no deadline:
+  a component may register from `handle_continue/2`, and one restarted later
+  registers again. Before asking the controller, `arm/1` waits for each
+  unregistered component to finish its `init/1` and any `handle_continue/2`
+  (a `:sys.get_state/1` round trip), so one that registers there is never
+  refused for arming too soon after it starts.
 
   ## Safety States
 
@@ -43,8 +96,20 @@ defmodule BB.Safety.Controller do
   When in `:error` state, the robot cannot be armed until `force_disarm/1` is called
   to acknowledge the error and reset to `:disarmed`.
 
-  Disarm callbacks run concurrently with a timeout. If any callback fails or times out,
-  the robot transitions to `:error` state.
+  Disarm callbacks run concurrently with a timeout, each in a task unlinked
+  from the controller. If any callback fails or times out, the robot
+  transitions to `:error` state.
+
+  ## A Disarm Stops Commands Already Running From Arming
+
+  An arm command - one that homes the robot first, say - runs while the robot
+  is still `:disarmed`, so a disarm requested meanwhile has nothing to disarm.
+  Every disarm request, accepted or not, therefore fences off the commands
+  running when it arrives: `arm/1` called from one of them returns
+  `{:error, :disarm_requested}`. A command started after the disarm is not
+  affected. The fence identifies a command by its process, so it covers
+  `arm/1` called from the command itself - as `BB.Command.Arm` does - but not
+  from another process the command starts.
 
   ## Arm Epochs
 
@@ -56,29 +121,40 @@ defmodule BB.Safety.Controller do
   and a later arm allocates a fresh one rather than resurrecting the old.
 
   Epochs come from `System.unique_integer/1` rather than a per-robot counter,
-  so a robot that deregisters and registers again cannot be handed an epoch it
-  has used before.
+  so a robot whose controller restarts cannot be handed an epoch it has used
+  before.
 
   Note: The executing/idle distinction is handled by Runtime as it's not safety-critical.
   """
   use GenServer
   require Logger
 
+  alias BB.Error.Safety.DisarmNotRegistered
   alias BB.{Message, PubSub}
   alias BB.Safety.HardwareError
   alias BB.StateMachine.Transition
 
-  @robots_table Module.concat(__MODULE__, Robots)
-  @handlers_table Module.concat(__MODULE__, Handlers)
-  @task_supervisor Module.concat(__MODULE__, TaskSupervisor)
   @default_disarm_timeout_ms 5_000
+
+  # Long enough for a disarm already under way to finish and for `terminate/2`
+  # to run its own, so the supervisor does not kill the controller mid-disarm.
+  @shutdown_ms 2 * @default_disarm_timeout_ms + 5_000
 
   @type safety_state :: :disarmed | :armed | :disarming | :error
   @type epoch :: pos_integer()
 
   @doc false
-  def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def child_spec(robot_module) do
+    %{
+      id: __MODULE__,
+      start: {__MODULE__, :start_link, [robot_module]},
+      shutdown: @shutdown_ms
+    }
+  end
+
+  @doc false
+  def start_link(robot_module) do
+    GenServer.start_link(__MODULE__, robot_module, name: via(robot_module))
   end
 
   @doc """
@@ -87,12 +163,7 @@ defmodule BB.Safety.Controller do
   Fast ETS read - does not go through GenServer.
   """
   @spec armed?(module()) :: boolean()
-  def armed?(robot_module) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :armed, _ref, _epoch}] -> true
-      _ -> false
-    end
-  end
+  def armed?(robot_module), do: match?({:armed, _epoch}, lookup(robot_module))
 
   @doc """
   Get the current arm epoch for a robot.
@@ -102,15 +173,15 @@ defmodule BB.Safety.Controller do
   tell whether the robot has been armed continuously since it was taken.
 
   Returns `:error` whenever the robot is not armed — including while it is
-  disarming, in `:error` state, or not registered at all. Those cases have no
+  disarming, in `:error` state, or not running at all. Those cases have no
   epoch rather than a stale one, so there is nothing to compare against.
 
   Fast ETS read - does not go through GenServer.
   """
   @spec epoch(module()) :: {:ok, epoch()} | :error
   def epoch(robot_module) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :armed, _ref, epoch}] -> {:ok, epoch}
+    case lookup(robot_module) do
+      {:armed, epoch} -> {:ok, epoch}
       _ -> :error
     end
   end
@@ -119,13 +190,14 @@ defmodule BB.Safety.Controller do
   Get current safety state for a robot.
 
   Fast ETS read - does not go through GenServer.
-  Returns `:armed`, `:disarmed`, or `:error`.
+  Returns `:armed`, `:disarmed`, `:disarming` or `:error`, and `:disarmed` for
+  a robot that is not running.
   """
   @spec state(module()) :: safety_state()
   def state(robot_module) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, state, _ref, _epoch}] -> state
-      [] -> :disarmed
+    case lookup(robot_module) do
+      {safety_state, _epoch} -> safety_state
+      :not_running -> :disarmed
     end
   end
 
@@ -138,12 +210,7 @@ defmodule BB.Safety.Controller do
   Fast ETS read - does not go through GenServer.
   """
   @spec in_error?(module()) :: boolean()
-  def in_error?(robot_module) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :error, _ref, _epoch}] -> true
-      _ -> false
-    end
-  end
+  def in_error?(robot_module), do: match?({:error, _epoch}, lookup(robot_module))
 
   @doc """
   Check if a robot is currently disarming.
@@ -153,23 +220,7 @@ defmodule BB.Safety.Controller do
   Fast ETS read - does not go through GenServer.
   """
   @spec disarming?(module()) :: boolean()
-  def disarming?(robot_module) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :disarming, _ref, _epoch}] -> true
-      _ -> false
-    end
-  end
-
-  @doc """
-  Register a robot when it starts.
-
-  Called by `BB.Supervisor` during robot startup. Sets up monitoring of the
-  robot's supervision tree for automatic cleanup on crash.
-  """
-  @spec register_robot(module()) :: :ok | {:error, term()}
-  def register_robot(robot_module) do
-    GenServer.call(__MODULE__, {:register_robot, robot_module})
-  end
+  def disarming?(robot_module), do: match?({:disarming, _epoch}, lookup(robot_module))
 
   @doc """
   Register a robot's topology supervisor.
@@ -180,7 +231,7 @@ defmodule BB.Safety.Controller do
   """
   @spec register_topology_supervisor(module()) :: :ok | {:error, :not_registered}
   def register_topology_supervisor(robot_module) do
-    GenServer.call(__MODULE__, {:register_topology_supervisor, robot_module, self()})
+    call(robot_module, {:register_topology_supervisor, self()})
   end
 
   @doc """
@@ -189,12 +240,17 @@ defmodule BB.Safety.Controller do
   Called by processes in their `init/1`. The opts should contain all
   hardware-specific parameters needed to call `disarm/1` without GenServer state.
 
-  The registration is keyed by robot and path. Registering again under the same
-  path - as a restarted process does - replaces it, and it is kept after the
-  registering process dies, until the robot stops. See "Handler Registrations
-  Outlive Their Processes" above.
+  The registration is keyed by path. Registering again under the same path -
+  as a restarted process does - replaces it, and it is kept after the
+  registering process dies, until the controller stops. See "Handler
+  Registrations Outlive Their Processes" above.
 
   Writes directly to ETS to avoid blocking on the Controller's mailbox.
+
+  A component inside a running robot always has a controller to register
+  with: the controller starts before the robot's hardware processes and stops
+  after them. One started on its own - in a unit test, say - has none, so its
+  registration is dropped with a warning, and there is no robot to disarm it.
   """
   @spec register(module(), keyword()) :: :ok
   def register(module, opts) do
@@ -204,19 +260,7 @@ defmodule BB.Safety.Controller do
 
     # A single insert, so a concurrent disarm sees either the old registration
     # or the new one - never neither.
-    :ets.insert(@handlers_table, {{robot, path}, module, disarm_opts})
-
-    :ok
-  end
-
-  @doc """
-  Get list of registered handler modules for a robot.
-
-  Used by Runtime to verify all safety handlers have registered on startup.
-  """
-  @spec registered_handlers(module()) :: [module()]
-  def registered_handlers(robot_module) do
-    :ets.select(@handlers_table, [{{{robot_module, :_}, :"$1", :_}, [], [:"$1"]}])
+    insert_handler(robot, {path, module, disarm_opts})
   end
 
   @doc """
@@ -228,12 +272,29 @@ defmodule BB.Safety.Controller do
   Cannot arm while the robot's `BB.TopologySupervisor` is not running, whatever
   the safety state says - there would be no sensors, controllers or actuators
   behind it. Returns `{:error, :topology_not_running}` in that case.
+
+  Returns `{:error, :disarm_requested}` when called from a command that was
+  already running when a disarm was requested. See "A Disarm Stops Commands
+  Already Running From Arming" above.
+
+  Returns `{:error, %BB.Error.Safety.DisarmNotRegistered{}}` while a running
+  component exports `disarm/1` without having registered it. See "Arming
+  Requires Every Disarm to Be Registered" above.
   """
   @spec arm(module()) ::
           :ok
           | {:error,
-             :already_armed | :disarming | :in_error | :not_registered | :topology_not_running}
-  def arm(robot_module), do: GenServer.call(__MODULE__, {:arm, robot_module})
+             :already_armed
+             | :disarming
+             | :disarm_requested
+             | :in_error
+             | :not_registered
+             | :topology_not_running
+             | BB.Error.t()}
+  def arm(robot_module) do
+    await_unregistered_components(robot_module)
+    call(robot_module, :arm)
+  end
 
   @doc """
   Disarm the robot.
@@ -246,6 +307,10 @@ defmodule BB.Safety.Controller do
   When in `:error` state, the robot cannot be armed until `force_disarm/1`
   is called to acknowledge the failure and reset to `:disarmed`.
 
+  Whatever it returns, the request stops commands already running from arming
+  the robot afterwards. See "A Disarm Stops Commands Already Running From
+  Arming" above.
+
   ## Options
 
     * `:timeout` - timeout in milliseconds for each disarm callback.
@@ -253,11 +318,36 @@ defmodule BB.Safety.Controller do
       is set to `timeout + 5000` to allow for processing overhead.
   """
   @spec disarm(module(), keyword()) ::
-          :ok | {:error, :already_disarmed | :not_registered | {:disarm_failed, list()}}
+          :ok
+          | {:error,
+             :already_disarmed
+             | :already_disarming
+             | :already_in_error
+             | :not_registered
+             | {:disarm_failed, list()}}
   def disarm(robot_module, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @default_disarm_timeout_ms)
     call_timeout = timeout + 5_000
-    GenServer.call(__MODULE__, {:disarm, robot_module, timeout}, call_timeout)
+    call(robot_module, {:disarm, timeout}, call_timeout)
+  end
+
+  @doc false
+  # For a disarm request that never reaches `disarm/2` - one routed to a
+  # command that is refused - so it still stops running commands from arming.
+  @spec fence_arming(module()) :: :ok | {:error, :not_registered}
+  def fence_arming(robot_module), do: call(robot_module, :fence_arming)
+
+  @doc false
+  # Called by `BB.Safety.DisarmOnStop` as it is stopped, just before the
+  # topology is.
+  @spec hardware_stopping(module()) :: :ok
+  def hardware_stopping(robot_module) do
+    call(robot_module, :hardware_stopping, :infinity)
+    :ok
+  catch
+    # The controller is stopping too - its supervisor was killed - and disarms
+    # in its own `terminate/2`.
+    :exit, _reason -> :ok
   end
 
   @doc """
@@ -280,7 +370,7 @@ defmodule BB.Safety.Controller do
   @spec force_disarm(module()) ::
           :ok | {:error, :not_in_error | :not_registered | {:topology_restart_failed, term()}}
   def force_disarm(robot_module) do
-    with :ok <- GenServer.call(__MODULE__, {:force_disarm, robot_module}) do
+    with :ok <- call(robot_module, :force_disarm) do
       ensure_topology_running(robot_module)
     end
   end
@@ -295,16 +385,14 @@ defmodule BB.Safety.Controller do
   `:error` and requires `force_disarm/1` to recover.
 
   Returns `:ok` even if the robot is already in `:error` (idempotent).
-  Returns `{:error, :not_registered}` if the robot is unknown.
+  Returns `{:error, :not_registered}` if the robot is not running.
   Returns `{:error, :already_disarmed}` if the robot is already disarmed —
   no escalation is needed because the disarm command did, in fact, succeed
   at flipping state before returning its error.
   """
   @spec transition_to_error(module()) ::
           :ok | {:error, :already_disarmed | :not_registered}
-  def transition_to_error(robot_module) do
-    GenServer.call(__MODULE__, {:transition_to_error, robot_module})
-  end
+  def transition_to_error(robot_module), do: call(robot_module, :transition_to_error)
 
   @doc """
   Report a hardware error from a component.
@@ -316,306 +404,400 @@ defmodule BB.Safety.Controller do
   """
   @spec report_error(module(), [atom()], term()) :: :ok
   def report_error(robot_module, path, error) do
-    GenServer.cast(__MODULE__, {:report_error, robot_module, path, error})
+    GenServer.cast(via(robot_module), {:report_error, path, error})
   end
 
   # --- GenServer Callbacks ---
 
   @impl GenServer
-  def init(_opts) do
+  def init(robot_module) do
+    # Trapping exits is what makes `terminate/2` run when the robot's
+    # supervisor stops or dies.
+    Process.flag(:trap_exit, true)
     Process.flag(:priority, :high)
 
-    # Robots table (protected): safety state, writes only via GenServer
-    # {robot_module, :armed | :disarmed, supervisor_monitor_ref, arm_epoch | nil}
-    :ets.new(@robots_table, [:named_table, :protected, :set, read_concurrency: true])
+    :ets.new(state_table(robot_module), [:named_table, :protected, :set, read_concurrency: true])
+    put_state(robot_module, :disarmed)
 
-    # Handlers table (public set): direct writes for registration
-    # {{robot_module, path}, module, opts}
-    :ets.new(@handlers_table, [:named_table, :public, :set, read_concurrency: true])
+    :ets.new(handlers_table(robot_module), [
+      :named_table,
+      :public,
+      :set,
+      read_concurrency: true
+    ])
 
-    {:ok, %{topology_monitors: %{}}}
+    # Linked to this controller rather than supervised beside it, so that it
+    # is still running when `terminate/2` disarms, whichever way the robot's
+    # supervisor went down.
+    {:ok, task_supervisor} = Task.Supervisor.start_link()
+
+    {:ok,
+     %{
+       robot: robot_module,
+       task_supervisor: task_supervisor,
+       topology: nil,
+       fenced: %{},
+       disarmed_for_stop?: false
+     }}
   end
 
   @impl GenServer
-  def handle_call({:register_robot, robot_module}, _from, state) do
-    # The supervisor is registered directly with the robot_module name
-    case Process.whereis(robot_module) do
-      pid when is_pid(pid) ->
-        ref = Process.monitor(pid)
-        :ets.insert(@robots_table, {robot_module, :disarmed, ref, nil})
-        {:reply, :ok, state}
+  def handle_call({:register_topology_supervisor, pid}, _from, state) do
+    if state.topology, do: Process.demonitor(state.topology, [:flush])
 
-      nil ->
-        {:reply, {:error, :supervisor_not_found}, state}
-    end
+    {:reply, :ok, %{state | topology: Process.monitor(pid), disarmed_for_stop?: false}}
   end
 
-  def handle_call({:register_topology_supervisor, robot_module, pid}, _from, state) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, _safety_state, _ref, _epoch}] ->
-        topology_ref = Process.monitor(pid)
+  def handle_call(:arm, {caller, _tag}, state) do
+    reply =
+      case {Map.has_key?(state.fenced, caller), lookup(state.robot)} do
+        {true, _} -> {:error, :disarm_requested}
+        {false, {:disarmed, _}} -> arm_disarmed(state)
+        {false, {:armed, _}} -> {:error, :already_armed}
+        {false, {:disarming, _}} -> {:error, :disarming}
+        {false, {:error, _}} -> {:error, :in_error}
+      end
 
-        new_state =
-          update_in(state.topology_monitors, &Map.put(&1, topology_ref, robot_module))
-
-        {:reply, :ok, new_state}
-
-      [] ->
-        {:reply, {:error, :not_registered}, state}
-    end
+    {:reply, reply, state}
   end
 
-  def handle_call({:arm, robot_module}, _from, state) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :disarmed, ref, _}] ->
-        {:reply, arm_disarmed(robot_module, ref, state), state}
+  def handle_call({:disarm, timeout}, _from, state) do
+    state = fence_running_commands(state)
 
-      [{^robot_module, :armed, _, _}] ->
-        {:reply, {:error, :already_armed}, state}
+    reply =
+      case lookup(state.robot) do
+        {:disarmed, _} -> {:error, :already_disarmed}
+        {:disarming, _} -> {:error, :already_disarming}
+        {:error, _} -> {:error, :already_in_error}
+        {:armed, _} -> disarm_armed(state, timeout)
+      end
 
-      [{^robot_module, :disarming, _, _}] ->
-        {:reply, {:error, :disarming}, state}
-
-      [{^robot_module, :error, _, _}] ->
-        {:reply, {:error, :in_error}, state}
-
-      [] ->
-        {:reply, {:error, :not_registered}, state}
-    end
+    {:reply, reply, state}
   end
 
-  def handle_call({:disarm, robot_module, timeout}, _from, state) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :disarmed, _, _}] ->
-        {:reply, {:error, :already_disarmed}, state}
-
-      [{^robot_module, :disarming, _, _}] ->
-        {:reply, {:error, :already_disarming}, state}
-
-      [{^robot_module, :error, _, _}] ->
-        {:reply, {:error, :already_in_error}, state}
-
-      [{^robot_module, :armed, ref, _}] ->
-        # Immediately transition to :disarming to prevent new commands. Dropping
-        # the epoch in the same write shuts out commands already stamped against
-        # the session being torn down, not just ones issued from here on.
-        :ets.insert(@robots_table, {robot_module, :disarming, ref, nil})
-        publish_transition(robot_module, :armed, :disarming)
-
-        # Run callbacks concurrently with timeout
-        case disarm_all_handlers(robot_module, timeout) do
-          :ok ->
-            :ets.insert(@robots_table, {robot_module, :disarmed, ref, nil})
-            publish_transition(robot_module, :disarming, :disarmed)
-            {:reply, :ok, state}
-
-          {:error, failures} ->
-            :ets.insert(@robots_table, {robot_module, :error, ref, nil})
-            publish_transition(robot_module, :disarming, :error)
-            {:reply, {:error, {:disarm_failed, failures}}, state}
-        end
-
-      [] ->
-        {:reply, {:error, :not_registered}, state}
-    end
+  def handle_call(:fence_arming, _from, state) do
+    {:reply, :ok, fence_running_commands(state)}
   end
 
-  def handle_call({:transition_to_error, robot_module}, _from, state) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :disarmed, _, _}] ->
-        {:reply, {:error, :already_disarmed}, state}
+  def handle_call(:hardware_stopping, _from, state) do
+    if state.topology, do: Process.demonitor(state.topology, [:flush])
 
-      [{^robot_module, :error, _, _}] ->
-        # Idempotent — already in error
-        {:reply, :ok, state}
+    Logger.info("Hardware for #{inspect(state.robot)} is stopping - disarming all handlers")
 
-      [{^robot_module, current, ref, _}] ->
-        Logger.critical(
-          "Transitioning #{inspect(robot_module)} to :error - " <>
-            "disarm command failed to complete safely from #{current}"
-        )
+    state = fence_running_commands(%{state | topology: nil})
+    disarm_for_stop(state)
 
-        :ets.insert(@robots_table, {robot_module, :error, ref, nil})
-        publish_transition(robot_module, current, :error)
-        {:reply, :ok, state}
-
-      [] ->
-        {:reply, {:error, :not_registered}, state}
-    end
+    {:reply, :ok, %{state | disarmed_for_stop?: true}}
   end
 
-  def handle_call({:force_disarm, robot_module}, _from, state) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :error, ref, _}] ->
-        Logger.warning(
-          "Force disarm called for #{inspect(robot_module)} - " <>
-            "operator has acknowledged hardware may not be in safe state"
-        )
+  def handle_call(:transition_to_error, _from, state) do
+    reply =
+      case lookup(state.robot) do
+        {:disarmed, _} ->
+          {:error, :already_disarmed}
 
-        :ets.insert(@robots_table, {robot_module, :disarmed, ref, nil})
-        publish_transition(robot_module, :error, :disarmed)
-        {:reply, :ok, state}
+        {:error, _} ->
+          :ok
 
-      [{^robot_module, _, _, _}] ->
-        {:reply, {:error, :not_in_error}, state}
+        {current, _} ->
+          Logger.critical(
+            "Transitioning #{inspect(state.robot)} to :error - " <>
+              "disarm command failed to complete safely from #{current}"
+          )
 
-      [] ->
-        {:reply, {:error, :not_registered}, state}
-    end
+          latch_error(state.robot, current)
+      end
+
+    {:reply, reply, state}
   end
 
-  def handle_call({:topology_restart_failed, robot_module, reason}, _from, state) do
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, :error, _, _}] ->
+  def handle_call(:force_disarm, _from, state) do
+    reply =
+      case lookup(state.robot) do
+        {:error, _} ->
+          Logger.warning(
+            "Force disarm called for #{inspect(state.robot)} - " <>
+              "operator has acknowledged hardware may not be in safe state"
+          )
+
+          put_state(state.robot, :disarmed)
+          publish_transition(state.robot, :error, :disarmed)
+          :ok
+
+        _ ->
+          {:error, :not_in_error}
+      end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:topology_restart_failed, reason}, _from, state) do
+    case lookup(state.robot) do
+      {:error, _} ->
         # The failed topology's :DOWN got here first and has already latched it.
-        {:reply, :ok, state}
+        :ok
 
-      [{^robot_module, current, ref, _}] ->
+      {current, _} ->
         Logger.critical(
-          "Restarting the topology supervisor for #{inspect(robot_module)} failed - " <>
+          "Restarting the topology supervisor for #{inspect(state.robot)} failed - " <>
             "returning to :error: #{inspect(reason)}"
         )
 
-        :ets.insert(@robots_table, {robot_module, :error, ref, nil})
-        publish_transition(robot_module, current, :error)
-        {:reply, :ok, state}
-
-      [] ->
-        {:reply, :ok, state}
+        latch_error(state.robot, current)
     end
+
+    {:reply, :ok, state}
   end
 
   @impl GenServer
-  def handle_cast({:report_error, robot_module, path, error}, state) do
+  def handle_cast({:report_error, path, error}, state) do
     Logger.error(
-      "Hardware error reported for #{inspect(robot_module)} at #{inspect(path)}: #{inspect(error)}"
+      "Hardware error reported for #{inspect(state.robot)} at #{inspect(path)}: #{inspect(error)}"
     )
 
-    publish_hardware_error(robot_module, path, error)
+    publish_hardware_error(state.robot, path, error)
 
     {:noreply, state}
   end
 
   @impl GenServer
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
-    cond do
-      Map.has_key?(state.topology_monitors, ref) ->
-        handle_topology_down(ref, reason, state)
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{topology: ref} = state) do
+    state = fence_running_commands(%{state | topology: nil})
+    force_disarm_for_topology_failure(state, reason)
+    {:noreply, state}
+  end
 
-      match?([[_]], :ets.match(@robots_table, {:"$1", :_, ref, :_})) ->
-        handle_root_down(ref, reason, state)
-
-      true ->
-        {:noreply, state}
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    case state.fenced do
+      %{^pid => ^ref} -> {:noreply, %{state | fenced: Map.delete(state.fenced, pid)}}
+      _ -> {:noreply, state}
     end
   end
 
-  defp handle_topology_down(ref, reason, state) do
-    {robot_module, topology_monitors} = Map.pop(state.topology_monitors, ref)
-
-    if robot_shutting_down?(robot_module) do
-      Logger.debug(
-        "Topology supervisor for #{inspect(robot_module)} stopped during robot shutdown - ignoring"
-      )
-    else
-      force_disarm_for_topology_failure(robot_module, reason)
-    end
-
-    {:noreply, %{state | topology_monitors: topology_monitors}}
+  # Without its task supervisor the controller cannot run a disarm, so it
+  # stops - and its own supervisor restarts the robot under a new one.
+  def handle_info({:EXIT, pid, reason}, %{task_supervisor: pid} = state) do
+    {:stop, {:task_supervisor_exited, reason}, state}
   end
 
-  defp force_disarm_for_topology_failure(robot_module, reason) do
-    Logger.critical(
-      "Topology supervisor for #{inspect(robot_module)} has stopped " <>
-        "(#{Exception.format_exit(reason)}) - force-disarming"
-    )
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
 
-    previous_state = state(robot_module)
+  @impl GenServer
+  def terminate(_reason, %{disarmed_for_stop?: true}), do: :ok
 
-    case disarm_all_handlers(robot_module, @default_disarm_timeout_ms) do
-      :ok ->
-        Logger.info(
-          "All disarm callbacks succeeded for #{inspect(robot_module)} after topology failure"
-        )
-
-      {:error, failures} ->
-        Logger.critical(
-          "DISARM CALLBACKS FAILED for #{inspect(robot_module)} after topology failure: " <>
-            "#{length(failures)} handler(s) failed to disarm - HARDWARE MAY NOT BE SAFE"
-        )
-    end
-
-    case :ets.lookup(@robots_table, robot_module) do
-      [{^robot_module, _state, sup_ref, _epoch}] ->
-        :ets.insert(@robots_table, {robot_module, :error, sup_ref, nil})
-        publish_transition(robot_module, previous_state, :error)
-
-      [] ->
-        :ok
-    end
-  end
-
-  defp robot_shutting_down?(robot_module) do
-    case Process.whereis(BB.PubSub.registry_name(robot_module)) do
-      nil -> true
-      _pid -> false
-    end
-  end
-
-  defp handle_root_down(ref, reason, state) do
-    [[robot_module]] = :ets.match(@robots_table, {:"$1", :_, ref, :_})
-
+  def terminate(reason, state) do
     Logger.log(
-      root_down_log_level(reason),
-      "Robot #{inspect(robot_module)} supervisor stopped (#{Exception.format_exit(reason)}), " <>
-        "disarming all handlers"
+      terminate_log_level(reason),
+      "Safety controller for #{inspect(state.robot)} terminating " <>
+        "(#{Exception.format_exit(reason)}) - disarming all handlers"
     )
 
-    case disarm_all_handlers(robot_module, @default_disarm_timeout_ms) do
-      :ok ->
-        Logger.info("All disarm callbacks succeeded for crashed robot #{inspect(robot_module)}")
-
-      {:error, failures} ->
-        Logger.critical(
-          "DISARM CALLBACKS FAILED for crashed robot #{inspect(robot_module)}: " <>
-            "#{length(failures)} handler(s) failed to disarm - HARDWARE MAY NOT BE SAFE"
-        )
-    end
-
-    :ets.delete(@robots_table, robot_module)
-    :ets.match_delete(@handlers_table, {{robot_module, :_}, :_, :_})
-
-    topology_monitors =
-      state.topology_monitors
-      |> Enum.reject(fn {_ref, robot} -> robot == robot_module end)
-      |> Map.new()
-
-    {:noreply, %{state | topology_monitors: topology_monitors}}
+    disarm_for_stop(state)
   end
-
-  defp root_down_log_level(reason) when reason in [:normal, :shutdown], do: :warning
-  defp root_down_log_level({:shutdown, _}), do: :warning
-  defp root_down_log_level(_reason), do: :error
 
   # --- Private Functions ---
 
-  # Unique rather than counted, so an epoch is never reissued to a robot that
-  # deregistered and came back, nor reused across a controller restart.
+  defp via(robot_module), do: BB.Process.via(robot_module, __MODULE__)
+
+  defp state_table(robot_module), do: Module.concat(robot_module, SafetyState)
+
+  defp handlers_table(robot_module), do: Module.concat(robot_module, SafetyHandlers)
+
+  defp call(robot_module, request, timeout \\ 5_000) do
+    GenServer.call(via(robot_module), request, timeout)
+  rescue
+    # Raised by the via lookup when the robot's registry is not running.
+    ArgumentError -> {:error, :not_registered}
+  catch
+    :exit, {:noproc, _call} -> {:error, :not_registered}
+  end
+
+  defp lookup(robot_module) do
+    case :ets.lookup(state_table(robot_module), :safety) do
+      [{:safety, safety_state, epoch}] -> {safety_state, epoch}
+      [] -> :not_running
+    end
+  rescue
+    ArgumentError -> :not_running
+  end
+
+  defp put_state(robot_module, safety_state, epoch \\ nil) do
+    :ets.insert(state_table(robot_module), {:safety, safety_state, epoch})
+  end
+
+  defp insert_handler(robot_module, {path, module, _opts} = registration) do
+    :ets.insert(handlers_table(robot_module), registration)
+    :ok
+  rescue
+    ArgumentError ->
+      Logger.warning(
+        "Not registering #{inspect(module)} at #{inspect(path)} for disarm: " <>
+          "#{inspect(robot_module)} has no running safety controller"
+      )
+
+      :ok
+  end
+
+  # Unique rather than counted, so an epoch is never reissued to a robot whose
+  # controller restarted.
   @spec allocate_epoch() :: epoch()
   defp allocate_epoch, do: System.unique_integer([:monotonic, :positive])
 
-  defp arm_disarmed(robot_module, ref, state) do
-    if topology_running?(robot_module, state) do
-      :ets.insert(@robots_table, {robot_module, :armed, ref, allocate_epoch()})
-      publish_transition(robot_module, :disarmed, :armed)
-      :ok
-    else
-      {:error, :topology_not_running}
+  defp arm_disarmed(%{topology: nil}), do: {:error, :topology_not_running}
+
+  defp arm_disarmed(state) do
+    case unregistered_components(state.robot) do
+      [] ->
+        put_state(state.robot, :armed, allocate_epoch())
+        publish_transition(state.robot, :disarmed, :armed)
+        :ok
+
+      unregistered ->
+        {:error,
+         DisarmNotRegistered.exception(
+           robot: state.robot,
+           components: Enum.map(unregistered, fn {path, module, _pid} -> {path, module} end)
+         )}
     end
   end
 
-  defp topology_running?(robot_module, state) do
-    robot_module in Map.values(state.topology_monitors)
+  defp unregistered_components(robot_module) do
+    registered_paths = registered_paths(robot_module)
+
+    robot_module
+    |> BB.Process.components()
+    |> Enum.filter(fn {path, module, _pid} ->
+      exports_disarm?(module) and not MapSet.member?(registered_paths, path)
+    end)
+    |> Enum.sort()
+  end
+
+  defp registered_paths(robot_module) do
+    handlers_table(robot_module)
+    |> :ets.select([{{:"$1", :_, :_}, [], [:"$1"]}])
+    |> MapSet.new()
+  rescue
+    ArgumentError -> MapSet.new()
+  end
+
+  defp exports_disarm?(module) do
+    Code.ensure_loaded?(module) and function_exported?(module, :disarm, 1)
+  end
+
+  # Only narrows the window in which a component still starting would be
+  # refused; the controller's own check decides. So a robot whose registry is
+  # not running is left for `call/2` to report.
+  defp await_unregistered_components(robot_module) do
+    robot_module
+    |> unregistered_components()
+    |> Enum.each(&await_started/1)
+  rescue
+    ArgumentError -> :ok
+  end
+
+  # Returns once the component has finished `init/1` and any
+  # `handle_continue/2`, which is as long as a component registering from
+  # either can take. One that has died or doesn't answer is left for the
+  # controller's check to refuse.
+  defp await_started({_path, _module, pid}) do
+    :sys.get_state(pid)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp disarm_armed(state, timeout) do
+    # Immediately transition to :disarming to prevent new commands. Dropping
+    # the epoch in the same write shuts out commands already stamped against
+    # the session being torn down, not just ones issued from here on.
+    put_state(state.robot, :disarming)
+    publish_transition(state.robot, :armed, :disarming)
+
+    case disarm_all_handlers(state, timeout) do
+      :ok ->
+        put_state(state.robot, :disarmed)
+        publish_transition(state.robot, :disarming, :disarmed)
+        :ok
+
+      {:error, failures} ->
+        put_state(state.robot, :error)
+        publish_transition(state.robot, :disarming, :error)
+        {:error, {:disarm_failed, failures}}
+    end
+  end
+
+  # An armed robot is disarmed as `disarm/2` would. Any other is disarmed
+  # anyway, in case the hardware is not as safe as its state says, and is
+  # latched in `:error` if that fails.
+  defp disarm_for_stop(state) do
+    case lookup(state.robot) do
+      {:armed, _} ->
+        disarm_armed(state, @default_disarm_timeout_ms)
+
+      {current, _} ->
+        with {:error, failures} <- disarm_all_handlers(state, @default_disarm_timeout_ms) do
+          log_disarm_failures(state.robot, failures, "while stopping")
+          latch_error(state.robot, current)
+        end
+    end
+
+    :ok
+  end
+
+  defp force_disarm_for_topology_failure(state, reason) do
+    Logger.critical(
+      "Topology supervisor for #{inspect(state.robot)} has stopped " <>
+        "(#{Exception.format_exit(reason)}) - force-disarming"
+    )
+
+    previous_state = state(state.robot)
+
+    case disarm_all_handlers(state, @default_disarm_timeout_ms) do
+      :ok ->
+        Logger.info(
+          "All disarm callbacks succeeded for #{inspect(state.robot)} after topology failure"
+        )
+
+      {:error, failures} ->
+        log_disarm_failures(state.robot, failures, "after topology failure")
+    end
+
+    put_state(state.robot, :error)
+    publish_transition(state.robot, previous_state, :error)
+  end
+
+  defp latch_error(_robot_module, :error), do: :ok
+
+  defp latch_error(robot_module, from) do
+    put_state(robot_module, :error)
+    publish_transition(robot_module, from, :error)
+    :ok
+  end
+
+  defp log_disarm_failures(robot_module, failures, context) do
+    Logger.critical(
+      "DISARM CALLBACKS FAILED for #{inspect(robot_module)} #{context}: " <>
+        "#{length(failures)} handler(s) failed to disarm - HARDWARE MAY NOT BE SAFE"
+    )
+  end
+
+  defp terminate_log_level(reason) when reason in [:normal, :shutdown], do: :warning
+  defp terminate_log_level({:shutdown, _}), do: :warning
+  defp terminate_log_level(_reason), do: :error
+
+  # Every command running now is refused if it later tries to arm. The
+  # registry is gone if the robot's supervisor was killed, and then so are
+  # its commands.
+  defp fence_running_commands(state) do
+    fenced =
+      state.robot
+      |> BB.Command.list()
+      |> Enum.reduce(state.fenced, fn %{pid: pid}, fenced ->
+        Map.put_new_lazy(fenced, pid, fn -> Process.monitor(pid) end)
+      end)
+
+    %{state | fenced: fenced}
+  rescue
+    ArgumentError -> state
   end
 
   # Runs in the caller of `force_disarm/1`, never in the controller:
@@ -630,8 +812,9 @@ defmodule BB.Safety.Controller do
         :ok
 
       {:error, reason} ->
-        :ok = GenServer.call(__MODULE__, {:topology_restart_failed, robot_module, reason})
-        {:error, {:topology_restart_failed, reason}}
+        with :ok <- call(robot_module, {:topology_restart_failed, reason}) do
+          {:error, {:topology_restart_failed, reason}}
+        end
     end
   catch
     # The root supervisor has gone or is shutting down, taking the robot's
@@ -643,22 +826,20 @@ defmodule BB.Safety.Controller do
       {:error, :not_registered}
   end
 
-  defp disarm_all_handlers(robot_module, timeout) do
-    handlers = :ets.match_object(@handlers_table, {{robot_module, :_}, :_, :_})
+  defp disarm_all_handlers(state, timeout) do
+    handlers = :ets.tab2list(handlers_table(state.robot))
 
     # Unlinked, because `safe_disarm/3` can only catch what the callback raises
     # or throws. A callback can also be killed from outside - most commonly by
     # a process it `start_link`ed failing to start, as reopening a vanished
     # serial port does - and a linked task would pass that exit on to this
-    # controller, taking every robot's safety state and the other callbacks
+    # controller, taking the robot's safety state and the other callbacks
     # still running down with it.
     failures =
-      @task_supervisor
+      state.task_supervisor
       |> Task.Supervisor.async_stream_nolink(
         handlers,
-        fn {{_robot, path}, module, opts} ->
-          {path, safe_disarm(module, path, opts)}
-        end,
+        fn {path, module, opts} -> {path, safe_disarm(module, path, opts)} end,
         timeout: timeout,
         on_timeout: :kill_task,
         ordered: false,
@@ -671,11 +852,11 @@ defmodule BB.Safety.Controller do
         {:ok, {path, {:error, error}}}, acc ->
           [{path, error} | acc]
 
-        {:exit, {{{_robot, path}, _module, _opts}, :timeout}}, acc ->
+        {:exit, {{path, _module, _opts}, :timeout}}, acc ->
           Logger.error("Disarm failed for #{inspect(path)}: timed out after #{timeout}ms")
           [{path, {:timeout, timeout}} | acc]
 
-        {:exit, {{{_robot, path}, _module, _opts}, reason}}, acc ->
+        {:exit, {{path, _module, _opts}, reason}}, acc ->
           Logger.error("Disarm failed for #{inspect(path)}: exited #{inspect(reason)}")
           [{path, {:exit, reason}} | acc]
       end)
@@ -704,38 +885,6 @@ defmodule BB.Safety.Controller do
     kind, reason ->
       Logger.error("Disarm failed for #{inspect(path)}: #{inspect({kind, reason})}")
       {:error, {kind, reason}}
-  end
-
-  @impl GenServer
-  def terminate(reason, _state) do
-    armed_robots =
-      @robots_table
-      |> :ets.tab2list()
-      |> Enum.filter(fn {_robot_module, safety_state, _ref, _epoch} ->
-        safety_state in [:armed, :disarming]
-      end)
-
-    if armed_robots != [] do
-      Logger.warning("Safety controller terminating (#{inspect(reason)}), disarming all robots")
-      Enum.each(armed_robots, &emergency_disarm_robot/1)
-    end
-
-    :ok
-  end
-
-  defp emergency_disarm_robot({robot_module, _safety_state, _ref, _epoch}) do
-    Logger.info("Attempting emergency disarm for #{inspect(robot_module)}")
-
-    case disarm_all_handlers(robot_module, @default_disarm_timeout_ms) do
-      :ok ->
-        Logger.info("Emergency disarm succeeded for #{inspect(robot_module)}")
-
-      {:error, failures} ->
-        Logger.critical(
-          "EMERGENCY DISARM FAILED for #{inspect(robot_module)}: " <>
-            "#{length(failures)} handler(s) failed - HARDWARE MAY NOT BE SAFE"
-        )
-    end
   end
 
   defp publish_transition(robot_module, from, to) do

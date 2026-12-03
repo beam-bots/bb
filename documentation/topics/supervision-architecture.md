@@ -139,22 +139,26 @@ A sensor with estimators nested inside it - at robot level or in the topology - 
 - Lives at the root level, parallel to the topology supervisor
 
 ```
-RobotSupervisor (root)
+RobotSupervisor (root, :rest_for_one)
 ├── Registry
 ├── PubSub Registry
+├── Safety.Controller   (this robot's safety state and disarm callbacks)
 ├── Task.Supervisor
 ├── CommandSupervisor   (DynamicSupervisor for command processes)
 ├── Runtime
 ├── BridgeSupervisor    (external comms - not hardware-critical)
-└── TopologySupervisor  (hardware-facing - has its own restart budget)
-    ├── SensorSupervisor       (robot-level sensors)
-    ├── ControllerSupervisor   (robot-level controllers)
-    └── LinkSupervisor(...)    (the joint/actuator/link tree)
+├── TopologySupervisor  (hardware-facing - has its own restart budget)
+│   ├── SensorSupervisor       (robot-level sensors)
+│   ├── ControllerSupervisor   (robot-level controllers)
+│   └── LinkSupervisor(...)    (the joint/actuator/link tree)
+└── Safety.DisarmOnStop (disarms the robot before the topology stops)
 ```
 
-`BB.Safety.Controller` is part of the BB application's own supervision tree, not per-robot. It monitors each robot's root supervisor and topology supervisor: when the topology supervisor stops (because its restart budget is exhausted), the safety controller force-disarms the robot and transitions it to `:error`.
+Each robot has its own `BB.Safety.Controller`. It monitors the robot's topology supervisor: when the topology supervisor stops (because its restart budget is exhausted), the safety controller force-disarms the robot and transitions it to `:error`.
 
-If the Runtime crashes, it doesn't take down the topology. Hardware processes keep running while Runtime restarts and resubscribes. Likewise, if the topology supervisor gives up, Runtime and the bridge subsystem keep running so external systems can still observe the failure and call `BB.Safety.force_disarm/1`.
+The root is `:rest_for_one`, so a child that fails takes everything started after it down with it. The safety controller comes first, so if it fails, the commands, the runtime, the bridges and the whole topology are stopped and started again under a new controller, `:disarmed` - no hardware keeps running beside a controller that doesn't know about it. In the same way, if the Runtime crashes, the robot is disarmed and the topology restarted along with it, and the robot comes back `:disarmed`. If the topology supervisor gives up, on the other hand, nothing else is touched: Runtime and the bridge subsystem keep running so external systems can still observe the failure and call `BB.Safety.force_disarm/1`.
+
+`Safety.DisarmOnStop` is the last child, so it is the first to stop - whether the robot is being stopped or the root is restarting the children after one that failed. It has the safety controller disarm the robot while its hardware processes are still running.
 
 ## Process Registration
 
