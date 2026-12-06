@@ -11,6 +11,17 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.38.0](https://github.com/beam-bots/bb/compare/v0.37.0...v0.38.0) (2026-12-06)
+
+
+
+
+### Improvements:
+
+* let an estimator's `terminate/2` publish outputs (#356) by James Harton
+
+* let an estimator cap how often it handles inputs with `max_rate/1` (#358) by James Harton
+
 ## [v0.37.0](https://github.com/beam-bots/bb/compare/v0.36.0...v0.37.0) (2026-12-03)
 ### Breaking Changes:
 
