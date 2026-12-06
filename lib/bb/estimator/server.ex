@@ -685,7 +685,10 @@ defmodule BB.Estimator.Server do
 
   @impl GenServer
   def terminate(reason, state) do
-    state.callback_module.terminate(reason, state.user_state)
+    case state.callback_module.terminate(reason, state.user_state) do
+      {:reply, outputs} -> publish_outputs(state, outputs, [])
+      other -> other
+    end
   end
 
   defp delegate_handle_info(msg, state) do

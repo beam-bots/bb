@@ -342,6 +342,39 @@ defmodule BB.EstimatorTest do
     end
   end
 
+  describe "Runtime - terminate/2 outputs" do
+    defmodule FarewellRobot do
+      @moduledoc false
+      use BB
+
+      topology do
+        link :base_link do
+          sensor :imu, MySensor do
+            estimator :orientation, FarewellEstimator do
+              output :out, path: [:farewell]
+            end
+          end
+        end
+      end
+    end
+
+    test "publishes what terminate/2 replies with on the output's declared path" do
+      # Subscribing links this process to the robot's PubSub registry, which
+      # exits with `:shutdown` when the robot stops.
+      Process.flag(:trap_exit, true)
+
+      start_supervised!(FarewellRobot)
+      {:ok, _} = BB.subscribe(FarewellRobot, [:farewell])
+      {:ok, msg} = build_imu_message()
+      BB.publish(FarewellRobot, [:sensor, :base_link, :imu], msg)
+      assert_receive {:bb, [:farewell], %Message{payload: %Imu{}}}
+
+      stop_supervised!(FarewellRobot)
+
+      assert_receive {:bb, [:farewell], %Message{payload: %Imu{}}}
+    end
+  end
+
   describe "Runtime - link-nested multi-input fan-in" do
     defmodule FanInRobot do
       @moduledoc false

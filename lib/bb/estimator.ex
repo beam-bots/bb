@@ -47,6 +47,8 @@ defmodule BB.Estimator do
     estimator, or the conventional `:out` atom for single-output estimators.
   - Returning an empty list emits nothing - useful for accumulators that
     consume many inputs before producing one output.
+  - `terminate/2` has no state to return, so it replies with
+    `{:reply, outputs}`.
 
   ### Init Context
 
@@ -259,9 +261,17 @@ defmodule BB.Estimator do
   @doc """
   Clean up before termination.
 
-  Same semantics as `c:GenServer.terminate/2`.
+  Same semantics as `c:GenServer.terminate/2`, except that returning
+  `{:reply, outputs}` publishes `outputs` on the way out - a last result that
+  says the estimate is no longer being kept, for instance. Any other return
+  value is ignored.
+
+  Like any GenServer, an estimator only reaches `terminate/2` when its
+  supervisor stops it if it traps exits (`Process.flag(:trap_exit, true)` in
+  `c:init/1`), and never when it is killed outright.
   """
-  @callback terminate(reason :: term(), state :: term()) :: term()
+  @callback terminate(reason :: term(), state :: term()) ::
+              {:reply, [output()]} | term()
 
   @doc """
   Returns the options schema for this estimator.
