@@ -31,6 +31,7 @@ defmodule BB.Estimator do
   ### Optional Callbacks
 
   - `handle_options/2` - React to parameter changes at runtime
+  - `max_rate/1` - Cap how often `handle_input/2` is called
   - `handle_info/2`, `handle_call/3`, `handle_cast/2`, `handle_continue/2`,
     `terminate/2` - Standard GenServer-style callbacks
   - `options_schema/0` - Define accepted configuration options
@@ -86,6 +87,34 @@ defmodule BB.Estimator do
   names a `BB.Estimator.Source` with `c:BB.Sensor.estimator_source/0`, and
   estimators nested inside it receive the messages that source yields
   instead of the ones published at the sensor's path.
+
+  ### Limiting the Rate
+
+  By default an estimator handles inputs as fast as they come, which for an
+  expensive one - a neural network over camera frames, say - can be as fast
+  as the CPU allows. An estimator that wants a ceiling returns one from
+  `c:max_rate/1`, usually from an option of its own so it can be set per robot
+  and changed at runtime through a parameter:
+
+      use BB.Estimator,
+        options_schema: [
+          max_rate: [
+            type: BB.Unit.Option.unit_type(compatible: :hertz),
+            doc: "The most inputs to handle a second. Unlimited if left out."
+          ]
+        ]
+
+      @impl BB.Estimator
+      def max_rate(opts), do: opts[:max_rate]
+
+  The framework then hands `handle_input/2` at most one input per interval.
+  A source that delivers on request, such as a camera, isn't asked for the
+  next input until it is due, so the estimator still gets the newest one. An
+  input from a source that can't be paced, such as `BB.PubSub`, that arrives
+  early is dropped, with `[:bb, :estimator, :dropped]` telemetry, reason
+  `:rate_limited`, and no effect on health. For a multi-input estimator only
+  the driver is limited. `lost_after` doesn't count the time the estimator
+  spends waiting for its next slot.
 
   ### Auto-injected Options
 
@@ -156,6 +185,17 @@ defmodule BB.Estimator do
   """
   @callback handle_options(new_opts :: keyword(), state :: term()) ::
               {:ok, new_state :: term()} | {:stop, reason :: term()}
+
+  @doc """
+  The most inputs a second the estimator wants handed to `handle_input/2`,
+  or `nil` for no limit.
+
+  Called with the resolved options after `init/1`, and again after each
+  `handle_options/2`, so a rate taken from an option follows its parameter.
+  Must return a positive frequency, such as `~u(5 hertz)`. See "Limiting the
+  Rate" above. Defaults to `nil`.
+  """
+  @callback max_rate(opts :: keyword()) :: Localize.Unit.t() | nil
 
   @doc """
   Handle synchronous calls.
@@ -233,6 +273,7 @@ defmodule BB.Estimator do
 
   @optional_callbacks [
     handle_options: 2,
+    max_rate: 1,
     handle_call: 3,
     handle_cast: 2,
     handle_info: 2,
@@ -253,6 +294,9 @@ defmodule BB.Estimator do
       def handle_options(_new_opts, state), do: {:ok, state}
 
       @impl BB.Estimator
+      def max_rate(_opts), do: nil
+
+      @impl BB.Estimator
       def handle_call(_request, _from, state), do: {:reply, {:error, :not_implemented}, state}
 
       @impl BB.Estimator
@@ -268,6 +312,7 @@ defmodule BB.Estimator do
       def terminate(_reason, _state), do: :ok
 
       defoverridable handle_options: 2,
+                     max_rate: 1,
                      handle_call: 3,
                      handle_cast: 2,
                      handle_info: 2,
