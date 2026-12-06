@@ -205,7 +205,7 @@ Counter emitted when an input is rejected at intake, or a dispatch is dropped in
 | `robot` | `atom` | Robot module |
 | `estimator` | `atom` | The estimator's name |
 | `source_input` | `atom` | The rejected input alias (`:parent` for a sensor-nested estimator) |
-| `reason` | `atom` | `:sync_miss` (an input missing, or timestamps separated by more than `sync_tolerance`), `:stale_input` (an envelope exceeds `max_input_age` at intake or fan-in), or `:cross_node` (the envelope was stamped with another node) |
+| `reason` | `atom` | `:sync_miss` (an input missing, or timestamps separated by more than `sync_tolerance`), `:stale_input` (an envelope exceeds `max_input_age` at intake or fan-in), `:cross_node` (the envelope was stamped with another node), or `:rate_limited` (a driver input from a source that can't be paced arrived before the estimator's next `max_rate` slot; health is unaffected) |
 
 ### `[:bb, :estimator, :transition]`
 

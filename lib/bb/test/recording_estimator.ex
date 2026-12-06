@@ -20,7 +20,11 @@ defmodule BB.Test.RecordingEstimator do
   work. It sends `{:received, :holding, input}` as it starts waiting, so a
   test can tell the input has arrived without guessing how long that takes.
   Every held input must be released, or the robot can't shut down.
+
+  Pass `max_rate:` to have it return that rate from `c:BB.Estimator.max_rate/1`.
   """
+  import BB.Unit.Option
+
   use BB.Estimator,
     options_schema: [
       gated: [
@@ -28,8 +32,16 @@ defmodule BB.Test.RecordingEstimator do
         required: false,
         default: false,
         doc: "Hold each input until the estimator is sent `:release`"
+      ],
+      max_rate: [
+        type: unit_type(compatible: :hertz),
+        required: false,
+        doc: "The rate returned from `c:BB.Estimator.max_rate/1`; unlimited if left out"
       ]
     ]
+
+  @impl BB.Estimator
+  def max_rate(opts), do: opts[:max_rate]
 
   @impl BB.Estimator
   def init(opts) do

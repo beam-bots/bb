@@ -31,6 +31,12 @@ defmodule BB.Estimator.Server do
     non-driver envelopes are re-checked when the driver arrives, since they
     can age past their budget while they wait. This is independent of
     `latency_budget`, which measures callback execution time.
+  - Hands `handle_input/2` at most one driver input per interval when the
+    callback module's `c:BB.Estimator.max_rate/1` returns a rate: a source
+    that delivers on request isn't asked until the next input is due, and an
+    early input from one that can't be paced is dropped with reason
+    `:rate_limited`. The rate is read after `init/1` and after each
+    `handle_options/2`. `lost_after` is paused while a request waits.
   - Transitions to `:lost` with reason `:source_failed` when a source
     reports that what feeds it has failed, and asks it again, so inputs
     resuming recover the estimator as they would after `lost_after`.
@@ -84,9 +90,12 @@ defmodule BB.Estimator.Server do
   alias BB.Message
   alias BB.Parameter.Changed, as: ParameterChanged
   alias BB.Robot.Runtime
+  alias BB.Robot.Units
   alias BB.Server.ParamResolution
 
   @framework_keys [:bb, :estimator_context]
+  @ns_per_second 1_000_000_000
+  @ns_per_millisecond 1_000_000
 
   defstruct [
     :callback_module,
@@ -112,7 +121,10 @@ defmodule BB.Estimator.Server do
     :on_recovered,
     :health_state,
     :consecutive_ok,
-    :lost_timer_ref
+    :lost_timer_ref,
+    :rate_interval_ns,
+    :last_slot_ns,
+    :deferred_request
   ]
 
   @type input_spec :: %{
@@ -156,7 +168,10 @@ defmodule BB.Estimator.Server do
           on_recovered: atom() | nil,
           health_state: health_state(),
           consecutive_ok: non_neg_integer(),
-          lost_timer_ref: reference() | nil
+          lost_timer_ref: reference() | nil,
+          rate_interval_ns: pos_integer() | nil,
+          last_slot_ns: integer() | nil,
+          deferred_request: {reference(), reference(), atom()} | nil
         }
 
   @internal_keys [
@@ -231,7 +246,10 @@ defmodule BB.Estimator.Server do
         on_recovered: health.on_recovered,
         health_state: :healthy,
         consecutive_ok: 0,
-        lost_timer_ref: nil
+        lost_timer_ref: nil,
+        rate_interval_ns: rate_interval_ns(callback_module, resolved_opts),
+        last_slot_ns: nil,
+        deferred_request: nil
       }
 
       case callback_module.init(resolved_opts) do
@@ -297,7 +315,8 @@ defmodule BB.Estimator.Server do
                OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
              {:ok, new_user_state} <-
                state.callback_module.handle_options(new_resolved, state.user_state) do
-          {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
+          state = %{state | resolved_opts: new_resolved, user_state: new_user_state}
+          {:noreply, change_rate(state, rate_interval_ns(state.callback_module, new_resolved))}
         else
           {:stop, reason} -> {:stop, reason, state}
           {:error, error} -> {:stop, error, state}
@@ -311,6 +330,13 @@ defmodule BB.Estimator.Server do
   def handle_info(:bb_estimator_lost_check, state) do
     {:noreply, transition_to(state, :lost, :lost, nil)}
   end
+
+  def handle_info({:bb_estimator_request, token}, %{deferred_request: {_, token, name}} = state) do
+    {:noreply, request_now(%{state | deferred_request: nil}, source_named(state, name))}
+  end
+
+  # A deferral cancelled after its timer had already fired.
+  def handle_info({:bb_estimator_request, _stale}, state), do: {:noreply, state}
 
   def handle_info(msg, state) do
     case source_event(state.sources, msg) do
@@ -330,20 +356,27 @@ defmodule BB.Estimator.Server do
 
   defp handle_source_event(state, source, {:input, %Message{} = message}) do
     emit_input_telemetry(state, source.path)
-    result = accept_input(state, source.name, message, source.path)
-    request_input(source)
-    result
+    now = System.monotonic_time(:nanosecond)
+
+    if too_soon?(state, source.name, now) do
+      emit_dropped_telemetry(state, source.name, :rate_limited)
+      {:noreply, request_when_due(state, source)}
+    else
+      state
+      |> take_slot(source.name, now)
+      |> accept_input(source.name, message, source.path)
+      |> map_result_state(&request_when_due(&1, source))
+    end
   end
 
   defp handle_source_event(state, _source, :no_input), do: {:noreply, state}
 
   defp handle_source_event(state, source, :spent) do
-    request_input(source)
-    {:noreply, state}
+    {:noreply, request_when_due(state, source)}
   end
 
   defp handle_source_event(state, source, {:failed, _reason}) do
-    request_input(source)
+    state = request_when_due(state, source)
     {:noreply, transition_to(state, :lost, :source_failed, source.path)}
   end
 
@@ -355,6 +388,130 @@ defmodule BB.Estimator.Server do
   end
 
   defp request_input(source), do: source.module.request(source.state)
+
+  defp source_named(state, name), do: Enum.find(state.sources, &(&1.name == name))
+
+  defp map_result_state({:noreply, state}, fun), do: {:noreply, fun.(state)}
+  defp map_result_state({:noreply, state, extra}, fun), do: {:noreply, fun.(state), extra}
+  defp map_result_state({:stop, reason, state}, fun), do: {:stop, reason, fun.(state)}
+
+  # ----------------------------------------------------------------------------
+  # Rate limiting
+  # ----------------------------------------------------------------------------
+  #
+  # An estimator whose `max_rate/1` returns a rate takes at most one driver
+  # input per interval. Each slot is one interval after the previous slot, not
+  # after the previous input, so jitter in when inputs arrive doesn't lower the
+  # rate. One that has fallen a whole interval behind starts afresh rather than
+  # catching up in a burst.
+  #
+  # A source that delivers on request isn't asked until the next slot. One that
+  # can't be paced keeps delivering, and what arrives before the slot is dropped
+  # with reason `:rate_limited`.
+
+  defp rate_interval_ns(callback_module, opts) do
+    case callback_module.max_rate(opts) do
+      nil -> nil
+      rate -> interval_ns(rate)
+    end
+  end
+
+  defp interval_ns(%Localize.Unit{} = rate) do
+    rate
+    |> Localize.Unit.convert!("hertz")
+    |> Units.extract_float()
+    |> interval_ns()
+  end
+
+  defp interval_ns(hertz) when is_float(hertz) and hertz > 0,
+    do: round(@ns_per_second / hertz)
+
+  defp interval_ns(other) do
+    raise ArgumentError,
+          "max_rate/1 must return a positive frequency or nil, got: #{inspect(other)}"
+  end
+
+  defp paced?(%{rate_interval_ns: nil}, _input_name), do: false
+  defp paced?(%{mode: :single}, _input_name), do: true
+  defp paced?(%{driver_input: input_name}, input_name), do: true
+  defp paced?(_state, _input_name), do: false
+
+  defp next_slot_ns(%{last_slot_ns: nil}), do: nil
+  defp next_slot_ns(state), do: state.last_slot_ns + state.rate_interval_ns
+
+  defp too_soon?(state, input_name, now) do
+    paced?(state, input_name) and not is_nil(state.last_slot_ns) and now < next_slot_ns(state)
+  end
+
+  defp take_slot(state, input_name, now) do
+    cond do
+      not paced?(state, input_name) ->
+        state
+
+      is_nil(state.last_slot_ns) or now >= state.last_slot_ns + 2 * state.rate_interval_ns ->
+        %{state | last_slot_ns: now}
+
+      true ->
+        %{state | last_slot_ns: next_slot_ns(state)}
+    end
+  end
+
+  defp due_in_ns(state) do
+    case next_slot_ns(state) do
+      nil -> 0
+      slot -> slot - System.monotonic_time(:nanosecond)
+    end
+  end
+
+  defp request_when_due(state, source) do
+    cond do
+      not paced?(state, source.name) ->
+        request_input(source)
+        state
+
+      not is_nil(state.deferred_request) ->
+        state
+
+      true ->
+        request_or_defer(state, source)
+    end
+  end
+
+  defp request_or_defer(state, source) do
+    case due_in_ns(state) do
+      delay when delay > 0 ->
+        token = make_ref()
+        timer = Process.send_after(self(), {:bb_estimator_request, token}, ceil_ms(delay))
+        cancel_lost_timer(%{state | deferred_request: {timer, token, source.name}})
+
+      _due ->
+        request_input(source)
+        state
+    end
+  end
+
+  # The wait before a deferred request is the estimator's own doing, not
+  # silence from its source, so `lost_after` stops for it and restarts once
+  # the request goes out.
+  defp request_now(state, source) do
+    request_input(source)
+    reset_lost_timer(state)
+  end
+
+  defp change_rate(%{deferred_request: nil} = state, interval_ns),
+    do: %{state | rate_interval_ns: interval_ns}
+
+  defp change_rate(%{deferred_request: {timer, _token, name}} = state, interval_ns) do
+    Process.cancel_timer(timer)
+    state = %{state | rate_interval_ns: interval_ns, deferred_request: nil}
+    source = source_named(state, name)
+
+    if paced?(state, name) and due_in_ns(state) > 0,
+      do: request_or_defer(state, source),
+      else: request_now(state, source)
+  end
+
+  defp ceil_ms(ns), do: div(ns + @ns_per_millisecond - 1, @ns_per_millisecond)
 
   defp accept_input(state, input_name, message, source_path) do
     case check_intake(state, input_name, message) do
@@ -739,12 +896,25 @@ defmodule BB.Estimator.Server do
   defp reset_lost_timer(%{lost_after_ns: nil} = state), do: state
 
   defp reset_lost_timer(state) do
-    if is_reference(state.lost_timer_ref) do
-      Process.cancel_timer(state.lost_timer_ref)
-    end
-
+    state = cancel_lost_timer(state)
     timeout_ms = max(div(state.lost_after_ns, 1_000_000), 1)
     ref = Process.send_after(self(), :bb_estimator_lost_check, timeout_ms)
     %{state | lost_timer_ref: ref}
+  end
+
+  defp cancel_lost_timer(%{lost_timer_ref: nil} = state), do: state
+
+  # A timer that has already fired has left its check in the mailbox, where it
+  # would mark the estimator lost after the cancellation.
+  defp cancel_lost_timer(state) do
+    if Process.cancel_timer(state.lost_timer_ref) == false do
+      receive do
+        :bb_estimator_lost_check -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    %{state | lost_timer_ref: nil}
   end
 end

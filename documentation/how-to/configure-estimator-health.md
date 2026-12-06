@@ -238,6 +238,10 @@ If `on_lost: :emergency_stop` fires but the robot is in a state where `:emergenc
 
 For multi-input estimators the lost timer resets on driver arrivals that pass the node and age checks, not on every declared input. A non-driver stream that keeps publishing cannot hide a driver that has stopped, which is the failure the timer exists to catch. Single-input estimators are unaffected — their sole input *is* the driver.
 
+### `lost_after` pauses while a rate-limited estimator waits
+
+An estimator whose `max_rate/1` returns a rate holds back its request for the next input until the next slot. `lost_after` stops for that wait and restarts when the request goes out, so it measures silence from the source, never the estimator's own pacing. A `lost_after` shorter than the interval is fine.
+
 ### A remote envelope is treated as missing, not late
 
 Monotonic clocks are node-local, so an envelope whose `node` is not this node cannot be compared against anything recorded here. Such envelopes are dropped at intake with reason `:cross_node` and are *not* retained. An input with no previous local envelope stays missing, so the next driver arrival drops with `:sync_miss` until a local envelope shows up. Any previously retained local envelope remains subject to freshness and sync checks. Publish across nodes by re-stamping on arrival, or run the estimator on the node that produces its inputs.

@@ -63,6 +63,8 @@ end
 defmodule BB.Estimator.SourceTest do
   use ExUnit.Case, async: false
 
+  import BB.Unit
+
   alias BB.Estimator.SourceTest.{FakeSource, FakeSourceSensor, NoteLost}
   alias BB.Math.{Quaternion, Vec3}
   alias BB.Message
@@ -195,6 +197,53 @@ defmodule BB.Estimator.SourceTest do
     end
   end
 
+  # At a thousandth of a hertz, the slot after the first input doesn't come
+  # round during a test.
+  defmodule SlowRobot do
+    @moduledoc false
+    use BB
+
+    topology do
+      link :base_link do
+        sensor :eye, FakeSourceSensor do
+          estimator :recorder, {RecordingEstimator, max_rate: ~u(0.001 hertz)}
+        end
+      end
+    end
+  end
+
+  defmodule ParamRateRobot do
+    @moduledoc false
+    use BB
+
+    parameters do
+      param :max_rate, type: {:unit, :hertz}, default: ~u(0.001 hertz)
+    end
+
+    topology do
+      link :base_link do
+        sensor :eye, FakeSourceSensor do
+          estimator :recorder, {RecordingEstimator, max_rate: param([:max_rate])} do
+            lost_after(~u(1 millisecond))
+          end
+        end
+      end
+    end
+  end
+
+  defmodule SlowPubSubRobot do
+    @moduledoc false
+    use BB
+
+    topology do
+      link :base_link do
+        sensor :imu, MySensor do
+          estimator :recorder, {RecordingEstimator, max_rate: ~u(0.001 hertz)}
+        end
+      end
+    end
+  end
+
   @robots [
     RecordingRobot,
     GatedRobot,
@@ -203,7 +252,10 @@ defmodule BB.Estimator.SourceTest do
     OnLostRobot,
     PubSubRobot,
     GivingUpRobot,
-    TwoEstimatorRobot
+    TwoEstimatorRobot,
+    SlowRobot,
+    ParamRateRobot,
+    SlowPubSubRobot
   ]
 
   setup do
@@ -536,6 +588,83 @@ defmodule BB.Estimator.SourceTest do
 
       assert_receive {:received, :input, ^message}
       assert_receive {:telemetry, :transition, %{from: :lost, to: :degraded, reason: :recovered}}
+    end
+  end
+
+  describe "an estimator with a max_rate" do
+    test "asks for its first input at once" do
+      start_supervised!(SlowRobot)
+
+      assert_receive {FakeSource, :subscribed, pid, _, _}
+      assert_receive {FakeSource, :requested, ^pid}
+    end
+
+    test "doesn't ask for the next input until the next slot" do
+      start_supervised!(SlowRobot)
+      pid = await_started()
+
+      message = imu_message()
+      send(pid, {FakeSource, :input, message})
+      assert_receive {:received, :input, ^message}
+
+      :sys.get_state(pid)
+      refute_received {FakeSource, :requested, ^pid}
+    end
+
+    test "follows its parameter, asking at once when the new rate makes the input due" do
+      start_supervised!(ParamRateRobot)
+      pid = await_started()
+
+      send(pid, {FakeSource, :input, imu_message()})
+      assert_receive {:received, :input, _}
+      :sys.get_state(pid)
+      refute_received {FakeSource, :requested, ^pid}
+
+      :ok = BB.Parameter.set(ParamRateRobot, [:max_rate], ~u(1000 hertz))
+
+      assert_receive {FakeSource, :requested, ^pid}
+    end
+
+    test "doesn't count the wait for its next slot towards lost_after" do
+      attach_telemetry(ParamRateRobot, [[:bb, :estimator, :transition]])
+      start_supervised!(ParamRateRobot)
+      pid = await_started()
+
+      # Nothing has been sent yet, so the 1 ms lost_after has its way first.
+      assert_receive {:telemetry, :transition, %{to: :lost}}
+
+      send(pid, {FakeSource, :input, imu_message()})
+      assert_receive {:telemetry, :transition, %{from: :lost, to: :degraded}}
+
+      # The request is deferred, and with it the lost check.
+      assert %{deferred_request: {_, _, _}, lost_timer_ref: nil} = :sys.get_state(pid)
+
+      :ok = BB.Parameter.set(ParamRateRobot, [:max_rate], ~u(1000 hertz))
+
+      assert_receive {FakeSource, :requested, ^pid}
+      assert_receive {:telemetry, :transition, %{from: :degraded, to: :lost, reason: :lost}}
+    end
+
+    test "fed by PubSub, drops an input that arrives early without touching its health" do
+      attach_telemetry(SlowPubSubRobot, [
+        [:bb, :estimator, :dropped],
+        [:bb, :estimator, :transition]
+      ])
+
+      start_supervised!(SlowPubSubRobot)
+      pid = BB.Process.whereis(SlowPubSubRobot, :recorder)
+      path = [:sensor, :base_link, :imu]
+
+      %Message{monotonic_time: captured} = first = imu_message()
+      BB.publish(SlowPubSubRobot, path, first)
+      assert_receive {:received, :input, %Message{monotonic_time: ^captured}}
+
+      BB.publish(SlowPubSubRobot, path, imu_message())
+
+      assert_receive {:telemetry, :dropped, %{reason: :rate_limited, source_input: :parent}}
+      :sys.get_state(pid)
+      refute_received {:received, :input, _}
+      refute_received {:telemetry, :transition, _}
     end
   end
 

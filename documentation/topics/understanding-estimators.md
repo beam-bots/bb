@@ -104,6 +104,33 @@ from that source. The estimator does not stop itself: when its sensor restarts,
 supervision restarts the estimator after it to establish a new subscription.
 The `lost_after` timer still detects silence when no explicit failure arrives.
 
+## Limiting how often an estimator runs
+
+An estimator that keeps up with its inputs runs as often as they arrive. For
+an expensive one that is as often as the CPU allows: four neural networks over
+two cameras will saturate a small board. `c:BB.Estimator.max_rate/1` lets an
+estimator ask for fewer, usually from an option of its own so it can be set
+per robot and changed through a parameter.
+
+The server enforces the limit, not the estimator, because the server owns
+the pace. With a source that supports demand it simply asks later: the request
+for the next input waits for the next slot, and the source keeps replacing
+what it holds in the meantime, so the estimator still gets the newest reading
+rather than one that sat waiting. An estimator dropping frames itself would
+have to receive every one to discard most.
+
+PubSub can't be asked to wait, so an input that arrives before its slot is
+dropped with reason `:rate_limited`. Dropping it is a choice the estimator
+made, so it doesn't count against health. Nor does the wait: `lost_after`
+pauses while a request is deferred and restarts when it goes out, so a slow
+rate can't be mistaken for a silent source.
+
+Slots are spaced from the previous slot rather than the previous input, so
+jitter in arrival doesn't drag the rate down, and an estimator that falls a
+whole interval behind starts afresh instead of catching up in a burst. For
+a multi-input estimator only the driver is limited; other inputs are still
+retained as they arrive.
+
 ## Frame semantics
 
 The output frame is determined by *where the estimator sits in the topology*, not declared separately. This is the single most important property of the design.
