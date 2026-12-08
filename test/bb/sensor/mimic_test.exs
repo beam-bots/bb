@@ -177,6 +177,92 @@ defmodule BB.Sensor.MimicTest do
 
       assert_receive {:names, [@mimic_joint]}
     end
+
+    test "ignores joint states for joints below the source" do
+      state = init_sensor()
+      test_pid = self()
+
+      stub(BB.PubSub, :publish, fn _robot, _path, message ->
+        send(test_pid, {:published, message})
+        :ok
+      end)
+
+      child_message = joint_state_message([:left_child], [0.5])
+
+      {:noreply, _state} =
+        Mimic.handle_info(
+          {:bb, [:sensor, :gripper_link, @source_joint, :left_link, :left_child], child_message},
+          state
+        )
+
+      refute_received {:published, _}
+    end
+
+    test "follows only the source entry of a multi-joint joint state" do
+      state = init_sensor(multiplier: -1.0)
+      test_pid = self()
+
+      expect(BB.PubSub, :publish, fn _robot, _path, message ->
+        send(test_pid, {:payload, message.payload})
+        :ok
+      end)
+
+      source_message =
+        Message.new!(JointState, :gripper,
+          names: [:left_child, @source_joint, :other],
+          positions: [0.5, 0.2, 0.9],
+          velocities: [1.0, 0.3, 2.0],
+          efforts: [4.0, 0.7, 6.0]
+        )
+
+      {:noreply, _state} =
+        Mimic.handle_info({:bb, [:sensor, :gripper_link], source_message}, state)
+
+      assert_receive {:payload, payload}
+      assert payload.names == [@mimic_joint]
+      assert payload.positions == [-0.2]
+      assert payload.velocities == [-0.3]
+      assert payload.efforts == [0.7]
+    end
+
+    test "scales velocity by a negative multiplier" do
+      state = init_sensor(multiplier: -1.0, offset: 0.01)
+      test_pid = self()
+
+      expect(BB.PubSub, :publish, fn _robot, _path, message ->
+        send(test_pid, {:velocities, message.payload.velocities})
+        :ok
+      end)
+
+      source_message =
+        Message.new!(JointState, :gripper,
+          names: [@source_joint],
+          positions: [0.025],
+          velocities: [0.4]
+        )
+
+      {:noreply, _state} =
+        Mimic.handle_info({:bb, [:sensor, :gripper_link, @source_joint], source_message}, state)
+
+      assert_receive {:velocities, [-0.4]}
+    end
+
+    test "leaves empty velocities and efforts empty" do
+      state = init_sensor(multiplier: 2.0)
+      test_pid = self()
+
+      expect(BB.PubSub, :publish, fn _robot, _path, message ->
+        send(test_pid, {:payload, message.payload})
+        :ok
+      end)
+
+      source_message = joint_state_message([@source_joint], [0.025])
+
+      {:noreply, _state} =
+        Mimic.handle_info({:bb, [:sensor, :gripper_link, @source_joint], source_message}, state)
+
+      assert_receive {:payload, %JointState{velocities: [], efforts: []}}
+    end
   end
 
   describe "handle_info/2 with non-JointState messages" do
@@ -201,6 +287,32 @@ defmodule BB.Sensor.MimicTest do
         Mimic.handle_info({:bb, [:sensor, :gripper_link, @source_joint], other_message}, state)
 
       assert_receive {:forwarded, ^other_message}
+    end
+
+    test "ignores messages published below the source joint" do
+      state = init_sensor(message_types: [JointState, SomeOtherType])
+      test_pid = self()
+
+      other_message = %Message{
+        monotonic_time: System.monotonic_time(:nanosecond),
+        wall_time: System.system_time(:nanosecond),
+        node: Node.self(),
+        frame_id: :gripper,
+        payload: %{__struct__: SomeOtherType, value: 42}
+      }
+
+      stub(BB.PubSub, :publish, fn _robot, _path, message ->
+        send(test_pid, {:forwarded, message})
+        :ok
+      end)
+
+      {:noreply, _state} =
+        Mimic.handle_info(
+          {:bb, [:sensor, :gripper_link, @source_joint, :left_link, :left_child], other_message},
+          state
+        )
+
+      refute_received {:forwarded, _}
     end
   end
 end

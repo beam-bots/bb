@@ -13,11 +13,21 @@ defmodule BB.Sensor.Mimic do
   ## Options
 
     * `:source` - (required) The name of the source joint to follow
-    * `:multiplier` - (optional, default 1.0) Scale factor applied to position values
+    * `:multiplier` - (optional, default 1.0) Scale factor applied to position and velocity values
     * `:offset` - (optional, default 0.0) Constant offset added after scaling
     * `:message_types` - (optional, default [JointState]) List of message types to forward
 
-  For JointState messages: `mimic_position = source_position * multiplier + offset`
+  Only the source joint is followed. Messages published by joints below the
+  source also reach its topic, so JointState entries for any other joint are
+  ignored, and other message types are only forwarded when published on the
+  source joint's own topic.
+
+  For JointState messages, the source joint's entry becomes a single entry for
+  the mimic joint:
+
+    * `mimic_position = source_position * multiplier + offset`
+    * `mimic_velocity = source_velocity * multiplier`
+    * efforts are copied unchanged
 
   ## Example
 
@@ -45,7 +55,11 @@ defmodule BB.Sensor.Mimic do
   use BB.Sensor,
     options_schema: [
       source: [type: :atom, required: true, doc: "Name of the source joint to follow"],
-      multiplier: [type: :float, default: 1.0, doc: "Scale factor for position values"],
+      multiplier: [
+        type: :float,
+        default: 1.0,
+        doc: "Scale factor for position and velocity values"
+      ],
       offset: [type: :float, default: 0.0, doc: "Constant offset added after scaling"],
       message_types: [
         type: {:list, :atom},
@@ -93,32 +107,50 @@ defmodule BB.Sensor.Mimic do
   end
 
   @impl BB.Sensor
-  def handle_info(
-        {:bb, _source_path, %Message{payload: %JointState{} = payload} = message},
-        state
-      ) do
-    transformed_payload = transform_joint_state(payload, state)
-    transformed_message = %{message | payload: transformed_payload}
-    BB.publish(state.bb.robot, [:sensor | state.bb.path], transformed_message)
-    {:noreply, state}
+  def handle_info({:bb, _path, %Message{payload: %JointState{} = payload} = message}, state) do
+    case transform_joint_state(payload, state) do
+      nil ->
+        {:noreply, state}
+
+      transformed_payload ->
+        BB.publish(state.bb.robot, [:sensor | state.bb.path], %{
+          message
+          | payload: transformed_payload
+        })
+
+        {:noreply, state}
+    end
   end
 
-  def handle_info({:bb, _source_path, %Message{} = message}, state) do
+  def handle_info({:bb, [:sensor | source_path], %Message{} = message}, state)
+      when source_path == state.source_path do
     BB.publish(state.bb.robot, [:sensor | state.bb.path], message)
     {:noreply, state}
   end
 
+  def handle_info({:bb, _path, %Message{}}, state), do: {:noreply, state}
+
   defp transform_joint_state(%JointState{} = payload, state) do
-    positions =
-      Enum.map(payload.positions, fn pos ->
-        pos * state.multiplier + state.offset
-      end)
+    case Enum.find_index(payload.names, &(&1 == state.source)) do
+      nil ->
+        nil
 
-    names =
-      Enum.map(payload.names, fn _name ->
-        state.joint_name
-      end)
+      index ->
+        %{
+          payload
+          | names: [state.joint_name],
+            positions:
+              transform_at(payload.positions, index, &(&1 * state.multiplier + state.offset)),
+            velocities: transform_at(payload.velocities, index, &(&1 * state.multiplier)),
+            efforts: transform_at(payload.efforts, index, & &1)
+        }
+    end
+  end
 
-    %{payload | positions: positions, names: names}
+  defp transform_at(values, index, transform) do
+    case Enum.fetch(values, index) do
+      {:ok, value} -> [transform.(value)]
+      :error -> []
+    end
   end
 end
