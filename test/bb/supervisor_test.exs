@@ -137,6 +137,50 @@ defmodule BB.SupervisorTest do
     end
   end
 
+  describe "start order" do
+    defmodule ControllerLookupSensor do
+      @moduledoc false
+      use BB.Sensor
+
+      @impl BB.Sensor
+      def init(opts) do
+        {:ok, %{controller: BBProcess.whereis(opts[:bb].robot, :pca9685)}}
+      end
+
+      @impl BB.Sensor
+      def handle_call(:get_state, _from, state) do
+        {:reply, state, state}
+      end
+    end
+
+    defmodule ControllerDependentRobot do
+      @moduledoc false
+      use BB
+
+      controllers do
+        controller :pca9685, BB.Test.MockController
+      end
+
+      sensors do
+        sensor :camera, BB.SupervisorTest.ControllerLookupSensor
+      end
+
+      topology do
+        link :base_link do
+        end
+      end
+    end
+
+    test "robot-level controllers are running before robot-level sensors start" do
+      start_supervised!(ControllerDependentRobot)
+
+      controller_pid = BBProcess.whereis(ControllerDependentRobot, :pca9685)
+      camera_pid = BBProcess.whereis(ControllerDependentRobot, :camera)
+
+      assert %{controller: ^controller_pid} = GenServer.call(camera_pid, :get_state)
+    end
+  end
+
   describe "robot with actuators" do
     defmodule ActuatorRobot do
       @moduledoc false

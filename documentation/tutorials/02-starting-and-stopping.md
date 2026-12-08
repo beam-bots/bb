@@ -69,8 +69,8 @@ BB.Supervisor (MyRobot.Robot)
 ├── Runtime               - State machine & robot state
 ├── BridgeSupervisor      - External communication (not hardware)
 └── TopologySupervisor    - Hardware-facing subtree (its own restart budget)
-    ├── SensorSupervisor      - Robot-level sensors
     ├── ControllerSupervisor  - Robot-level controllers
+    ├── SensorSupervisor      - Robot-level sensors
     └── LinkSupervisor (:base_link)
         └── JointSupervisor (:pan_joint)
             └── LinkSupervisor (:pan_link)
