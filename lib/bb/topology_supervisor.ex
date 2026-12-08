@@ -6,7 +6,7 @@ defmodule BB.TopologySupervisor do
   @moduledoc """
   Supervisor for all hardware-facing subsystems of a robot.
 
-  Groups the sensor, controller, and link supervisors so that the
+  Groups the controller, sensor, and link supervisors so that the
   hardware-facing tree has its own restart budget. When the budget is
   exhausted this supervisor shuts down, signalling that hardware control
   is unrecoverable. `BB.Safety.Controller` monitors this supervisor and
@@ -43,10 +43,13 @@ defmodule BB.TopologySupervisor do
         {BB.LinkSupervisor, {robot_module, link, [], opts}}
       end)
 
+    # Controllers first: sensors, their estimators and actuators may look up a
+    # controller while they start, and stopping in reverse leaves controllers
+    # running until everything that might use them has gone.
     children =
       [
-        {BB.SensorSupervisor, {robot_module, opts}},
-        {BB.ControllerSupervisor, {robot_module, opts}}
+        {BB.ControllerSupervisor, {robot_module, opts}},
+        {BB.SensorSupervisor, {robot_module, opts}}
       ] ++ link_children
 
     Supervisor.init(children,

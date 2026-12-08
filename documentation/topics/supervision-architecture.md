@@ -125,7 +125,7 @@ defmodule MyRobot.Robot do
 end
 ```
 
-Robot-level sensors and controllers are grouped under their own subsystem supervisors (`SensorSupervisor`, `ControllerSupervisor`) which sit under the topology supervisor alongside the link tree.
+Robot-level controllers and sensors are grouped under their own subsystem supervisors (`ControllerSupervisor`, `SensorSupervisor`) which sit under the topology supervisor alongside the link tree. Controllers start first, so every sensor, estimator and actuator - at robot level or in the link tree - can find the controllers it depends on while it starts.
 
 A sensor with estimators nested inside it - at robot level or in the topology - is wrapped in a `SensorEstimatorSupervisor` with strategy `:rest_for_one`: the sensor first, then a `:one_for_one` supervisor holding its estimators. A sensor crash restarts its estimators after it, and an estimator crash restarts only that estimator. See [Understanding Estimators](understanding-estimators.md#where-estimators-sit-in-supervision).
 
@@ -148,8 +148,8 @@ RobotSupervisor (root, :rest_for_one)
 ├── Runtime
 ├── BridgeSupervisor    (external comms - not hardware-critical)
 ├── TopologySupervisor  (hardware-facing - has its own restart budget)
-│   ├── SensorSupervisor       (robot-level sensors)
 │   ├── ControllerSupervisor   (robot-level controllers)
+│   ├── SensorSupervisor       (robot-level sensors)
 │   └── LinkSupervisor(...)    (the joint/actuator/link tree)
 └── Safety.DisarmOnStop (disarms the robot before the topology stops)
 ```
