@@ -51,6 +51,32 @@ defmodule BB.Robot.RuntimeTest do
     end
   end
 
+  defmodule RobotWithCategories do
+    @moduledoc false
+    use BB
+
+    commands do
+      command :immediate do
+        handler BB.Test.ImmediateSuccessCommand
+        allowed_states [:idle]
+        category :immediate
+      end
+
+      category :immediate do
+        concurrency_limit 1
+      end
+
+      category :motion do
+        concurrency_limit 1
+      end
+    end
+
+    topology do
+      link :base_link do
+      end
+    end
+  end
+
   describe "state machine lifecycle" do
     test "robot starts in disarmed state by default" do
       start_supervised!(TestRobot)
@@ -189,6 +215,24 @@ defmodule BB.Robot.RuntimeTest do
       # Unknown commands return error directly
       assert {:error, {:unknown_command, :nonexistent}} =
                Runtime.execute(RobotWithCommands, :nonexistent, %{})
+    end
+
+    test "rejects a category name as an unknown command" do
+      start_supervised!(RobotWithCategories)
+
+      :ok = BB.Safety.arm(RobotWithCategories)
+
+      assert {:error, {:unknown_command, :motion}} =
+               Runtime.execute(RobotWithCategories, :motion, %{})
+    end
+
+    test "executes a command that shares its name with a category" do
+      start_supervised!(RobotWithCategories)
+
+      :ok = BB.Safety.arm(RobotWithCategories)
+
+      {:ok, cmd} = Runtime.execute(RobotWithCategories, :immediate, %{})
+      assert {:ok, :done} = BB.Command.await(cmd)
     end
 
     test "handler can return error" do

@@ -374,6 +374,7 @@ defmodule BB.Robot.Runtime do
     commands =
       robot_module
       |> Info.commands()
+      |> Enum.filter(&is_struct(&1, BB.Dsl.Command))
       |> Map.new(&{&1.name, &1})
 
     # Subscribe to all sensor messages to receive JointState updates
