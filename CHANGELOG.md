@@ -11,6 +11,19 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.38.1](https://github.com/beam-bots/bb/compare/v0.38.0...v0.38.1) (2026-12-09)
+
+
+
+
+### Bug Fixes:
+
+* make `BB.Sensor.Mimic` follow only its source joint and scale velocities (#362) by James Harton
+
+* keep command categories out of the runtime's command map (#360) by James Harton
+
+* start robot-level controllers before robot-level sensors (#355) (#359) by James Harton
+
 ## [v0.38.0](https://github.com/beam-bots/bb/compare/v0.37.0...v0.38.0) (2026-12-06)
 
 
