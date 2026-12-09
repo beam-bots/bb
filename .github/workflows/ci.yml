@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   CI:
-    uses: beam-bots/.github/.github/workflows/elixir-ci.yml@46b83b6f4e0afdc2867c639385611b62c0386ef5 # main
+    uses: beam-bots/.github/.github/workflows/elixir-ci.yml@e48649ff767cdf856f09d87004fb1045e8401180 # main
     with:
       enable-spark-formatter: true
       enable-spark-cheat-sheets: true
