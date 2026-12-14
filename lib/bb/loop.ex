@@ -123,7 +123,8 @@ defmodule BB.Loop do
   `BB.Loop` answers "is this loop meeting its own deadline?". It knows nothing
   about a component's inputs, so input freshness is not its job - a component
   that must stop acting on a stale sensor reading owns that timeout itself, and
-  should report it separately via `BB.Diagnostic`.
+  should report it separately, for example by publishing a status message or
+  setting an alarm.
   """
 
   alias BB.Robot.Units
