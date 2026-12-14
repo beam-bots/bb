@@ -15,7 +15,8 @@ defmodule BB.Controller.Action do
   These functions are imported into the controller entity scope:
 
       controller :over_current, {BB.Controller.Threshold,
-        topic: [:sensor, :servo_status],
+        topic: [:sensor, :dynamixel],
+        message_types: [BB.Servo.Robotis.Message.ServoStatus],
         field: :current,
         max: 1.21,
         action: command(:disarm)
@@ -23,12 +24,12 @@ defmodule BB.Controller.Action do
 
       controller :collision, {BB.Controller.PatternMatch,
         topic: [:sensor, :proximity],
-        match: fn msg -> msg.payload.distance < 0.05 end,
-        action: handle_event(fn msg, ctx ->
-          Logger.warning("Collision detected")
-          :ok
-        end)
+        match: &MyRobot.Proximity.too_close?/1,
+        action: handle_event(&MyRobot.Proximity.log_collision/2)
       }
+
+  `handle_event/1` takes a remote capture. The DSL is compiled into the robot
+  module, and an anonymous function can't be stored there.
   """
 
   alias BB.Controller.Action.{Callback, Command, Context}
@@ -89,14 +90,13 @@ defmodule BB.Controller.Action do
   @doc """
   Build a callback action that calls the given function.
 
-  The function receives the triggering message and a context struct.
+  The function receives the triggering message and a context struct. In the
+  DSL it must be a remote capture, because an anonymous function can't be
+  compiled into the robot module.
 
   ## Examples
 
-      handle_event(fn msg, ctx ->
-        Logger.info("Received: \#{inspect(msg)}")
-        :ok
-      end)
+      handle_event(&MyRobot.Alerts.log/2)
   """
   @spec handle_event((BB.Message.t(), Context.t() -> any())) :: Callback.t()
   def handle_event(fun) when is_function(fun, 2), do: %Callback{handler: fun}

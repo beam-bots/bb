@@ -12,23 +12,50 @@ defmodule BB.Controller.PatternMatch do
   ## Options
 
   - `:topic` - PubSub topic path to subscribe to (required)
-  - `:match` - Predicate function `fn msg -> boolean end` (required)
+  - `:message_types` - Payload modules to receive (default: `[]`, every message
+    under the topic)
+  - `:match` - Predicate taking the message and returning a boolean (required)
   - `:action` - Action to trigger on match (required)
   - `:cooldown_ms` - Minimum ms between triggers (default: 1000)
 
   ## Example
 
+      defmodule MyRobot.Proximity do
+        def too_close?(message), do: message.payload.distance < 0.05
+      end
+
       controller :collision, {BB.Controller.PatternMatch,
         topic: [:sensor, :proximity],
-        match: fn msg -> msg.payload.distance < 0.05 end,
+        message_types: [MyRobot.Message.Proximity],
+        match: &MyRobot.Proximity.too_close?/1,
         action: command(:disarm)
       }
+
+  `:match` must be a remote capture such as `&MyRobot.Proximity.too_close?/1`.
+  The DSL is compiled into the robot module, and an anonymous function can't be
+  stored there, so `fn msg -> ... end` fails to compile with "cannot escape
+  #Function".
+
+  The predicate is handed every message published under `:topic`, unless
+  `:message_types` narrows it. A topic often carries more than one payload type,
+  such as a servo's `JointState` and status message at the same joint path, and
+  a predicate that reads a field one of them lacks raises and crashes the
+  controller.
   """
 
   use BB.Controller,
     options_schema: [
       topic: [type: {:list, :atom}, required: true, doc: "PubSub topic path to subscribe to"],
-      match: [type: {:fun, 1}, required: true, doc: "Predicate function fn msg -> boolean"],
+      message_types: [
+        type: {:list, :atom},
+        default: [],
+        doc: "Payload modules to receive; empty receives every message under the topic"
+      ],
+      match: [
+        type: {:fun, 1},
+        required: true,
+        doc: "Predicate taking the message and returning a boolean; a remote capture in the DSL"
+      ],
       action: [type: :any, required: true, doc: "Action to trigger on match"],
       cooldown_ms: [
         type: :non_neg_integer,
@@ -44,7 +71,7 @@ defmodule BB.Controller.PatternMatch do
   @impl BB.Controller
   def init(opts) do
     bb = Keyword.fetch!(opts, :bb)
-    BB.subscribe(bb.robot, opts[:topic])
+    BB.subscribe(bb.robot, opts[:topic], message_types: Keyword.get(opts, :message_types, []))
 
     {:ok,
      %{
