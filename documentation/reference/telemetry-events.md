@@ -228,6 +228,23 @@ Counter emitted on every health state transition. Fires whether or not an `on_*`
 | `to` | `:healthy \| :degraded \| :lost` | New health state |
 | `reason` | `atom` | `:latency_overrun`, `:stale_input`, `:sync_miss`, `:cross_node`, `:lost`, `:source_failed`, `:source_ended`, or `:recovered` |
 
+## Diagnostic Events
+
+> #### Deprecated {: .warning}
+>
+> `BB.Diagnostic` is deprecated and will be removed, along with this event.
+> Report a component's health in a status message on its PubSub path instead.
+
+### `[:bb, :diagnostic]`
+
+Component health diagnostic.
+
+**Measurements:** Empty (`%{}`)
+
+**Metadata:** `BB.Diagnostic` struct
+
+See `BB.Diagnostic` module for diagnostic event details.
+
 ## Subscribing to Events
 
 ### Single Event
@@ -348,3 +365,4 @@ Subsystems:
 - `kinematics` - Kinematic computations
 - `command` - Command system
 - `estimator` - State estimators (`BB.Estimator`)
+- `diagnostic` - Health diagnostics (deprecated)

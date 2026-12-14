@@ -46,6 +46,16 @@ defmodule BB.Telemetry do
     * Stop measurements: `%{duration: native_time}`
     * Metadata: `%{robot: atom, command: atom, execution_id: reference}`
 
+  ## Diagnostic Events (deprecated)
+
+  `BB.Diagnostic` is deprecated and will be removed, along with this event.
+
+  * `[:bb, :diagnostic]` - Component health diagnostics
+    * Measurements: `%{}`
+    * Metadata: `%BB.Diagnostic{}` struct
+
+  See `BB.Diagnostic` for details on diagnostic events.
+
   ## Subscribing to Events
 
   Use `:telemetry.attach/4` or `:telemetry.attach_many/4`:
