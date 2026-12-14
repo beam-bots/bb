@@ -18,6 +18,16 @@ All message payloads in BB PubSub. Messages are wrapped in `BB.Message`:
 }
 ```
 
+**Note on units:** physical quantities in a payload are in SI units — metres,
+radians, kelvin, volts, amperes, newtons — never the hardware's native unit.
+Schemas record a field's type but not its unit, so subscribers rely on this.
+Convert in the publisher. The exceptions:
+
+- Times are documented per field. The envelope's are integer nanoseconds, the
+  actuator messages' (`duration`, `time_from_start`, `expected_arrival`) are
+  integer milliseconds, and `LaserScan`'s are seconds.
+- `BatteryState` follows ROS in giving `charge` and `capacity` in ampere-hours.
+
 **Note on timing fields:**
 - `monotonic_time` is monotonic nanoseconds from `System.monotonic_time/1`. Use it for ordering events and measuring durations within a single node. It is **not** comparable across nodes or BEAM restarts.
 - `wall_time` is system time in nanoseconds from `System.system_time/1`. Use it for correlation with real-world time, log alignment, and recording/playback. Subject to NTP jumps.

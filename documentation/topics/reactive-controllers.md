@@ -111,18 +111,19 @@ end
 
 ### Temperature Monitoring with Callback
 
-Log warnings when temperature is outside safe range:
+Log warnings when temperature is outside safe range. Message values are SI,
+so the temperature is in kelvin, and so are the thresholds: 10 °C to 45 °C.
 
 ```elixir
 controllers do
   controller :temp_monitor, {BB.Controller.Threshold,
     topic: [:sensor, :temperature],
     field: :value,
-    min: 10.0,
-    max: 45.0,
+    min: 283.15,
+    max: 318.15,
     cooldown_ms: 5000,
     action: handle_event(fn msg, ctx ->
-      Logger.warning("[#{ctx.controller_name}] Temperature out of range: #{msg.payload.value}°C")
+      Logger.warning("[#{ctx.controller_name}] Temperature out of range: #{msg.payload.value} K")
       :ok
     end)
   }
