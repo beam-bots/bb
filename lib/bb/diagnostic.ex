@@ -3,8 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 defmodule BB.Diagnostic do
+  @deprecation "Publish status messages for component health; alarms will replace diagnostics"
+
+  @moduledoc deprecated: @deprecation
   @moduledoc """
   Diagnostic reporting for monitoring and awareness.
+
+  > #### Deprecated {: .warning}
+  >
+  > `BB.Diagnostic` will be removed in a future release. Nothing in Beam Bots
+  > consumes it, and the servo drivers no longer emit it. Report a component's
+  > health in a status message on its PubSub path instead, and report a
+  > condition that needs attention as an alarm.
 
   Diagnostics are separate from control errors - they provide observability
   into system health without affecting control flow. Following the ROS2 model,
@@ -36,12 +46,6 @@ defmodule BB.Diagnostic do
         &MyApp.handle_diagnostic/4,
         nil
       )
-
-  ## Integration with bb_liveview
-
-  The `bb_liveview` package provides a diagnostic dashboard that aggregates
-  and displays diagnostics from all robot components. It subscribes to the
-  `[:bb, :diagnostic]` telemetry event automatically.
 
   ## Separation from Control Errors
 
@@ -98,6 +102,7 @@ defmodule BB.Diagnostic do
         values: %{temperature: 65.2, threshold: 70.0}
       )
   """
+  @deprecated @deprecation
   @spec new(keyword()) :: t()
   def new(opts) do
     %__MODULE__{
@@ -132,6 +137,7 @@ defmodule BB.Diagnostic do
       diagnostic = BB.Diagnostic.new(component: [:my_robot], level: :ok, message: "OK")
       BB.Diagnostic.publish(diagnostic)
   """
+  @deprecated @deprecation
   @spec publish(t() | keyword()) :: :ok
   def publish(%__MODULE__{} = diagnostic) do
     :telemetry.execute(
@@ -158,6 +164,7 @@ defmodule BB.Diagnostic do
         values: %{grip_force: 10.5}
       )
   """
+  @deprecated @deprecation
   @spec ok([atom()], String.t(), keyword()) :: :ok
   def ok(component, message, opts \\ []) do
     opts
@@ -174,6 +181,7 @@ defmodule BB.Diagnostic do
         values: %{temperature: 65.0, threshold: 70.0}
       )
   """
+  @deprecated @deprecation
   @spec warn([atom()], String.t(), keyword()) :: :ok
   def warn(component, message, opts \\ []) do
     opts
@@ -190,6 +198,7 @@ defmodule BB.Diagnostic do
         values: %{last_reading: ~U[2025-01-15 10:30:00Z]}
       )
   """
+  @deprecated @deprecation
   @spec error([atom()], String.t(), keyword()) :: :ok
   def error(component, message, opts \\ []) do
     opts
@@ -209,6 +218,7 @@ defmodule BB.Diagnostic do
         values: %{last_frame: ~U[2025-01-15 10:25:00Z], timeout_ms: 5000}
       )
   """
+  @deprecated @deprecation
   @spec stale([atom()], String.t(), keyword()) :: :ok
   def stale(component, message, opts \\ []) do
     opts

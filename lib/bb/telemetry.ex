@@ -6,9 +6,8 @@ defmodule BB.Telemetry do
   @moduledoc """
   Telemetry events emitted by the BB framework.
 
-  BB uses `:telemetry` for both performance monitoring and diagnostics.
-  This module documents all events and provides helper functions for
-  instrumentation.
+  BB uses `:telemetry` for performance monitoring. This module documents all
+  events and provides helper functions for instrumentation.
 
   ## Performance Events (Spans)
 
@@ -47,7 +46,9 @@ defmodule BB.Telemetry do
     * Stop measurements: `%{duration: native_time}`
     * Metadata: `%{robot: atom, command: atom, execution_id: reference}`
 
-  ## Diagnostic Events
+  ## Diagnostic Events (deprecated)
+
+  `BB.Diagnostic` is deprecated and will be removed, along with this event.
 
   * `[:bb, :diagnostic]` - Component health diagnostics
     * Measurements: `%{}`

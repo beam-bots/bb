@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Telemetry Events Reference
 
-BB emits `:telemetry` events for performance monitoring and diagnostics.
+BB emits `:telemetry` events for performance monitoring.
 
 ## Event Types
 
@@ -17,9 +17,10 @@ Span events use `:telemetry.span/3` which automatically emits:
 - `[:prefix, :stop]` - When operation completes successfully
 - `[:prefix, :exception]` - When operation raises
 
-### Diagnostic Events
+### Single Events
 
-Single events emitted for component health reporting.
+Single events are emitted with `:telemetry.execute/3` rather than as a span,
+such as the estimator and loop events.
 
 ## Motion Events
 
@@ -229,6 +230,11 @@ Counter emitted on every health state transition. Fires whether or not an `on_*`
 
 ## Diagnostic Events
 
+> #### Deprecated {: .warning}
+>
+> `BB.Diagnostic` is deprecated and will be removed, along with this event.
+> Report a component's health in a status message on its PubSub path instead.
+
 ### `[:bb, :diagnostic]`
 
 Component health diagnostic.
@@ -359,4 +365,4 @@ Subsystems:
 - `kinematics` - Kinematic computations
 - `command` - Command system
 - `estimator` - State estimators (`BB.Estimator`)
-- `diagnostic` - Health diagnostics
+- `diagnostic` - Health diagnostics (deprecated)
