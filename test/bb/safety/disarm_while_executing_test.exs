@@ -149,7 +149,8 @@ end
 defmodule BB.Safety.DisarmWhileExecutingTest.ParksFirst do
   @moduledoc """
   A disarm command whose pre-disarm work runs another of the robot's
-  commands, and disarms only if that succeeds.
+  commands - directly, from a task, or through a command that runs a command
+  of its own, as the test sets - and disarms only if that succeeds.
   """
   use BB.Command
 
@@ -158,16 +159,25 @@ defmodule BB.Safety.DisarmWhileExecutingTest.ParksFirst do
 
   @impl BB.Command
   def handle_command(goal, context, state) do
-    with {:ok, park} <- Runtime.execute(context.robot_module, :park, %{}),
-         {:ok, :parked} <- BB.Command.await(park) do
-      Disarm.handle_command(goal, context, state)
-    else
+    robot = context.robot_module
+
+    case park(:persistent_term.get({__MODULE__, robot}, :directly), robot) do
+      {:ok, :parked} -> Disarm.handle_command(goal, context, state)
       error -> {:stop, :normal, %{state | result: error}}
     end
   end
 
   @impl BB.Command
   def result(state), do: Disarm.result(state)
+
+  @doc false
+  def run(robot, command) do
+    with {:ok, pid} <- Runtime.execute(robot, command, %{}), do: BB.Command.await(pid)
+  end
+
+  defp park(:directly, robot), do: run(robot, :park)
+  defp park(:from_a_task, robot), do: Task.await(Task.async(fn -> run(robot, :park) end))
+  defp park(:through_a_command, robot), do: run(robot, :park_in_steps)
 end
 
 defmodule BB.Safety.DisarmWhileExecutingTest.Parks do
@@ -179,6 +189,25 @@ defmodule BB.Safety.DisarmWhileExecutingTest.Parks do
 
   @impl BB.Command
   def result(_state), do: {:ok, :parked}
+end
+
+defmodule BB.Safety.DisarmWhileExecutingTest.ParksInSteps do
+  @moduledoc """
+  Parks by running the robot's `:park` command, from a task.
+  """
+  use BB.Command
+
+  alias BB.Safety.DisarmWhileExecutingTest.ParksFirst
+
+  @impl BB.Command
+  def handle_command(_goal, context, state) do
+    robot = context.robot_module
+    parked = Task.await(Task.async(fn -> ParksFirst.run(robot, :park) end))
+    {:stop, :normal, %{state | result: parked}}
+  end
+
+  @impl BB.Command
+  def result(%{result: result}), do: result
 end
 
 defmodule BB.Safety.DisarmWhileExecutingTest.Reports do
@@ -210,7 +239,8 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
   import ExUnit.CaptureLog
 
   alias BB.Robot.Runtime
-  alias BB.Safety.DisarmWhileExecutingTest.{HangsWhenTold, Reports}
+  alias BB.Safety.Controller
+  alias BB.Safety.DisarmWhileExecutingTest.{HangsWhenTold, ParksFirst, Reports}
   alias BB.StateMachine.Transition
 
   # An upper bound on a reactive controller's disarm finishing, which must happen.
@@ -442,10 +472,11 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     use BB
     import BB.Unit
 
-    alias BB.Safety.DisarmWhileExecutingTest.{Parks, ParksFirst}
+    alias BB.Safety.DisarmWhileExecutingTest.{Parks, ParksFirst, ParksInSteps}
 
     commands do
       category :motion
+      category :steps
 
       command :arm do
         handler BB.Command.Arm
@@ -460,6 +491,11 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       command :park do
         handler Parks
         category :motion
+      end
+
+      command :park_in_steps do
+        handler ParksInSteps
+        category :steps
       end
     end
 
@@ -767,12 +803,87 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
   end
 
   describe "a disarm command doing pre-disarm work" do
-    test "can run the robot's other commands" do
+    setup do
+      on_exit(fn -> :persistent_term.erase({ParksFirst, ParkingRobot}) end)
       start_supervised!(ParkingRobot)
       :ok = BB.Safety.arm(ParkingRobot)
+      :ok
+    end
 
-      assert_disarms_through_command(ParkingRobot)
-      assert BB.Safety.state(ParkingRobot) == :disarmed
+    for way <- [:directly, :from_a_task, :through_a_command] do
+      test "can run the robot's other commands #{String.replace(to_string(way), "_", " ")}" do
+        :persistent_term.put({ParksFirst, ParkingRobot}, unquote(way))
+
+        assert_disarms_through_command(ParkingRobot)
+        assert BB.Safety.state(ParkingRobot) == :disarmed
+      end
+    end
+  end
+
+  describe "a disarm command whose exit reaches the runtime after the robot is re-armed" do
+    setup do
+      :persistent_term.put({BB.Safety.DisarmWhileExecutingTest.GatedDisarm, GatedRobot}, self())
+      start_supervised!(GatedRobot)
+      :ok = BB.Safety.arm(GatedRobot)
+      :ok
+    end
+
+    test "leaves the new arming alone" do
+      runtime = BB.Process.whereis(GatedRobot, Runtime)
+      {:ok, disarm} = GatedRobot.disarm()
+      assert_receive {:disarm_waiting, ^disarm}
+
+      :sys.suspend(runtime)
+      send(disarm, :release)
+      assert {:ok, :disarmed, next_state: :disarmed} = BB.Command.await(disarm)
+      assert :ok = Controller.arm(GatedRobot)
+      :sys.resume(runtime)
+      :sys.get_state(runtime)
+
+      await_tasks(GatedRobot)
+      assert BB.Safety.state(GatedRobot) == :armed
+    end
+  end
+
+  describe "BB.Safety.disarm/1, when the runtime latches :error first" do
+    setup do
+      start_supervised!(PatientRobot)
+      :ok = BB.Safety.arm(PatientRobot)
+
+      :ok =
+        BB.Safety.register(Reports,
+          robot: PatientRobot,
+          path: [:barrier],
+          opts: [test_pid: self(), barrier?: true]
+        )
+
+      :ok
+    end
+
+    test "returns once the disarm callbacks have run" do
+      BB.subscribe(PatientRobot, [:command])
+      disarming = Task.async(fn -> BB.Safety.disarm(PatientRobot) end)
+      assert_receive {:bb, [:command, :disarm, execution_id], %BB.Message{}}
+      :erlang.suspend_process(disarming.pid)
+
+      {callback, _log} =
+        with_log(fn ->
+          assert :ok = BB.Command.cancel(PatientRobot, execution_id)
+          assert_receive {:hardware_disarmed, callback}
+          callback
+        end)
+
+      controller = BB.Process.whereis(PatientRobot, Controller)
+      :erlang.trace(controller, true, [:receive])
+      :erlang.resume_process(disarming.pid)
+      disarming_pid = disarming.pid
+
+      assert_receive {:trace, ^controller, :receive,
+                      {:"$gen_call", {^disarming_pid, _}, :transition_to_error}}
+
+      assert Task.yield(disarming, 0) == nil
+      send(callback, :go)
+      assert Task.await(disarming) == {:error, {:disarm_command_failed, :not_disarmed}}
     end
   end
 
@@ -969,6 +1080,14 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       end)
 
       assert BB.Safety.state(BrokenDisarmRobot) == :disarmed
+    end
+  end
+
+  # Waits for the robot's tasks, such as an escalation, to finish.
+  defp await_tasks(robot) do
+    for task <- Task.Supervisor.children(BB.Process.via(robot, BB.TaskSupervisor)) do
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, :process, ^task, _}
     end
   end
 

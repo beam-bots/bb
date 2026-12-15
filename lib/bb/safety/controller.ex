@@ -400,6 +400,20 @@ defmodule BB.Safety.Controller do
   end
 
   @doc """
+  Transition the robot to `:error` state, as `transition_to_error/1` does, but
+  only if it is still armed under `epoch`.
+
+  For an escalation decided in one process and carried out in another: by the
+  time it runs, the robot may have been disarmed, acknowledged and armed
+  again, and the new arming must be left alone. Returns
+  `{:error, :arming_ended}` if the robot is no longer armed under `epoch`.
+  """
+  @spec transition_to_error(module(), epoch()) :: :ok | {:error, :arming_ended | :not_registered}
+  def transition_to_error(robot_module, epoch) do
+    call(robot_module, {:transition_to_error, epoch}, @default_disarm_timeout_ms + 5_000)
+  end
+
+  @doc """
   Report a hardware error from a component.
 
   Publishes a `BB.Safety.HardwareError` message to `[:safety, :error]`. Does
@@ -515,6 +529,13 @@ defmodule BB.Safety.Controller do
       end
 
     {:reply, reply, state}
+  end
+
+  def handle_call({:transition_to_error, epoch}, from, state) do
+    case lookup(state.robot) do
+      {:armed, ^epoch} -> handle_call(:transition_to_error, from, state)
+      _other -> {:reply, {:error, :arming_ended}, state}
+    end
   end
 
   def handle_call(:force_disarm, _from, state) do

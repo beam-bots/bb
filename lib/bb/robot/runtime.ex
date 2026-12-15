@@ -625,12 +625,17 @@ defmodule BB.Robot.Runtime do
     {:noreply, state}
   end
 
-  # A disarm command that ends with the robot still armed - cancelled, killed,
-  # crashed, or claiming success without disarming - has left the hardware
-  # armed, whoever started it. The robot is latched in :error, which runs the
-  # disarm callbacks, off this process because they can take seconds.
+  # A disarm command that ends with the robot still under the arming it was
+  # ending - cancelled, killed, crashed, or claiming success without
+  # disarming - has left the hardware armed, whoever started it. The robot is
+  # latched in :error, which runs the disarm callbacks, off this process
+  # because they can take seconds. A robot re-armed since, even while the
+  # task waits its turn, is left alone.
   defp escalate_unfinished_disarm(state, command_info, result) do
-    if disarm_command?(state, command_info) and BB.Safety.state(state.robot_module) == :armed do
+    if disarm_command?(state, command_info) and
+         ending_current_arming?(command_info, BB.Safety.epoch(state.robot_module)) do
+      {:ok, epoch} = command_info.ending_arming
+
       Logger.error(
         "Disarm command #{inspect(command_info.name)} for #{inspect(state.robot_module)} " <>
           "ended with the robot still armed (#{inspect(result)}), so it is being latched in :error"
@@ -640,7 +645,7 @@ defmodule BB.Robot.Runtime do
         BB.Process.via(state.robot_module, BB.TaskSupervisor),
         BB.Safety.Controller,
         :transition_to_error,
-        [state.robot_module]
+        [state.robot_module, epoch]
       )
     end
   end
@@ -791,23 +796,29 @@ defmodule BB.Robot.Runtime do
   # A disarm already running is joined rather than cancelled: cancelling it
   # part-way through its pre-disarm work would leave the hardware armed.
   defp handle_execute_command(%{disarm: true} = command, goal, execution_id, _caller, state) do
-    case running_disarm_pid(state) do
+    case active_disarm(state) do
       nil -> start_disarm(command, goal, execution_id, state)
-      pid -> {:reply, {:ok, pid}, state}
+      disarm -> {:reply, {:ok, disarm.pid}, state}
     end
   end
 
   # Once a disarm has started, nothing else may start under the arming it is
-  # ending, except what the disarm command itself starts as its pre-disarm
-  # work, such as moving to a home position.
+  # ending, except the disarm's own pre-disarm work, such as moving to a home
+  # position: commands it runs, the commands those run, and tasks any of them
+  # start.
   defp handle_execute_command(command, goal, execution_id, caller, state) do
-    case running_disarm_pid(state) do
-      disarm when disarm in [nil, caller] -> admit_command(command, goal, execution_id, state)
-      _disarm -> {:reply, {:error, :disarming}, state}
+    case active_disarm(state) do
+      nil ->
+        admit_command(command, goal, execution_id, state)
+
+      disarm ->
+        if disarm_work_caller?(caller, disarm, state),
+          do: admit_command(command, goal, execution_id, state, disarm_work?: true),
+          else: {:reply, {:error, :disarming}, state}
     end
   end
 
-  defp admit_command(command, goal, execution_id, state) do
+  defp admit_command(command, goal, execution_id, state, info \\ []) do
     category = command.category || :default
     goal = coerce_goal(goal, command.arguments)
     arming = BB.Safety.epoch(state.robot_module)
@@ -816,16 +827,40 @@ defmodule BB.Robot.Runtime do
          state = cancel_categories(command, state),
          :ok <- check_arming_unchanged(arming, state),
          :ok <- check_capacity(category, state) do
-      reply_with_started(command, goal, execution_id, state)
+      reply_with_started(command, goal, execution_id, state, info)
     else
       {:error, _} = error -> {:reply, error, state}
     end
   end
 
-  defp running_disarm_pid(state) do
+  # The disarm command still ending the robot's current arming. One that has
+  # disarmed the robot is no longer active, even before its exit reaches the
+  # runtime, so it can't hold up or be joined by what follows a re-arm.
+  defp active_disarm(state) do
+    arming = BB.Safety.epoch(state.robot_module)
+
     Enum.find_value(state.executing_commands, fn {_id, info} ->
-      if disarm_command?(state, info), do: info.pid
+      if disarm_command?(state, info) and ending_current_arming?(info, arming), do: info
     end)
+  end
+
+  defp ending_current_arming?(%CommandInfo{ending_arming: {:ok, _} = arming}, arming), do: true
+  defp ending_current_arming?(_info, _arming), do: false
+
+  defp disarm_work_caller?(caller, disarm, state) do
+    working = [
+      disarm.pid | for({_id, info} <- state.executing_commands, info.disarm_work?, do: info.pid)
+    ]
+
+    Enum.any?([caller | callers_of(caller)], &(&1 in working))
+  end
+
+  # `Task` records the processes that started a task in `$callers`.
+  defp callers_of(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> Keyword.get(dictionary, :"$callers", [])
+      nil -> []
+    end
   end
 
   defp disarm_command?(state, %CommandInfo{name: name}) do
@@ -839,36 +874,41 @@ defmodule BB.Robot.Runtime do
     goal = coerce_goal(goal, command.arguments)
 
     case check_state_allowed(command, state) do
-      :ok -> reply_with_started(command, goal, execution_id, drop_all_commands(state))
-      {:error, _} = error -> {:reply, error, state}
-    end
-  end
-
-  defp reply_with_started(command, goal, execution_id, state) do
-    category = command.category || :default
-
-    case start_command_server(state, command, category, goal, execution_id) do
-      {:ok, pid} ->
-        state = %{state | category_counts: take_slot(state.category_counts, category)}
-        {:reply, {:ok, pid}, track_command(state, command, category, goal, execution_id, pid)}
+      :ok ->
+        info = [ending_arming: BB.Safety.epoch(state.robot_module)]
+        reply_with_started(command, goal, execution_id, drop_all_commands(state), info)
 
       {:error, _} = error ->
         {:reply, error, state}
     end
   end
 
-  defp track_command(state, command, category, goal, execution_id, pid) do
+  defp reply_with_started(command, goal, execution_id, state, info) do
+    category = command.category || :default
+
+    case start_command_server(state, command, category, goal, execution_id) do
+      {:ok, pid} ->
+        state = %{state | category_counts: take_slot(state.category_counts, category)}
+
+        {:reply, {:ok, pid},
+         track_command(state, command, category, goal, execution_id, pid, info)}
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp track_command(state, command, category, goal, execution_id, pid, info) do
     monitor_ref = Process.monitor(pid)
 
     path = [:command, command.name, execution_id]
     publish_command_event(state.robot_module, path, :started, %{goal: goal})
 
-    command_info = %CommandInfo{
-      name: command.name,
-      pid: pid,
-      ref: monitor_ref,
-      category: category
-    }
+    command_info =
+      struct!(
+        %CommandInfo{name: command.name, pid: pid, ref: monitor_ref, category: category},
+        info
+      )
 
     new_state = %{
       state

@@ -50,9 +50,11 @@ short-lived processes; call the generated function to start one, then
   command to hold off a disarm.
 - While a disarm command runs, every other command is refused with
   `{:error, :disarming}`. A custom disarm command can still run the robot's
-  other commands as pre-disarm work, but only from its own process, not from
-  a task it starts. A disarm command that ends with the robot still armed -
-  cancelled, killed, or claiming success - latches the robot in `:error`.
+  other commands as pre-disarm work, from its own process, from the commands
+  it runs, or from tasks any of them start. Put them in a category other
+  than the disarm command's, which it occupies. A disarm command that ends
+  with the robot still armed - cancelled, killed, or claiming success -
+  latches the robot in `:error`.
 - A command with `cancel` starts once the commands it cancels have stopped,
   so their `terminate/2` can't land after its first actuator commands. It is
   refused with `{:error, :safety_state_changed}` if the robot is disarmed or

@@ -214,7 +214,7 @@ defmodule BB.Safety do
   and its category's limit. A disarm requested while the disarm command is
   already running waits for that command rather than starting another, and
   other commands are refused with `{:error, :disarming}` until it ends,
-  except those it starts itself as pre-disarm work. If
+  except its own pre-disarm work. If
   the command still can't start, for example because the runtime has
   stopped, this function disarms the hardware directly through the safety
   controller, skipping the command's pre-disarm work, rather than leaving the
@@ -323,12 +323,13 @@ defmodule BB.Safety do
 
   # The runtime latches :error itself when a disarm command ends with the
   # robot still armed, and may do so before this reads the state, so a robot
-  # in :error gets the same answer as one this escalates.
-  defp handle_disarm_result({:ok, _}, :error, _robot_module, _command_name),
-    do: {:error, {:disarm_command_failed, :not_disarmed}}
+  # in :error gets the same answer as one this escalates - including only once
+  # the disarm callbacks have run.
+  defp handle_disarm_result({:ok, _}, :error, robot_module, _command_name),
+    do: already_escalated(robot_module, :not_disarmed)
 
-  defp handle_disarm_result({:ok, _, _}, :error, _robot_module, _command_name),
-    do: {:error, {:disarm_command_failed, :not_disarmed}}
+  defp handle_disarm_result({:ok, _, _}, :error, robot_module, _command_name),
+    do: already_escalated(robot_module, :not_disarmed)
 
   defp handle_disarm_result({:ok, _}, _state, _robot_module, _command_name), do: :ok
   defp handle_disarm_result({:ok, _, _}, _state, _robot_module, _command_name), do: :ok
@@ -342,8 +343,8 @@ defmodule BB.Safety do
   defp handle_disarm_result({:error, {:disarm_failed, _}} = error, :error, _robot, _command),
     do: error
 
-  defp handle_disarm_result({:error, reason}, :error, _robot_module, _command_name),
-    do: {:error, {:disarm_command_failed, reason}}
+  defp handle_disarm_result({:error, reason}, :error, robot_module, _command_name),
+    do: already_escalated(robot_module, reason)
 
   defp handle_disarm_result({:error, reason}, _state, _robot_module, _command_name),
     do: {:error, reason}
@@ -358,6 +359,13 @@ defmodule BB.Safety do
         inspect(reason)
     )
 
+    transition_to_error(robot_module)
+    {:error, {:disarm_command_failed, reason}}
+  end
+
+  # Another escalation may still be running the disarm callbacks. This call
+  # queues behind it, so it returns once they have run.
+  defp already_escalated(robot_module, reason) do
     transition_to_error(robot_module)
     {:error, {:disarm_command_failed, reason}}
   end

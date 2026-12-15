@@ -37,8 +37,10 @@ defmodule BB.Command.Disarm do
   safety-API routing, write a custom handler that calls
   `BB.Safety.Controller.disarm/2` directly and flag it with
   `disarm true`. Its pre-disarm work may run the robot's other commands, from
-  the handler's own process: while a disarm command runs, the runtime refuses
-  commands from anywhere else with `{:error, :disarming}`. If the custom
+  the handler's process, from the commands it runs, or from tasks any of them
+  start, in a category other than the disarm command's own: while a disarm
+  command runs, the runtime refuses commands from anywhere else with
+  `{:error, :disarming}`. If the custom
   handler ends before reaching the controller - with an error, cancelled,
   killed, or claiming success - the safety system runs the disarm callbacks
   and parks the robot in `:error` — `force_disarm/1` is required to recover.
