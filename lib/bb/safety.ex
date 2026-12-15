@@ -197,11 +197,13 @@ defmodule BB.Safety do
   result. The command is responsible for any pre-disarm work and for flipping
   safety state via `BB.Safety.Controller.disarm/2`. If the command returns
   successfully, the robot is in whatever state the command left it in
-  (typically `:disarmed`). If the command returns an error, is cancelled, or
-  reports success, without the safety state having been flipped, the robot is
-  escalated to `:error` — an incomplete disarm sequence means hardware may not
-  be in a safe state — and its disarm callbacks are run on the way. See
-  `BB.Safety.Controller.transition_to_error/1`.
+  (typically `:disarmed`). If the command returns an error, is cancelled, is
+  killed, or reports success, without the safety state having been flipped,
+  the robot is escalated to `:error` — an incomplete disarm sequence means
+  hardware may not be in a safe state — and its disarm callbacks are run on
+  the way. See `BB.Safety.Controller.transition_to_error/1`. The runtime
+  escalates the same way whenever a disarm command ends with the robot still
+  armed, however the command was started.
 
   The wait for the command is bounded by its own `:timeout` plus five seconds,
   or by #{@disarm_command_cap_ms} ms if it has none. A command still running
@@ -210,7 +212,9 @@ defmodule BB.Safety do
   The disarm command always runs while the robot is armed. It cancels every
   running command, in every category, and ignores its own `allowed_states`
   and its category's limit. A disarm requested while the disarm command is
-  already running waits for that command rather than starting another. If
+  already running waits for that command rather than starting another, and
+  other commands are refused with `{:error, :disarming}` until it ends,
+  except those it starts itself as pre-disarm work. If
   the command still can't start, for example because the runtime has
   stopped, this function disarms the hardware directly through the safety
   controller, skipping the command's pre-disarm work, rather than leaving the
@@ -312,10 +316,19 @@ defmodule BB.Safety do
   # A command that reports success while the robot is still armed has not
   # disarmed it, whatever it says.
   defp handle_disarm_result({:ok, _}, :armed, robot_module, command_name),
-    do: escalate_disarm_failure(robot_module, command_name, :still_armed)
+    do: escalate_disarm_failure(robot_module, command_name, :not_disarmed)
 
   defp handle_disarm_result({:ok, _, _}, :armed, robot_module, command_name),
-    do: escalate_disarm_failure(robot_module, command_name, :still_armed)
+    do: escalate_disarm_failure(robot_module, command_name, :not_disarmed)
+
+  # The runtime latches :error itself when a disarm command ends with the
+  # robot still armed, and may do so before this reads the state, so a robot
+  # in :error gets the same answer as one this escalates.
+  defp handle_disarm_result({:ok, _}, :error, _robot_module, _command_name),
+    do: {:error, {:disarm_command_failed, :not_disarmed}}
+
+  defp handle_disarm_result({:ok, _, _}, :error, _robot_module, _command_name),
+    do: {:error, {:disarm_command_failed, :not_disarmed}}
 
   defp handle_disarm_result({:ok, _}, _state, _robot_module, _command_name), do: :ok
   defp handle_disarm_result({:ok, _, _}, _state, _robot_module, _command_name), do: :ok
@@ -323,6 +336,14 @@ defmodule BB.Safety do
   defp handle_disarm_result({:error, reason}, state, robot_module, command_name)
        when state in [:armed, :disarming],
        do: escalate_disarm_failure(robot_module, command_name, reason)
+
+  # The safety controller disarmed the robot and some of its disarm callbacks
+  # failed: its own report says so.
+  defp handle_disarm_result({:error, {:disarm_failed, _}} = error, :error, _robot, _command),
+    do: error
+
+  defp handle_disarm_result({:error, reason}, :error, _robot_module, _command_name),
+    do: {:error, {:disarm_command_failed, reason}}
 
   defp handle_disarm_result({:error, reason}, _state, _robot_module, _command_name),
     do: {:error, reason}

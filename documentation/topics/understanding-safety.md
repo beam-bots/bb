@@ -397,8 +397,12 @@ disarm requested then waits behind it, for at most the `:cancel_timeout`. If
 the robot is disarmed directly while the runtime waits, the command is
 refused with `{:error, :safety_state_changed}` rather than started.
 
-While the disarm command runs, another command's `cancel` option can't
-cancel it, and a second disarm waits for it rather than starting another.
+While the disarm command runs, the runtime refuses every other command with
+`{:error, :disarming}`, so nothing new starts under the arming it is ending
+and no other command's `cancel` option can cancel it. The exception is a
+command the disarm command starts itself, from its own process, as part of
+its pre-disarm work: moving to a home position through another command, say.
+A second disarm waits for the running one rather than starting another.
 
 `BB.Safety.disarm/2` waits for the disarm command for its `timeout` plus
 five seconds, or for 30 seconds if it has no timeout. A disarm command still
@@ -430,10 +434,15 @@ generated `MyRobot.disarm()`, or a reactive controller's
   controller isn't held up, and is forced the same way. Calling
   `MyRobot.disarm()` directly returns the error instead, or exits if the
   runtime can't be reached.
-- **Disarm command fails, is cancelled, runs out of time, or reports success
-  without flipping state** — the robot is escalated to `:error`, and the
-  disarm callbacks are run so the hardware is made safe however far the
-  command got. By the time a disarm
+- **Disarm command fails, is cancelled, is killed, crashes, runs out of
+  time, or reports success without flipping state** — the robot is escalated
+  to `:error`, and the disarm callbacks are run so the hardware is made safe
+  however far the command got. The runtime does this whenever a disarm
+  command ends with the robot still `:armed`, however it was started and
+  whatever stopped it, so cancelling one from a dashboard or by
+  `BB.Command.cancel/2` doesn't leave the robot armed. `BB.Safety.disarm/2`
+  returns `{:error, {:disarm_command_failed, reason}}`, with `:not_disarmed`
+  as the reason for a command that claimed success. By the time a disarm
   sequence has been started, any partial completion may have left hardware
   in an unsafe state, so the operator must call `force_disarm/1` to
   acknowledge.
@@ -482,7 +491,7 @@ Always design physical systems assuming software may not execute cleanup.
 | What happens if a disarm callback fails? | Robot enters `:error` state |
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |
 | Do disarm callbacks run concurrently? | Yes, with 5 second timeout |
-| Can commands execute while disarming? | No, rejected with `:disarming` error |
+| Can commands execute while disarming? | No, rejected with `:disarming` error, including while a disarm command does its pre-disarm work |
 | Can a running command stop a disarm? | No, the disarm cancels every running command, and doesn't wait for them to stop. It can be held up for at most the `:cancel_timeout` behind another command's `cancel` |
 | Can a command outlive the arming session that authorised it? | No, it is refused as a stale arm epoch |
 | How do I tell whether the robot re-armed while I wasn't looking? | Compare `BB.Safety.epoch/1` against the one you last acted under |

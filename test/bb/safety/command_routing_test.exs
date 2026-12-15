@@ -430,7 +430,7 @@ defmodule BB.Safety.CommandRoutingTest do
 
       assert BB.Safety.state(FailingDisarmRobot) == :error
       assert BB.Safety.in_error?(FailingDisarmRobot)
-      assert log =~ "failed: :motion_to_home_failed"
+      assert log =~ ":motion_to_home_failed"
     end
 
     test "disarm command failure still disarms the hardware" do
@@ -449,7 +449,7 @@ defmodule BB.Safety.CommandRoutingTest do
                  BB.Safety.disarm(FailingDisarmRobot)
       end)
 
-      assert_received :hardware_disarmed
+      assert_receive :hardware_disarmed
       assert BB.Safety.state(FailingDisarmRobot) == :error
     end
 

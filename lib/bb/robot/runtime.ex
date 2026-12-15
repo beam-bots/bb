@@ -522,10 +522,10 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  def handle_call({:execute, command_name, goal, execution_id}, _from, state) do
+  def handle_call({:execute, command_name, goal, execution_id}, {caller, _tag}, state) do
     case Map.fetch(state.commands, command_name) do
       {:ok, command} ->
-        handle_execute_command(command, goal, execution_id, state)
+        handle_execute_command(command, goal, execution_id, caller, state)
 
       :error ->
         {:reply, {:error, {:unknown_command, command_name}}, state}
@@ -615,12 +615,34 @@ defmodule BB.Robot.Runtime do
     next_state = extract_next_state(result, old_state, state.valid_states)
     publish_command_result(state.robot_module, command_info, execution_id, result)
 
+    escalate_unfinished_disarm(state, command_info, result)
+
     state = remove_command_from_tracking(state, execution_id, command_info.category)
     was_last_command = map_size(state.executing_commands) == 0
 
     state = handle_completion_transitions(state, old_state, next_state, was_last_command)
 
     {:noreply, state}
+  end
+
+  # A disarm command that ends with the robot still armed - cancelled, killed,
+  # crashed, or claiming success without disarming - has left the hardware
+  # armed, whoever started it. The robot is latched in :error, which runs the
+  # disarm callbacks, off this process because they can take seconds.
+  defp escalate_unfinished_disarm(state, command_info, result) do
+    if disarm_command?(state, command_info) and BB.Safety.state(state.robot_module) == :armed do
+      Logger.error(
+        "Disarm command #{inspect(command_info.name)} for #{inspect(state.robot_module)} " <>
+          "ended with the robot still armed (#{inspect(result)}), so it is being latched in :error"
+      )
+
+      Task.Supervisor.start_child(
+        BB.Process.via(state.robot_module, BB.TaskSupervisor),
+        BB.Safety.Controller,
+        :transition_to_error,
+        [state.robot_module]
+      )
+    end
   end
 
   defp demonitor_command(command_info) do
@@ -768,14 +790,24 @@ defmodule BB.Robot.Runtime do
 
   # A disarm already running is joined rather than cancelled: cancelling it
   # part-way through its pre-disarm work would leave the hardware armed.
-  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, state) do
+  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, _caller, state) do
     case running_disarm_pid(state) do
       nil -> start_disarm(command, goal, execution_id, state)
       pid -> {:reply, {:ok, pid}, state}
     end
   end
 
-  defp handle_execute_command(command, goal, execution_id, state) do
+  # Once a disarm has started, nothing else may start under the arming it is
+  # ending, except what the disarm command itself starts as its pre-disarm
+  # work, such as moving to a home position.
+  defp handle_execute_command(command, goal, execution_id, caller, state) do
+    case running_disarm_pid(state) do
+      disarm when disarm in [nil, caller] -> admit_command(command, goal, execution_id, state)
+      _disarm -> {:reply, {:error, :disarming}, state}
+    end
+  end
+
+  defp admit_command(command, goal, execution_id, state) do
     category = command.category || :default
     goal = coerce_goal(goal, command.arguments)
     arming = BB.Safety.epoch(state.robot_module)
