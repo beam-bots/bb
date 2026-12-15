@@ -86,7 +86,10 @@ defmodule BB.Command do
   alias BB.Command.ResultCache
   alias BB.Robot.Runtime
 
-  @cancel_timeout 5_000
+  # Below the default `GenServer.call/3` timeout, so a command waiting for the
+  # commands it cancelled can still start within its caller's call to
+  # `BB.Robot.Runtime.execute/3`.
+  @cancel_timeout 3_000
 
   @type execution_id :: reference()
   @type goal :: map()

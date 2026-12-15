@@ -561,10 +561,10 @@ end
 
 When a command with `cancel` starts:
 1. Running commands in the specified categories are told to stop
-2. The new command starts, without waiting for them
-3. Cancelled commands' `result/1` is called and awaiting callers receive whatever it returns
+2. Cancelled commands' `terminate/2` and `result/1` run, and awaiting callers receive whatever `result/1` returns
+3. Once they have all stopped, the new command starts and its caller gets `{:ok, pid}`
 
-A cancelled command that is blocked in a callback and hasn't stopped five seconds later is killed, without its `terminate/2` or `result/1` running.
+Nothing else waits while this happens: the runtime carries on answering other requests. A cancelled command that is blocked in a callback and hasn't stopped three seconds later is killed, without its `terminate/2` or `result/1` running, and the new command then starts. A command waiting to start is turned away with a `BB.Error.State.Preempted` error if another command cancels its category, or the robot is disarmed, first.
 
 The `cancel` option accepts:
 - `:*` - cancels all categories (expanded to all defined categories at compile time)

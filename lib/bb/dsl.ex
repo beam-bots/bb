@@ -1154,7 +1154,7 @@ defmodule BB.Dsl do
         required: false,
         default: [],
         doc:
-          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. Cancelled commands are not waited for, and one blocked in a callback can still be running for up to five seconds after this command starts. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
+          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. This command starts once the cancelled commands have stopped; one blocked in a callback is killed after three seconds. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
       ],
       arm: [
         type: :boolean,

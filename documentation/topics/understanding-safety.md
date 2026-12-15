@@ -385,7 +385,7 @@ runs while the robot is `:disarmed`.
 The disarm doesn't wait for the cancelled commands to stop. They are told to
 stop, and run their `terminate/2` and `result/1` while the disarm goes ahead,
 so a command can't hold the disarm up by blocking or by calling the runtime
-as it stops. One still running five seconds later is killed. Until then it
+as it stops. One still running three seconds later is killed. Until then it
 may still be commanding actuators, so a custom disarm command's pre-disarm
 work can overlap with commands that are stopping.
 

@@ -48,9 +48,11 @@ short-lived processes; call the generated function to start one, then
   `allowed_states` and its category's limit. If it can't start at all,
   `BB.Safety.disarm/2` disarms the hardware directly. Don't rely on a running
   command to hold off a disarm.
-- A cancelled command is told to stop and isn't waited for. Its `terminate/2`
-  and `result/1` run after the command that cancelled it has started, and a
-  command still running five seconds later is killed without them.
+- A command with `cancel` starts once the commands it cancels have stopped,
+  so their `terminate/2` can't land after its first actuator commands. A
+  disarm doesn't wait: their `terminate/2` and `result/1` may run after it
+  has started. A cancelled command still running three seconds later is
+  killed without them.
 
 ## Writing a command
 
