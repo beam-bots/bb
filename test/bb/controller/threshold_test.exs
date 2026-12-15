@@ -2,27 +2,133 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+defmodule BB.Controller.ThresholdTest.Reading do
+  @moduledoc false
+  defstruct [:temperature, :supply]
+
+  use BB.Message,
+    schema: [
+      temperature: [type: {:or, [:float, nil]}, default: nil],
+      supply: [type: :any, default: nil]
+    ]
+end
+
+defmodule BB.Controller.ThresholdTest.OtherReading do
+  @moduledoc false
+  defstruct [:temperature]
+
+  use BB.Message, schema: [temperature: [type: :float, required: true]]
+end
+
+defmodule BB.Controller.ThresholdTest.Unrelated do
+  @moduledoc false
+  defstruct [:count]
+
+  use BB.Message, schema: [count: [type: :integer, required: true]]
+end
+
+defmodule BB.Controller.ThresholdTest.Notify do
+  @moduledoc false
+
+  def triggered(message, context) do
+    pid = :persistent_term.get({__MODULE__, context.robot_module})
+    send(pid, {:triggered, context.controller_name, message.payload})
+  end
+end
+
 defmodule BB.Controller.ThresholdTest do
   use ExUnit.Case, async: true
 
   alias BB.Controller.Action
   alias BB.Controller.Threshold
+  alias BB.Controller.ThresholdTest.{Notify, OtherReading, Reading, Unrelated}
 
-  defmodule TestRobot do
+  defmodule Robot do
     @moduledoc false
+    use BB
 
-    def robot, do: %BB.Robot{}
+    alias BB.Controller.ThresholdTest.{Notify, Reading}
 
-    def disarm(_goal) do
-      send(self(), :disarm_called)
-      {:ok, :disarmed}
+    controllers do
+      controller :hot,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :hot],
+                  field: :temperature,
+                  max: 318.15,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :cold,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :cold],
+                  field: :temperature,
+                  min: 283.15,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :lenient,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :lenient],
+                  field: :temperature,
+                  max: 318.15,
+                  allow_nil?: true,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :band,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :band],
+                  field: :temperature,
+                  min: 283.15,
+                  max: 318.15,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :lenient_supply,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :lenient_supply],
+                  field: [:supply, :voltage],
+                  min: 11.0,
+                  allow_nil?: true,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :slow,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :slow],
+                  field: :temperature,
+                  max: 318.15,
+                  cooldown_ms: :timer.minutes(1),
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :typed,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :typed],
+                  message_types: [Reading],
+                  field: :temperature,
+                  max: 318.15,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :supply,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :supply],
+                  field: [:supply, :voltage],
+                  min: 11.0,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+    end
+
+    topology do
+      link :base do
+      end
     end
   end
 
   describe "init/1 validation" do
     test "raises when neither min nor max is provided" do
       opts = [
-        bb: %{robot: TestRobot, path: [:controller, :test]},
+        bb: %{robot: Robot, path: [:controller, :test]},
         topic: [:sensor, :test],
         field: :value,
         action: Action.command(:disarm),
@@ -37,128 +143,143 @@ defmodule BB.Controller.ThresholdTest do
     end
   end
 
-  describe "threshold checking via handle_info delegation" do
-    defp build_state(field, min, max) do
-      match_fn = fn msg ->
-        value = get_field(msg.payload, field)
-        threshold_exceeded?(value, min, max)
-      end
+  describe "bounds" do
+    setup :start_robot
 
-      %{
-        opts: [
-          bb: %{robot: TestRobot, path: [:controller, :test]},
-          topic: [:sensor, :test],
-          field: field,
-          min: min,
-          max: max,
-          match: match_fn,
-          action: Action.command(:disarm),
-          cooldown_ms: 0
-        ],
-        last_triggered: :never
-      }
+    test "triggers when the reading exceeds max" do
+      publish(:hot, %Reading{temperature: 320.0})
+      assert_receive {:triggered, :hot, %Reading{temperature: 320.0}}
     end
 
-    defp get_field(payload, field) when is_atom(field), do: Map.get(payload, field)
-    defp get_field(payload, path) when is_list(path), do: get_in(payload, path)
-
-    defp threshold_exceeded?(nil, _min, _max), do: false
-
-    defp threshold_exceeded?(value, min, max) do
-      below_min? = if min, do: value < min, else: false
-      above_max? = if max, do: value > max, else: false
-      below_min? or above_max?
+    test "does not trigger when the reading is within max" do
+      publish(:hot, %Reading{temperature: 300.0})
+      refute_triggered(:hot)
     end
 
-    defp build_message(payload) do
-      %BB.Message{
-        monotonic_time: System.monotonic_time(:nanosecond),
-        wall_time: System.system_time(:nanosecond),
-        node: Node.self(),
-        frame_id: :sensor,
-        payload: payload
-      }
+    test "triggers when the reading falls below min" do
+      publish(:cold, %Reading{temperature: 280.0})
+      assert_receive {:triggered, :cold, %Reading{temperature: 280.0}}
     end
 
-    test "triggers when value exceeds max" do
-      state = build_state(:current, nil, 1.0)
-      msg = build_message(%{current: 1.5})
-
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
-
-      assert_received :disarm_called
+    test "does not trigger when the reading is within min" do
+      publish(:cold, %Reading{temperature: 300.0})
+      refute_triggered(:cold)
     end
 
-    test "does not trigger when value is within max" do
-      state = build_state(:current, nil, 1.0)
-      msg = build_message(%{current: 0.5})
+    test "triggers outside either bound of a band, and not inside it" do
+      publish(:band, %Reading{temperature: 280.0})
+      assert_receive {:triggered, :band, %Reading{temperature: 280.0}}
 
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
+      publish(:band, %Reading{temperature: 320.0})
+      assert_receive {:triggered, :band, %Reading{temperature: 320.0}}
 
-      refute_received :disarm_called
+      publish(:band, %Reading{temperature: 300.0})
+      refute_triggered(:band)
     end
 
-    test "triggers when value falls below min" do
-      state = build_state(:temperature, 10.0, nil)
-      msg = build_message(%{temperature: 5.0})
+    test "reads a nested field" do
+      publish(:supply, %Reading{supply: %{voltage: 10.5}})
+      assert_receive {:triggered, :supply, %Reading{supply: %{voltage: 10.5}}}
 
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
+      publish(:supply, %Reading{supply: %{voltage: 12.0}})
+      refute_triggered(:supply)
+    end
+  end
 
-      assert_received :disarm_called
+  describe "a nil reading" do
+    setup :start_robot
+
+    test "triggers by default, because the reading could not be got" do
+      publish(:hot, %Reading{temperature: nil})
+      assert_receive {:triggered, :hot, %Reading{temperature: nil}}
     end
 
-    test "does not trigger when value is within min" do
-      state = build_state(:temperature, 10.0, nil)
-      msg = build_message(%{temperature: 15.0})
-
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
-
-      refute_received :disarm_called
+    test "triggers by default when a parent of a nested field is nil" do
+      publish(:supply, %Reading{supply: nil})
+      assert_receive {:triggered, :supply, %Reading{supply: nil}}
     end
 
-    test "triggers when value is outside both bounds (max)" do
-      state = build_state(:value, 10.0, 90.0)
-      msg = build_message(%{value: 95.0})
-
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
-
-      assert_received :disarm_called
+    test "is ignored with allow_nil?: true" do
+      publish(:lenient, %Reading{temperature: nil})
+      refute_triggered(:lenient)
     end
 
-    test "triggers when value is outside both bounds (min)" do
-      state = build_state(:value, 10.0, 90.0)
-      msg = build_message(%{value: 5.0})
-
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
-
-      assert_received :disarm_called
+    test "is ignored with allow_nil?: true when a parent of a nested field is nil" do
+      publish(:lenient_supply, %Reading{supply: nil})
+      refute_triggered(:lenient_supply)
     end
 
-    test "does not trigger when value is within both bounds" do
-      state = build_state(:value, 10.0, 90.0)
-      msg = build_message(%{value: 50.0})
-
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
-
-      refute_received :disarm_called
+    test "allow_nil?: true still trips on a reading out of range" do
+      publish(:lenient, %Reading{temperature: 320.0})
+      assert_receive {:triggered, :lenient, %Reading{temperature: 320.0}}
     end
 
-    test "supports nested field paths" do
-      state = build_state([:sensor, :current], nil, 1.0)
-      msg = build_message(%{sensor: %{current: 1.5}})
+    test "triggers once per cooldown while readings keep arriving nil" do
+      publish(:slow, %Reading{temperature: nil})
+      assert_receive {:triggered, :slow, %Reading{temperature: nil}}
 
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
+      publish(:slow, %Reading{temperature: nil})
+      refute_triggered(:slow)
 
-      assert_received :disarm_called
+      :sys.replace_state(BB.Process.whereis(Robot, :slow), fn server ->
+        put_in(
+          server.user_state.last_triggered,
+          server.user_state.last_triggered - :timer.minutes(1)
+        )
+      end)
+
+      publish(:slow, %Reading{temperature: nil})
+      assert_receive {:triggered, :slow, %Reading{temperature: nil}}
+    end
+  end
+
+  describe "a message without the field" do
+    setup :start_robot
+
+    test "is ignored, because it is a different kind of message" do
+      publish(:hot, %Unrelated{count: 3})
+      refute_triggered(:hot)
     end
 
-    test "does not trigger when field is nil" do
-      state = build_state(:missing_field, nil, 1.0)
-      msg = build_message(%{other_field: 1.5})
-
-      {:noreply, _new_state} = Threshold.handle_info({:bb, [:sensor, :test], msg}, state)
-
-      refute_received :disarm_called
+    test "is ignored when a nested field is missing" do
+      publish(:supply, %Reading{supply: %{current: 1.0}})
+      refute_triggered(:supply)
     end
+
+    test "is ignored when a nested path runs through something other than a map" do
+      publish(:supply, %Reading{supply: 12})
+      refute_triggered(:supply)
+    end
+  end
+
+  describe "message_types" do
+    setup :start_robot
+
+    test "only receives the listed payload types" do
+      publish(:typed, %OtherReading{temperature: 400.0})
+      refute_triggered(:typed)
+
+      publish(:typed, %Reading{temperature: 400.0})
+      assert_receive {:triggered, :typed, %Reading{temperature: 400.0}}
+    end
+  end
+
+  defp start_robot(_context) do
+    :persistent_term.put({Notify, Robot}, self())
+    on_exit(fn -> :persistent_term.erase({Notify, Robot}) end)
+    start_supervised!(Robot)
+    :ok
+  end
+
+  defp publish(controller, payload) do
+    message =
+      BB.Message.new!(payload.__struct__, controller, Map.to_list(Map.from_struct(payload)))
+
+    BB.publish(Robot, [:sensor, controller], message)
+  end
+
+  defp refute_triggered(controller) do
+    :sys.get_state(BB.Process.whereis(Robot, controller))
+    refute_received {:triggered, ^controller, _}
   end
 end

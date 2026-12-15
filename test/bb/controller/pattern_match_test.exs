@@ -2,6 +2,31 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+defmodule BB.Controller.PatternMatchTest.Proximity do
+  @moduledoc false
+  defstruct [:distance]
+
+  use BB.Message, schema: [distance: [type: :float, required: true]]
+end
+
+defmodule BB.Controller.PatternMatchTest.Contact do
+  @moduledoc false
+  defstruct [:distance]
+
+  use BB.Message, schema: [distance: [type: :float, required: true]]
+end
+
+defmodule BB.Controller.PatternMatchTest.Notify do
+  @moduledoc false
+
+  def too_close?(message), do: message.payload.distance < 0.05
+
+  def triggered(message, context) do
+    pid = :persistent_term.get({__MODULE__, context.robot_module})
+    send(pid, {:triggered, message.payload})
+  end
+end
+
 defmodule BB.Controller.PatternMatchTest do
   use ExUnit.Case, async: true
 
@@ -162,6 +187,58 @@ defmodule BB.Controller.PatternMatchTest do
       {:noreply, new_state} = PatternMatch.handle_info(:some_other_message, state)
 
       assert new_state == state
+    end
+  end
+
+  describe "message_types" do
+    alias BB.Controller.PatternMatchTest.{Contact, Notify, Proximity}
+
+    defmodule Robot do
+      @moduledoc false
+      use BB
+
+      alias BB.Controller.PatternMatchTest.{Notify, Proximity}
+
+      controllers do
+        controller :collision,
+                   {BB.Controller.PatternMatch,
+                    topic: [:sensor, :proximity],
+                    message_types: [Proximity],
+                    match: &Notify.too_close?/1,
+                    cooldown_ms: 0,
+                    action: handle_event(&Notify.triggered/2)}
+      end
+
+      topology do
+        link :base do
+        end
+      end
+    end
+
+    setup do
+      :persistent_term.put({Notify, Robot}, self())
+      on_exit(fn -> :persistent_term.erase({Notify, Robot}) end)
+      start_supervised!(Robot)
+      :ok
+    end
+
+    test "only hands the predicate the listed payload types" do
+      BB.publish(
+        Robot,
+        [:sensor, :proximity],
+        BB.Message.new!(Contact, :proximity, distance: 0.01)
+      )
+
+      :sys.get_state(BB.Process.whereis(Robot, :collision))
+      refute_received {:triggered, _}
+
+      BB.publish(
+        Robot,
+        [:sensor, :proximity],
+        BB.Message.new!(Proximity, :proximity, distance: 0.01)
+      )
+
+      assert_receive {:triggered, %Proximity{distance: 0.01}}
     end
   end
 end

@@ -34,21 +34,45 @@ action: command(:disarm)
 action: command(:move_to, target: :home)
 ```
 
+The command must be defined in the robot's `commands` section. `command(:disarm)`
+calls `MyRobot.Robot.disarm/1`, which only exists if the robot declares a
+`:disarm` command.
+
 ### Callback Action
 
-Calls an arbitrary function with the triggering message and context:
+Calls a function with the triggering message and context:
 
 ```elixir
-action: handle_event(fn msg, ctx ->
-  Logger.warning("Threshold exceeded: #{inspect(msg.payload)}")
-  # ctx contains: robot_module, robot, robot_state, controller_name
-  :ok
-end)
+defmodule MyRobot.Alerts do
+  require Logger
+
+  def threshold_exceeded(msg, ctx) do
+    Logger.warning("[#{ctx.controller_name}] Threshold exceeded: #{inspect(msg.payload)}")
+    :ok
+  end
+end
+```
+
+```elixir
+action: handle_event(&MyRobot.Alerts.threshold_exceeded/2)
 ```
 
 The callback receives:
 - `msg` - The `BB.Message` that triggered the action
-- `ctx` - A `BB.Controller.Action.Context` struct with robot references
+- `ctx` - A `BB.Controller.Action.Context` struct with `robot_module`, `robot`,
+  `robot_state` and `controller_name`
+
+### Functions in the DSL
+
+`handle_event/1` needs a remote capture, such as
+`&MyRobot.Alerts.threshold_exceeded/2`. An anonymous function,
+`handle_event(fn msg, ctx -> ... end)`, fails to compile with "cannot escape
+#Function": `handle_event/1` runs while the robot module compiles, and the
+struct it builds is stored in the module, which can't hold an anonymous
+function. Put the callback in a module of your own and capture it.
+
+A PatternMatch `:match` predicate can be an inline `fn`. It is an option value,
+which the DSL turns into a function on the robot module.
 
 ## Configuration
 
@@ -57,6 +81,7 @@ The callback receives:
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
 | `:topic` | `[atom]` | Yes | PubSub topic path to subscribe to |
+| `:message_types` | `[module]` | No | Payload modules to receive (default: `[]`, every message under the topic) |
 | `:match` | `fn msg -> boolean` | Yes | Predicate that returns true when action should trigger |
 | `:action` | action | Yes | Action to execute (see Actions above) |
 | `:cooldown_ms` | integer | No | Minimum ms between triggers (default: 1000) |
@@ -66,13 +91,40 @@ The callback receives:
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
 | `:topic` | `[atom]` | Yes | PubSub topic path to subscribe to |
+| `:message_types` | `[module]` | No | Payload modules to receive (default: `[]`, every message under the topic) |
 | `:field` | atom or `[atom]` | Yes | Field path to extract from message payload |
 | `:min` | float | One required | Minimum acceptable value |
 | `:max` | float | One required | Maximum acceptable value |
+| `:allow_nil?` | boolean | No | Ignore a `nil` reading (default: `false`) |
 | `:action` | action | Yes | Action to execute when threshold exceeded |
 | `:cooldown_ms` | integer | No | Minimum ms between triggers (default: 1000) |
 
 At least one of `:min` or `:max` must be provided for Threshold.
+
+### Choosing Messages
+
+A controller receives every message published at its `:topic` or beneath it.
+A topic often carries more than one payload type: a servo driver publishes each
+joint's `JointState` and its status message at the same path. Set
+`:message_types` to receive only the payloads you mean to check. A PatternMatch
+predicate that reads a field another payload lacks raises, and crashes the
+controller.
+
+### Missing Readings
+
+A Threshold treats a field that holds `nil` as a reading it couldn't get, such
+as a status message whose read failed, and triggers the action. A threshold
+that can't see its reading can't tell whether the limit has been crossed. Set
+`allow_nil?: true` to ignore `nil` instead.
+
+While readings keep arriving `nil`, the action fires again on the first one
+after each `:cooldown_ms`. A strict threshold on an optional field the hardware
+never reports, such as `BatteryState`'s `percentage` without a fuel gauge,
+triggers for as long as the battery publishes.
+
+A message without the field at all is a different kind of message, and is
+ignored. For a nested `:field`, a `nil` anywhere along the path counts as a
+`nil` reading, and a map that lacks the next key is ignored.
 
 ## Examples
 
@@ -81,17 +133,14 @@ At least one of `:min` or `:max` must be provided for Threshold.
 Disarm the robot if servo current exceeds safe limits:
 
 ```elixir
-defmodule MyRobot.Robot do
-  use BB
-
-  controllers do
-    controller :over_current, {BB.Controller.Threshold,
-      topic: [:sensor, :servo_status],
-      field: :current,
-      max: 1.21,
-      action: command(:disarm)
-    }
-  end
+controllers do
+  controller :over_current, {BB.Controller.Threshold,
+    topic: [:sensor, :dynamixel],
+    message_types: [BB.Servo.Robotis.Message.ServoStatus],
+    field: :current,
+    max: 1.21,
+    action: command(:disarm)
+  }
 end
 ```
 
@@ -103,6 +152,7 @@ React to proximity sensor readings:
 controllers do
   controller :collision, {BB.Controller.PatternMatch,
     topic: [:sensor, :proximity],
+    message_types: [MyRobot.Message.Proximity],
     match: fn msg -> msg.payload.distance < 0.05 end,
     action: command(:disarm)
   }
@@ -115,6 +165,17 @@ Log warnings when temperature is outside safe range. Message values are SI,
 so the temperature is in kelvin, and so are the thresholds: 10 °C to 45 °C.
 
 ```elixir
+defmodule MyRobot.Alerts do
+  require Logger
+
+  def temperature_out_of_range(msg, ctx) do
+    Logger.warning("[#{ctx.controller_name}] Temperature out of range: #{msg.payload.value} K")
+    :ok
+  end
+end
+```
+
+```elixir
 controllers do
   controller :temp_monitor, {BB.Controller.Threshold,
     topic: [:sensor, :temperature],
@@ -122,10 +183,7 @@ controllers do
     min: 283.15,
     max: 318.15,
     cooldown_ms: 5000,
-    action: handle_event(fn msg, ctx ->
-      Logger.warning("[#{ctx.controller_name}] Temperature out of range: #{msg.payload.value} K")
-      :ok
-    end)
+    action: handle_event(&MyRobot.Alerts.temperature_out_of_range/2)
   }
 end
 ```
@@ -157,7 +215,7 @@ The first matching message always triggers immediately (no initial delay).
 
 ## Integration with Commands
 
-Reactive controllers work alongside the command system. When a controller triggers `command(:disarm)`, it's equivalent to calling `MyRobot.Robot.disarm([])` - the command goes through the normal command execution flow with state machine validation.
+Reactive controllers work alongside the command system. When a controller triggers `command(:disarm)`, it's equivalent to calling `MyRobot.Robot.disarm()` - the command goes through the normal command execution flow with state machine validation.
 
 This means:
 - Commands are logged via telemetry

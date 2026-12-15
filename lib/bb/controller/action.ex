@@ -15,7 +15,8 @@ defmodule BB.Controller.Action do
   These functions are imported into the controller entity scope:
 
       controller :over_current, {BB.Controller.Threshold,
-        topic: [:sensor, :servo_status],
+        topic: [:sensor, :dynamixel],
+        message_types: [BB.Servo.Robotis.Message.ServoStatus],
         field: :current,
         max: 1.21,
         action: command(:disarm)
@@ -23,12 +24,28 @@ defmodule BB.Controller.Action do
 
       controller :collision, {BB.Controller.PatternMatch,
         topic: [:sensor, :proximity],
+        message_types: [MyRobot.Message.Proximity],
         match: fn msg -> msg.payload.distance < 0.05 end,
-        action: handle_event(fn msg, ctx ->
-          Logger.warning("Collision detected")
-          :ok
-        end)
+        action: handle_event(&MyRobot.Alerts.collision/2)
       }
+
+  `handle_event/1` needs a remote capture such as `&MyRobot.Alerts.collision/2`,
+  defined in a module of your own:
+
+      defmodule MyRobot.Alerts do
+        require Logger
+
+        def collision(_msg, ctx) do
+          Logger.warning("[\#{ctx.controller_name}] Collision detected")
+        end
+      end
+
+  An anonymous function such as `handle_event(fn msg, ctx -> ... end)` fails to
+  compile with "cannot escape #Function". `handle_event/1` runs while the robot
+  module compiles, and the struct it builds is stored in the module, which can't
+  hold an anonymous function. A `:match` predicate is different: it is an option
+  value, which the DSL turns into a function on the robot module, so an inline
+  `fn` works there.
   """
 
   alias BB.Controller.Action.{Callback, Command, Context}
@@ -89,14 +106,13 @@ defmodule BB.Controller.Action do
   @doc """
   Build a callback action that calls the given function.
 
-  The function receives the triggering message and a context struct.
+  The function receives the triggering message and a context struct. In the
+  DSL it must be a remote capture, because the struct this builds is stored in
+  the robot module, which can't hold an anonymous function.
 
   ## Examples
 
-      handle_event(fn msg, ctx ->
-        Logger.info("Received: \#{inspect(msg)}")
-        :ok
-      end)
+      handle_event(&MyRobot.Alerts.log/2)
   """
   @spec handle_event((BB.Message.t(), Context.t() -> any())) :: Callback.t()
   def handle_event(fun) when is_function(fun, 2), do: %Callback{handler: fun}
