@@ -355,8 +355,19 @@ defmodule BB.Command do
   """
   @spec cancel(pid(), timeout()) :: :ok
   @spec cancel(module(), execution_id() | String.t()) :: :ok | {:error, :not_found}
-  def cancel(pid, timeout) when is_pid(pid) do
-    GenServer.stop(pid, {:shutdown, :cancelled}, timeout)
+  def cancel(pid, timeout) when is_pid(pid), do: stop(pid, {:shutdown, :cancelled}, timeout)
+
+  def cancel(robot_module, execution_id) when is_atom(robot_module) do
+    case whereis(robot_module, execution_id) do
+      :undefined -> {:error, :not_found}
+      pid -> cancel(pid)
+    end
+  end
+
+  @doc false
+  @spec stop(pid(), term(), timeout()) :: :ok
+  def stop(pid, reason, timeout) do
+    GenServer.stop(pid, reason, timeout)
   catch
     :exit, {:timeout, _} ->
       Process.exit(pid, :kill)
@@ -375,13 +386,6 @@ defmodule BB.Command do
     # cancelled.
     :exit, _ ->
       :ok
-  end
-
-  def cancel(robot_module, execution_id) when is_atom(robot_module) do
-    case whereis(robot_module, execution_id) do
-      :undefined -> {:error, :not_found}
-      pid -> cancel(pid)
-    end
   end
 
   @doc """

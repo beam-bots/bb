@@ -268,9 +268,8 @@ defmodule BB.Safety do
     case start_disarm_command(robot_module, command_name) do
       {:ok, pid} ->
         result = BB.Command.await(pid, disarm_await_timeout(robot_module, command_name))
-        outcome = handle_disarm_result(robot_module, command_name, result)
         stop_stuck_disarm_command(pid, result)
-        outcome
+        handle_disarm_result(robot_module, command_name, result)
 
       {:error, reason} ->
         disarm_without_command(robot_module, command_name, reason, opts)
@@ -278,7 +277,8 @@ defmodule BB.Safety do
   end
 
   # A disarm command still running once the wait is over has had its time, and
-  # is likely blocked in a callback. It is killed, so a later disarm starts it
+  # is likely blocked in a callback. It is killed before anything else, so it
+  # can't carry on alongside the disarm callbacks, and a later disarm starts it
   # afresh rather than joining one that is stuck.
   defp stop_stuck_disarm_command(pid, {:error, {:command_failed, :timeout}}),
     do: Process.exit(pid, :kill)

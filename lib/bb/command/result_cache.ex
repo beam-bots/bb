@@ -57,9 +57,10 @@ defmodule BB.Command.ResultCache do
   @doc """
   Fetches and removes a cached result for the given pid.
 
-  Returns `{:ok, result}` if found, `:error` if not cached.
+  Returns `{:ok, result}` if found, `:error` if not cached. Prefer `fetch/1`
+  when more than one caller may be waiting on the same command: once this has
+  taken the result, the others can't get it.
   """
-  @deprecated "Use BB.Command.ResultCache.fetch/1, which leaves the result for other callers"
   @spec fetch_and_delete(pid()) :: {:ok, BB.Command.outcome()} | :error
   def fetch_and_delete(pid) do
     case :ets.take(@table_name, pid) do

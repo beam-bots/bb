@@ -388,7 +388,14 @@ so a command can't hold the disarm up by blocking or by calling the runtime
 as it stops. One still running after the robot's `:cancel_timeout` (3
 seconds by default) is killed. Until then it
 may still be commanding actuators, so a custom disarm command's pre-disarm
-work can overlap with commands that are stopping.
+work can overlap with commands that are stopping, and so can a new arming if
+the robot is re-armed within that time.
+
+A command with an ordinary `cancel` option does wait for the commands it
+cancels to stop, and the runtime can't answer anything else meanwhile. A
+disarm requested then waits behind it, for at most the `:cancel_timeout`. If
+the robot is disarmed directly while the runtime waits, the command is
+refused with `{:error, :safety_state_changed}` rather than started.
 
 While the disarm command runs, another command's `cancel` option can't
 cancel it, and a second disarm waits for it rather than starting another.
@@ -476,7 +483,7 @@ Always design physical systems assuming software may not execute cleanup.
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |
 | Do disarm callbacks run concurrently? | Yes, with 5 second timeout |
 | Can commands execute while disarming? | No, rejected with `:disarming` error |
-| Can a running command stop a disarm? | No, the disarm cancels every running command, and doesn't wait for them to stop |
+| Can a running command stop a disarm? | No, the disarm cancels every running command, and doesn't wait for them to stop. It can be held up for at most the `:cancel_timeout` behind another command's `cancel` |
 | Can a command outlive the arming session that authorised it? | No, it is refused as a stale arm epoch |
 | How do I tell whether the robot re-armed while I wasn't looking? | Compare `BB.Safety.epoch/1` against the one you last acted under |
 | Are robots disarmed on shutdown? | Yes, once, before their hardware processes are stopped |

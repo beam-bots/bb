@@ -49,8 +49,9 @@ short-lived processes; call the generated function to start one, then
   `BB.Safety.disarm/2` disarms the hardware directly. Don't rely on a running
   command to hold off a disarm.
 - A command with `cancel` starts once the commands it cancels have stopped,
-  so their `terminate/2` can't land after its first actuator commands. A
-  disarm doesn't wait: their `terminate/2` and `result/1` may run after it
+  so their `terminate/2` can't land after its first actuator commands. It is
+  refused with `{:error, :safety_state_changed}` if the robot is disarmed or
+  re-armed while they stop. A disarm doesn't wait: their `terminate/2` and `result/1` may run after it
   has started. A cancelled command still running after the robot's
   `:cancel_timeout` (3 seconds by default) is killed without them. Don't call
   the runtime from a command's `terminate/2` or `result/1`: while a `cancel`

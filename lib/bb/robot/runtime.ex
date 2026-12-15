@@ -538,7 +538,7 @@ defmodule BB.Robot.Runtime do
 
   def handle_call(:cancel, _from, state) do
     # Stop the command server - it will notify us via {:command_complete, ...} cast
-    stop_cancelled_command(state, state.current_command_pid)
+    stop_cancelled_command(state, state.current_command_pid, {:shutdown, :cancelled})
     {:reply, :ok, state}
   end
 
@@ -776,7 +776,18 @@ defmodule BB.Robot.Runtime do
   end
 
   defp handle_execute_command(command, goal, execution_id, state) do
-    admit_command(command, goal, execution_id, state)
+    category = command.category || :default
+    goal = coerce_goal(goal, command.arguments)
+    arming = BB.Safety.epoch(state.robot_module)
+
+    with :ok <- check_state_allowed(command, state),
+         state = cancel_categories(command, state),
+         :ok <- check_arming_unchanged(arming, state),
+         :ok <- check_capacity(category, state) do
+      reply_with_started(command, goal, execution_id, state)
+    else
+      {:error, _} = error -> {:reply, error, state}
+    end
   end
 
   defp running_disarm_pid(state) do
@@ -797,19 +808,6 @@ defmodule BB.Robot.Runtime do
 
     case check_state_allowed(command, state) do
       :ok -> reply_with_started(command, goal, execution_id, drop_all_commands(state))
-      {:error, _} = error -> {:reply, error, state}
-    end
-  end
-
-  defp admit_command(command, goal, execution_id, state) do
-    category = command.category || :default
-    goal = coerce_goal(goal, command.arguments)
-
-    with :ok <- check_state_allowed(command, state),
-         state = cancel_categories(command, state),
-         :ok <- check_capacity(category, state) do
-      reply_with_started(command, goal, execution_id, state)
-    else
       {:error, _} = error -> {:reply, error, state}
     end
   end
@@ -894,8 +892,9 @@ defmodule BB.Robot.Runtime do
 
   # The cancelled commands have stopped before the new command starts, so what
   # they do as they stop - sending an actuator a final hold, say - can't land
-  # after its first commands. The runtime waits for them, for at most the
-  # robot's `:cancel_timeout` each, after which they are killed.
+  # after its first commands. They are stopped together, so the runtime waits
+  # at most the robot's `:cancel_timeout` however many there are, after which
+  # any still running are killed.
   defp cancel_categories(%{cancel: []}, state), do: state
 
   defp cancel_categories(%{cancel: categories}, state) do
@@ -904,13 +903,28 @@ defmodule BB.Robot.Runtime do
         info.category in categories and not disarm_command?(state, info)
       end)
 
+    to_stop
+    |> Enum.map(fn {_id, info} ->
+      Task.async(BB.Command, :cancel, [info.pid, state.cancel_timeout])
+    end)
+    |> Task.await_many(:infinity)
+
     Enum.reduce(to_stop, %{state | executing_commands: Map.new(to_keep)}, fn {id, info}, state ->
-      BB.Command.cancel(info.pid, state.cancel_timeout)
       Process.demonitor(info.ref, [:flush])
 
       %{state | category_counts: release_slot(state.category_counts, info.category)}
       |> forget_legacy_command([id])
     end)
+  end
+
+  # The robot can be disarmed directly, and even re-armed, while the runtime
+  # waits for cancelled commands to stop. A command admitted under the old
+  # arming must not start in a new one, or on a disarmed robot.
+  defp check_arming_unchanged(arming, state) do
+    case BB.Safety.epoch(state.robot_module) do
+      ^arming -> :ok
+      _ -> {:error, :safety_state_changed}
+    end
   end
 
   defp check_capacity(category, state) do
@@ -925,10 +939,12 @@ defmodule BB.Robot.Runtime do
   end
 
   # Nothing is waited for: every command is told to stop and forgotten, so none
-  # holds a slot any longer.
+  # holds a slot any longer. They stop with the reason a command gives itself
+  # on the safety transition, so callers see the same outcome whichever
+  # reaches the command first.
   defp drop_all_commands(state) do
     Enum.each(state.executing_commands, fn {_id, info} ->
-      stop_cancelled_command(state, info.pid)
+      stop_cancelled_command(state, info.pid, {:shutdown, :disarmed})
       Process.demonitor(info.ref, [:flush])
     end)
 
@@ -977,12 +993,12 @@ defmodule BB.Robot.Runtime do
   # Stopping runs the command's own callbacks, which can block or call back
   # into the runtime, so when nothing waits for it, it is done off this
   # process.
-  defp stop_cancelled_command(state, pid) do
+  defp stop_cancelled_command(state, pid, reason) do
     Task.Supervisor.start_child(
       BB.Process.via(state.robot_module, BB.TaskSupervisor),
       BB.Command,
-      :cancel,
-      [pid, state.cancel_timeout]
+      :stop,
+      [pid, reason, state.cancel_timeout]
     )
   end
 

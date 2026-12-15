@@ -452,16 +452,16 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
       assert_disarms_through_command(Robot)
       assert BB.Safety.state(Robot) == :disarmed
-      assert_receive {:DOWN, _, :process, ^waiting, _}
-      assert_receive {:DOWN, _, :process, ^humming, _}
+      assert_receive {:DOWN, _, :process, ^waiting, {:shutdown, :disarmed}}
+      assert_receive {:DOWN, _, :process, ^humming, {:shutdown, :disarmed}}
     end
 
-    test "cancels a command that would keep running through the disarm" do
+    test "cancels a command that would keep running through the disarm, as disarmed" do
       command = start_command(Robot.stubborn())
 
       assert_disarms_through_command(Robot)
       assert BB.Safety.state(Robot) == :disarmed
-      assert_receive {:DOWN, _, :process, ^command, _}
+      assert_receive {:DOWN, _, :process, ^command, {:shutdown, :disarmed}}
     end
 
     test "disarms from a state the disarm command doesn't list" do

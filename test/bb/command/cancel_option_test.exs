@@ -80,12 +80,13 @@ end
 defmodule BB.Command.CancelOptionTest do
   @moduledoc """
   A command with `cancel` starts only once the commands it cancels have
-  stopped, and the runtime kills any that take longer than its
-  `:cancel_timeout`.
+  stopped, which they do together, and the runtime kills any that take longer
+  than its `:cancel_timeout`.
   """
   use ExUnit.Case, async: false
 
   alias BB.Robot.Runtime
+  alias BB.Safety.Controller
 
   defmodule Robot do
     @moduledoc false
@@ -95,6 +96,10 @@ defmodule BB.Command.CancelOptionTest do
     alias BB.Command.CancelOptionTest.{Blocks, CallsRuntime, HoldsOnStop, ReportsStart}
 
     commands do
+      category :motion do
+        concurrency_limit 2
+      end
+
       command :arm do
         handler BB.Command.Arm
         allowed_states [:disarmed]
@@ -119,6 +124,16 @@ defmodule BB.Command.CancelOptionTest do
       command :redirect do
         handler ReportsStart
         cancel [:default]
+      end
+
+      command :moving_together do
+        handler HoldsOnStop
+        category :motion
+      end
+
+      command :redirect_motion do
+        handler ReportsStart
+        cancel [:motion]
       end
     end
 
@@ -161,6 +176,32 @@ defmodule BB.Command.CancelOptionTest do
       assert {:ok, redirect} = Task.await(redirecting)
       assert_receive {:started, ^redirect}
     end
+
+    test "stops every command it cancels together" do
+      {:ok, first} = Robot.moving_together()
+      {:ok, second} = Robot.moving_together()
+      redirecting = Task.async(fn -> Robot.redirect_motion() end)
+
+      assert_receive {:stopping, ^first, _running}
+      assert_receive {:stopping, ^second, _running}
+      send(first, :finish)
+      send(second, :finish)
+
+      assert {:ok, redirect} = Task.await(redirecting)
+      assert_receive {:started, ^redirect}
+    end
+
+    test "is refused if the robot is disarmed while it waits" do
+      {:ok, _moving} = Robot.moving()
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, moving, _running}
+
+      :ok = Controller.disarm(Robot, [])
+      send(moving, :finish)
+
+      assert {:error, :safety_state_changed} = Task.await(redirecting)
+      assert BB.Command.list(Robot) == []
+    end
   end
 
   describe "a command that cancels others, with a short cancel timeout" do
@@ -192,7 +233,7 @@ defmodule BB.Command.CancelOptionTest do
     {:current_stacktrace, stacktrace} =
       Robot |> BB.Process.whereis(Runtime) |> Process.info(:current_stacktrace)
 
-    Enum.any?(stacktrace, &match?({BB.Command, :cancel, 2, _location}, &1))
+    Enum.any?(stacktrace, &match?({Task, :await_many, _arity, _location}, &1))
   end
 
   defp start_robot(opts \\ []) do
