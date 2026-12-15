@@ -230,6 +230,25 @@ defmodule BB.Robot.Units do
   end
 
   @doc """
+  Convert a temperature unit to kelvin (float).
+
+  ## Examples
+
+      iex> import BB.Unit
+      iex> BB.Robot.Units.to_kelvin(~u(45 celsius))
+      318.15
+
+      iex> BB.Robot.Units.to_kelvin(Localize.Unit.new!(23.5, "celsius"))
+      296.65
+  """
+  @spec to_kelvin(Localize.Unit.t()) :: float()
+  def to_kelvin(%Localize.Unit{} = unit) do
+    unit
+    |> Localize.Unit.convert!("kelvin")
+    |> extract_float()
+  end
+
+  @doc """
   Convert a duration to whole nanoseconds (integer).
 
   Not SI base seconds like the rest of this module: durations are compared

@@ -54,6 +54,13 @@ attrs)` validates against the payload schema and returns
 `{:ok, %BB.Message{}}`. The first argument is the frame id (an atom naming the
 coordinate frame, conventionally the sensor's own name).
 
+Physical quantities in a payload are SI — metres, radians, kelvin, volts —
+never the hardware's native unit. Schemas carry no units, so subscribers assume
+SI. Convert in the sensor (`BB.Robot.Units` has `to_kelvin/1`, `to_meters/1`
+and friends), and name a field for what it measures (`temperature`), not for
+its unit (`celsius`). Times are the exception: check the field's doc, as the
+actuator messages use integer milliseconds.
+
 For a reading captured before message construction, use `BB.Message.new/4`
 with `:monotonic_time` and `:wall_time` in nanoseconds. Estimator input age and
 input-to-output latency use the envelope's capture time.

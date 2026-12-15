@@ -256,14 +256,14 @@ You can define your own payload types for domain-specific sensor data. Use the `
 defmodule MyApp.Message.Temperature do
   @moduledoc "Temperature reading from a thermal sensor."
 
-  defstruct [:celsius, :sensor_id]
+  defstruct [:temperature, :sensor_id]
 
   use BB.Message,
     schema: [
-      celsius: [
+      temperature: [
         type: :float,
         required: true,
-        doc: "Temperature in degrees Celsius"
+        doc: "Temperature in kelvin"
       ],
       sensor_id: [
         type: :atom,
@@ -273,15 +273,15 @@ defmodule MyApp.Message.Temperature do
     ]
 
   @type t :: %__MODULE__{
-          celsius: float(),
+          temperature: float(),
           sensor_id: atom()
         }
 
   # Custom convenience constructor (in addition to generated new/2)
   @spec new(atom(), atom(), float()) ::
           {:ok, BB.Message.t()} | {:error, term()}
-  def new(frame_id, sensor_id, celsius) do
-    new(frame_id, celsius: celsius, sensor_id: sensor_id)
+  def new(frame_id, sensor_id, temperature) do
+    new(frame_id, temperature: temperature, sensor_id: sensor_id)
   end
 end
 ```
@@ -293,6 +293,18 @@ The `use BB.Message` macro:
 - Implements the `schema/0` callback
 
 Note: Define `defstruct` before `use BB.Message`.
+
+A message's physical quantities are in SI units: metres, radians, kelvin,
+volts. The schema records a field's type but not its unit, so every subscriber
+assumes SI. A subscriber checking the reading against a 45 °C limit converts
+the limit to kelvin first, the way BB converts every `~u(...)` value in the DSL,
+such as a joint limit, before comparing it with a reading. Put a Celsius value
+in the message and that comparison is wrong, and not by a fixed factor either,
+because Celsius and kelvin differ by an offset.
+
+So name the field for what it measures, `temperature` rather than `celsius`,
+and convert at the publisher. Do it in the sensor that reads the hardware, the
+one place that knows which unit the hardware reports.
 
 Use your custom payload in a sensor:
 
@@ -313,9 +325,12 @@ defmodule MyTemperatureSensor do
   @impl BB.Sensor
   def handle_info(:read_temperature, state) do
     celsius = 23.5 + :rand.uniform() * 2
+
+    kelvin = BB.Robot.Units.to_kelvin(Localize.Unit.new!(celsius, "celsius"))
+
     sensor_name = List.last(state.bb.path)
 
-    {:ok, message} = Temperature.new(sensor_name, sensor_name, celsius)
+    {:ok, message} = Temperature.new(sensor_name, sensor_name, kelvin)
     BB.publish(state.bb.robot, [:sensor | state.bb.path], message)
 
     schedule_read()
@@ -328,7 +343,7 @@ defmodule MyTemperatureSensor do
 end
 ```
 
-The random value keeps the example runnable without hardware; replace it with the temperature driver's read call in a real sensor.
+The random value keeps the example runnable without hardware. In a real sensor, replace it with the temperature driver's read call, and keep the conversion to kelvin. `Localize.Unit` is the unit library behind `~u`, and `BB.Robot.Units` turns its values into SI floats, with functions such as `to_kelvin/1` and `to_meters/1`.
 
 The `Spark.Options` schema validates attributes when creating messages. If validation fails, `BB.Message.new/3` returns `{:error, reason}` with details about what went wrong.
 

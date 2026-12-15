@@ -76,6 +76,21 @@ defmodule BB.Robot.UnitsTest do
     end
   end
 
+  describe "to_kelvin/1" do
+    test "converts celsius, which is offset from kelvin rather than scaled" do
+      assert Units.to_kelvin(~u(45 celsius)) == 318.15
+      assert Units.to_kelvin(~u(0 celsius)) == 273.15
+    end
+
+    test "converts fahrenheit" do
+      assert_in_delta Units.to_kelvin(~u(212 fahrenheit)), 373.15, 1.0e-9
+    end
+
+    test "leaves kelvin as it is" do
+      assert Units.to_kelvin(~u(300 kelvin)) == 300.0
+    end
+  end
+
   describe "to_meters_per_second/1" do
     test "converts linear velocity" do
       assert Units.to_meters_per_second(~u(10 meter_per_second)) == 10.0

@@ -179,6 +179,8 @@ end
 
 `BB.Message` wraps payloads with timestamp/frame_id. Payload types use `use BB.Message` with a schema for validation via Spark.Options.
 
+**Payload physical quantities are SI** (metres, radians, kelvin, volts), converted by the publisher. Schemas carry no units, so subscribers depend on it. Known exceptions: times (envelope nanoseconds; actuator `duration`/`time_from_start`/`expected_arrival` in integer milliseconds; `LaserScan` seconds) and `BatteryState` charge/capacity in ampere-hours, following ROS.
+
 **Payload naming conventions** under `BB.Message.Sensor.*` and `BB.Message.Actuator.*`:
 
 - **`*State`** — multi-field snapshot of an identifiable entity's *current condition*. Used when several coupled fields together describe the entity at one moment in time. Examples: `BatteryState`, `JointState`, `PowerState`.
