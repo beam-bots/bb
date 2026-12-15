@@ -10,7 +10,9 @@ defmodule BB.Dsl.StateTransformer do
   - Collects all states defined in the `states` section
   - Adds any of `BB.Dsl.State.built_in/0` the robot didn't define itself
   - Rejects any state shadowing `BB.Dsl.State.reserved_names/0`
-  - Injects `__bb_states__/0` and `__bb_initial_state__/0` functions
+  - Adds the robot's pre-disarm state, rejecting a name that is already taken
+  - Injects `__bb_states__/0`, `__bb_initial_state__/0` and
+    `__bb_pre_disarm_state__/0` functions
   """
   use Spark.Dsl.Transformer
 
@@ -32,14 +34,22 @@ defmodule BB.Dsl.StateTransformer do
   @impl true
   def transform(dsl) do
     user_states = user_states(dsl)
+    states = collect_states(user_states)
+    pre_disarm = State.pre_disarm_name(dsl)
 
-    case Enum.find(user_states, &(&1.name in State.reserved_names())) do
-      nil -> inject_state_functions(dsl, collect_states(user_states))
-      reserved -> {:error, reserved_state_error(dsl, reserved)}
+    cond do
+      reserved = Enum.find(user_states, &(&1.name in State.reserved_names())) ->
+        {:error, reserved_state_error(dsl, reserved)}
+
+      pre_disarm in State.reserved_names() or Enum.any?(states, &(&1.name == pre_disarm)) ->
+        {:error, pre_disarm_taken_error(dsl, pre_disarm)}
+
+      true ->
+        inject_state_functions(dsl, states ++ [State.pre_disarm(pre_disarm)], pre_disarm)
     end
   end
 
-  defp inject_state_functions(dsl, states) do
+  defp inject_state_functions(dsl, states, pre_disarm) do
     initial_state = get_initial_state(dsl)
     state_names = Enum.map(states, & &1.name)
 
@@ -56,8 +66,26 @@ defmodule BB.Dsl.StateTransformer do
 
          @doc false
          def __bb_initial_state__, do: unquote(initial_state)
+
+         @doc false
+         def __bb_pre_disarm_state__, do: unquote(pre_disarm)
        end
      )}
+  end
+
+  defp pre_disarm_taken_error(dsl, name) do
+    DslError.exception(
+      module: Transformer.get_persisted(dsl, :module),
+      path: [:states, :pre_disarm_state],
+      message: """
+      Cannot use #{inspect(name)} as the pre-disarm state: it is already a state.
+
+      The pre-disarm state is the robot's alone: it is in it only while its
+      disarm command runs, and no command can move it there. Pick a name that
+      isn't declared in `states`, built in (#{Enum.map_join(State.built_in_names(), ", ", &inspect/1)})
+      or reserved (#{Enum.map_join(State.reserved_names(), ", ", &inspect/1)}).
+      """
+    )
   end
 
   defp reserved_state_error(dsl, state) do

@@ -19,7 +19,9 @@ defmodule BB.Dsl.State do
             name: nil,
             doc: nil
 
-  alias Spark.Dsl.Entity
+  alias Spark.Dsl.{Entity, Extension}
+
+  @default_pre_disarm_name :preparing_to_disarm
 
   @type t :: %__MODULE__{
           __identifier__: any,
@@ -55,6 +57,35 @@ defmodule BB.Dsl.State do
         doc: "The robot is not armed. Owned by `BB.Safety` rather than the robot's own states."
       }
     ]
+  end
+
+  @doc """
+  The name of the robot's pre-disarm state, from its `states` section's
+  `pre_disarm_state` option.
+
+  The robot is in this state while its disarm command does its pre-disarm
+  work, before it disarms the hardware. Only commands that name it in
+  `allowed_states` can run then; `:*` doesn't include it.
+  """
+  @spec pre_disarm_name(Spark.Dsl.t()) :: atom
+  def pre_disarm_name(dsl),
+    do: Extension.get_opt(dsl, [:states], :pre_disarm_state, @default_pre_disarm_name)
+
+  @doc false
+  @spec default_pre_disarm_name() :: atom
+  def default_pre_disarm_name, do: @default_pre_disarm_name
+
+  @doc """
+  The robot's pre-disarm state, named `name`.
+  """
+  @spec pre_disarm(atom) :: %__MODULE__{}
+  def pre_disarm(name) do
+    %__MODULE__{
+      name: name,
+      doc:
+        "The robot's disarm command is running its pre-disarm work. Only commands " <>
+          "that name this state in `allowed_states` can run."
+    }
   end
 
   @doc """

@@ -70,6 +70,7 @@ defmodule BB.Robot.Runtime do
     :category_counts,
     :category_limits,
     :valid_states,
+    :pre_disarm_state,
     :parameter_store,
     :parameter_store_state,
     :simulation_mode,
@@ -93,6 +94,7 @@ defmodule BB.Robot.Runtime do
           category_counts: %{atom() => non_neg_integer()},
           category_limits: %{atom() => pos_integer()},
           valid_states: [atom()],
+          pre_disarm_state: atom(),
           parameter_store: module() | nil,
           parameter_store_state: term() | nil,
           simulation_mode: simulation_mode(),
@@ -388,7 +390,9 @@ defmodule BB.Robot.Runtime do
 
     # Get initial operational state and valid states from DSL
     initial_state = Info.initial_state(robot_module)
-    valid_states = Info.state_names(robot_module)
+    pre_disarm_state = Info.pre_disarm_state(robot_module)
+    # Only a disarm puts the robot in its pre-disarm state.
+    valid_states = Info.state_names(robot_module) -- [pre_disarm_state]
     category_limits = Info.category_limits(robot_module)
 
     # Internal state tracks operational state (not safety state)
@@ -405,6 +409,7 @@ defmodule BB.Robot.Runtime do
       category_counts: Map.new(Map.keys(category_limits), &{&1, 0}),
       category_limits: category_limits,
       valid_states: valid_states,
+      pre_disarm_state: pre_disarm_state,
       parameter_store: store_module,
       parameter_store_state: store_state,
       simulation_mode: simulation_mode,
@@ -503,6 +508,9 @@ defmodule BB.Robot.Runtime do
       not Map.has_key?(state.executing_commands, execution_id) ->
         {:reply, {:error, :not_executing}, state}
 
+      leaving_pre_disarm_early?(state, state.executing_commands[execution_id]) ->
+        {:reply, {:error, :disarming}, state}
+
       target_state not in state.valid_states ->
         {:reply,
          {:error,
@@ -522,10 +530,10 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  def handle_call({:execute, command_name, goal, execution_id}, {caller, _tag}, state) do
+  def handle_call({:execute, command_name, goal, execution_id}, _from, state) do
     case Map.fetch(state.commands, command_name) do
       {:ok, command} ->
-        handle_execute_command(command, goal, execution_id, caller, state)
+        handle_execute_command(command, goal, execution_id, state)
 
       :error ->
         {:reply, {:error, {:unknown_command, command_name}}, state}
@@ -612,7 +620,7 @@ defmodule BB.Robot.Runtime do
 
     demonitor_command(command_info)
 
-    next_state = extract_next_state(result, old_state, state.valid_states)
+    next_state = next_operational_state(state, command_info, result)
     publish_command_result(state.robot_module, command_info, execution_id, result)
 
     escalate_unfinished_disarm(state, command_info, result)
@@ -623,6 +631,36 @@ defmodule BB.Robot.Runtime do
     state = handle_completion_transitions(state, old_state, next_state, was_last_command)
 
     {:noreply, state}
+  end
+
+  # Only the disarm command takes the robot out of its pre-disarm state: to the
+  # state its result names if the robot is no longer armed, otherwise back to
+  # the state it was in before. A disarm's result doesn't apply once the robot
+  # has been armed again.
+  defp next_operational_state(state, command_info, result) do
+    current = state.operational_state
+
+    cond do
+      disarm_command?(state, command_info) ->
+        resume_state =
+          if current == state.pre_disarm_state, do: command_info.resume_state, else: current
+
+        case BB.Safety.epoch(state.robot_module) do
+          {:ok, _epoch} -> resume_state
+          :error -> extract_next_state(result, resume_state, state.valid_states)
+        end
+
+      current == state.pre_disarm_state ->
+        current
+
+      true ->
+        extract_next_state(result, current, state.valid_states)
+    end
+  end
+
+  defp leaving_pre_disarm_early?(state, command_info) do
+    state.operational_state == state.pre_disarm_state and
+      not disarm_command?(state, command_info)
   end
 
   # A disarm command that ends with the robot still under the arming it was
@@ -795,30 +833,14 @@ defmodule BB.Robot.Runtime do
 
   # A disarm already running is joined rather than cancelled: cancelling it
   # part-way through its pre-disarm work would leave the hardware armed.
-  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, _caller, state) do
+  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, state) do
     case active_disarm(state) do
       nil -> start_disarm(command, goal, execution_id, state)
       disarm -> {:reply, {:ok, disarm.pid}, state}
     end
   end
 
-  # Once a disarm has started, nothing else may start under the arming it is
-  # ending, except the disarm's own pre-disarm work, such as moving to a home
-  # position: commands it runs, the commands those run, and tasks any of them
-  # start.
-  defp handle_execute_command(command, goal, execution_id, caller, state) do
-    case active_disarm(state) do
-      nil ->
-        admit_command(command, goal, execution_id, state)
-
-      disarm ->
-        if disarm_work_caller?(caller, disarm, state),
-          do: admit_command(command, goal, execution_id, state, disarm_work?: true),
-          else: {:reply, {:error, :disarming}, state}
-    end
-  end
-
-  defp admit_command(command, goal, execution_id, state, info \\ []) do
+  defp handle_execute_command(command, goal, execution_id, state) do
     category = command.category || :default
     goal = coerce_goal(goal, command.arguments)
     arming = BB.Safety.epoch(state.robot_module)
@@ -827,7 +849,7 @@ defmodule BB.Robot.Runtime do
          state = cancel_categories(command, state),
          :ok <- check_arming_unchanged(arming, state),
          :ok <- check_capacity(category, state) do
-      reply_with_started(command, goal, execution_id, state, info)
+      reply_with_started(command, goal, execution_id, state, [])
     else
       {:error, _} = error -> {:reply, error, state}
     end
@@ -835,7 +857,7 @@ defmodule BB.Robot.Runtime do
 
   # The disarm command still ending the robot's current arming. One that has
   # disarmed the robot is no longer active, even before its exit reaches the
-  # runtime, so it can't hold up or be joined by what follows a re-arm.
+  # runtime, so it can't be joined by a disarm that follows a re-arm.
   defp active_disarm(state) do
     arming = BB.Safety.epoch(state.robot_module)
 
@@ -846,22 +868,6 @@ defmodule BB.Robot.Runtime do
 
   defp ending_current_arming?(%CommandInfo{ending_arming: {:ok, _} = arming}, arming), do: true
   defp ending_current_arming?(_info, _arming), do: false
-
-  defp disarm_work_caller?(caller, disarm, state) do
-    working = [
-      disarm.pid | for({_id, info} <- state.executing_commands, info.disarm_work?, do: info.pid)
-    ]
-
-    Enum.any?([caller | callers_of(caller)], &(&1 in working))
-  end
-
-  # `Task` records the processes that started a task in `$callers`.
-  defp callers_of(pid) do
-    case Process.info(pid, :dictionary) do
-      {:dictionary, dictionary} -> Keyword.get(dictionary, :"$callers", [])
-      nil -> []
-    end
-  end
 
   defp disarm_command?(state, %CommandInfo{name: name}) do
     match?(%{disarm: true}, Map.get(state.commands, name))
@@ -875,12 +881,40 @@ defmodule BB.Robot.Runtime do
 
     case check_state_allowed(command, state) do
       :ok ->
-        info = [ending_arming: BB.Safety.epoch(state.robot_module)]
-        reply_with_started(command, goal, execution_id, drop_all_commands(state), info)
+        arming = BB.Safety.epoch(state.robot_module)
+        {state, resume_state} = enter_pre_disarm(drop_all_commands(state), arming)
+        info = [ending_arming: arming, resume_state: resume_state]
+
+        case reply_with_started(command, goal, execution_id, state, info) do
+          {:reply, {:ok, _pid}, _state} = reply -> reply
+          {:reply, error, state} -> {:reply, error, leave_pre_disarm(state, resume_state)}
+        end
 
       {:error, _} = error ->
         {:reply, error, state}
     end
+  end
+
+  # While an armed robot's disarm command runs, only commands allowed in its
+  # pre-disarm state can start: the disarm's own work, such as moving to a
+  # home position. A robot that isn't armed has nothing to protect. The state
+  # is entered before the command is tracked, so subscribers never see the
+  # robot pass through `:executing` on the way.
+  defp enter_pre_disarm(state, {:ok, _epoch}) do
+    resume_state = state.operational_state
+    state = set_robot_machine_state(state, state.pre_disarm_state)
+    publish_transition(state, resume_state, state.pre_disarm_state)
+    {state, resume_state}
+  end
+
+  defp enter_pre_disarm(state, :error), do: {state, nil}
+
+  defp leave_pre_disarm(state, nil), do: state
+
+  defp leave_pre_disarm(state, resume_state) do
+    state = set_robot_machine_state(state, resume_state)
+    publish_transition(state, state.pre_disarm_state, resume_state)
+    state
   end
 
   defp reply_with_started(command, goal, execution_id, state, info) do

@@ -10,11 +10,11 @@ defmodule BB.Robot.CommandInfo do
   goes through `BB.Command.list/1`, which reads the robot's registry.
 
   A disarm command records the arming it is ending (`BB.Safety.epoch/1` when
-  it started), and a command started as part of a disarm's pre-disarm work is
-  marked as such.
+  it started) and, if it moved the robot into its pre-disarm state, the state
+  the robot was in before.
   """
 
-  defstruct [:name, :pid, :ref, :category, ending_arming: :error, disarm_work?: false]
+  defstruct [:name, :pid, :ref, :category, :resume_state, ending_arming: :error]
 
   @type t :: %__MODULE__{
           name: atom(),
@@ -22,6 +22,6 @@ defmodule BB.Robot.CommandInfo do
           ref: reference(),
           category: atom(),
           ending_arming: {:ok, BB.Safety.Controller.epoch()} | :error,
-          disarm_work?: boolean()
+          resume_state: atom() | nil
         }
 end

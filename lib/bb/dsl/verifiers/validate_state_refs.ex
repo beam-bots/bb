@@ -7,10 +7,13 @@ defmodule BB.Dsl.Verifiers.ValidateStateRefs do
   Validates that state references in commands are valid.
 
   This verifier checks:
-  - All states in `allowed_states` are defined in the `states` section, or are
-    one of `BB.Dsl.State.built_in/0`
+  - All states in `allowed_states` are defined in the `states` section, are
+    one of `BB.Dsl.State.built_in/0`, or are the pre-disarm state
   - The `initial_state` setting references a defined state
   - Commands using `{BB.Command.SetState, to: state}` reference valid states
+
+  Only a disarm puts the robot in its pre-disarm state, so it isn't a valid
+  `initial_state` or `SetState` target.
   """
 
   use Spark.Dsl.Verifier
@@ -23,9 +26,10 @@ defmodule BB.Dsl.Verifiers.ValidateStateRefs do
   def verify(dsl_state) do
     module = Verifier.get_persisted(dsl_state, :module)
     states = collect_state_names(dsl_state)
+    runnable_states = states ++ [State.pre_disarm_name(dsl_state)]
 
     with :ok <- verify_initial_state(dsl_state, states, module),
-         :ok <- verify_command_allowed_states(dsl_state, states, module) do
+         :ok <- verify_command_allowed_states(dsl_state, runnable_states, module) do
       verify_set_state_targets(dsl_state, states, module)
     end
   end

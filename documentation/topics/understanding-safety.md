@@ -397,16 +397,39 @@ disarm requested then waits behind it, for at most the `:cancel_timeout`. If
 the robot is disarmed directly while the runtime waits, the command is
 refused with `{:error, :safety_state_changed}` rather than started.
 
-While the disarm command runs, the runtime refuses every other command with
-`{:error, :disarming}`, so nothing new starts under the arming it is ending
-and no other command's `cancel` option can cancel it. The exception is the
-disarm command's own pre-disarm work - moving to a home position through
-another command, say: commands it runs, the commands those run in turn, and
-tasks any of them start. These still take a slot in their category, and the
-disarm command holds one in its own, so run them in another category. A
-second disarm waits for the running one rather than starting another. Once
-the robot is disarmed, the disarm command no longer holds anything up, even
-if it hasn't finished.
+While the disarm command runs on an armed robot, the robot is in its
+pre-disarm state, `:preparing_to_disarm` unless the `states` section's
+`pre_disarm_state` option names it otherwise. Only commands that list that
+state in their `allowed_states` can start then, so nothing else starts under
+the arming the disarm is ending, and no other command's `cancel` option can
+cancel it. `:*` doesn't include the pre-disarm state, and no command can move
+the robot into or out of it: only the disarm command does, leaving it for
+`:disarmed` once the robot is disarmed, or for the state the robot was in
+before if it ends without disarming it.
+
+This is how a custom disarm command does pre-disarm work, such as moving to a
+home position through another command:
+
+```elixir
+commands do
+  category :motion
+
+  command :park do
+    handler MyRobot.Park
+    category :motion
+    allowed_states [:idle, :preparing_to_disarm]
+  end
+
+  command :disarm do
+    handler MyRobot.ParkThenDisarm
+    disarm true
+  end
+end
+```
+
+The disarm command holds a slot in its own category, `:default` here, so put
+the commands it runs in another one, such as `:motion`. A second disarm waits
+for the running one rather than starting another.
 
 `BB.Safety.disarm/2` waits for the disarm command for its `timeout` plus
 five seconds, or for 30 seconds if it has no timeout. A disarm command still
@@ -495,7 +518,7 @@ Always design physical systems assuming software may not execute cleanup.
 | What happens if a disarm callback fails? | Robot enters `:error` state |
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |
 | Do disarm callbacks run concurrently? | Yes, with 5 second timeout |
-| Can commands execute while disarming? | No, rejected with `:disarming` error, including while a disarm command does its pre-disarm work, except that work's own commands |
+| Can commands execute while disarming? | No, rejected with `:disarming` error. While a disarm command does its pre-disarm work, only commands allowed in the pre-disarm state can |
 | Can a running command stop a disarm? | No, the disarm cancels every running command, and doesn't wait for them to stop. It can be held up for at most the `:cancel_timeout` behind another command's `cancel` |
 | Can a command outlive the arming session that authorised it? | No, it is refused as a stale arm epoch |
 | How do I tell whether the robot re-armed while I wasn't looking? | Compare `BB.Safety.epoch/1` against the one you last acted under |

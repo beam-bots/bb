@@ -1243,13 +1243,18 @@ defmodule BB.Dsl do
     describe: """
     Custom operational states for the robot.
 
-    The built-in states (`:idle` and `:disarmed`) are always available.
+    The built-in states (`:idle` and `:disarmed`) are always available, as is
+    the robot's pre-disarm state (see `pre_disarm_state`).
     Define additional states here and use commands to transition between
     them. Commands can specify which states they're allowed to run in via
     `allowed_states`.
 
     `:disarming` and `:error` are reserved — they belong to `BB.Safety`, and
     defining a state with either name is a compile error.
+
+    The robot is in its pre-disarm state, named by `pre_disarm_state`, while
+    its disarm command runs, until it disarms the hardware. Only commands that
+    list it in `allowed_states` can run then.
     """,
     entities: [@state],
     schema: [
@@ -1258,6 +1263,13 @@ defmodule BB.Dsl do
         required: false,
         default: :idle,
         doc: "The initial operational state when the robot starts"
+      ],
+      pre_disarm_state: [
+        type: :atom,
+        required: false,
+        default: BB.Dsl.State.default_pre_disarm_name(),
+        doc:
+          "The state the robot is in while its disarm command does its pre-disarm work, such as moving to a home position, before it disarms the hardware. Only commands that list it in `allowed_states` can run then, and `:*` doesn't include it. Put those commands in a category other than the disarm command's, which it occupies. It can't be a state declared here, a built-in state, or a reserved one, and commands can't transition to it."
       ]
     ]
   }

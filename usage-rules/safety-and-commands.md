@@ -48,11 +48,13 @@ short-lived processes; call the generated function to start one, then
   `allowed_states` and its category's limit. If it can't start at all,
   `BB.Safety.disarm/2` disarms the hardware directly. Don't rely on a running
   command to hold off a disarm.
-- While a disarm command runs, every other command is refused with
-  `{:error, :disarming}`. A custom disarm command can still run the robot's
-  other commands as pre-disarm work, from its own process, from the commands
-  it runs, or from tasks any of them start. Put them in a category other
-  than the disarm command's, which it occupies. A disarm command that ends
+- While a disarm command runs, the robot is in its pre-disarm state
+  (`:preparing_to_disarm`, or the `states` section's `pre_disarm_state`), and
+  only commands that list it in `allowed_states` can start. That is how a
+  custom disarm command runs pre-disarm work, such as a `park` command: allow
+  `park` in that state, and put it in a category other than the disarm
+  command's, which it occupies. `:*` doesn't include the pre-disarm state, and
+  no command can move the robot into or out of it. A disarm command that ends
   with the robot still armed - cancelled, killed, or claiming success -
   latches the robot in `:error`.
 - A command with `cancel` starts once the commands it cancels have stopped,

@@ -212,9 +212,9 @@ defmodule BB.Safety do
   The disarm command always runs while the robot is armed. It cancels every
   running command, in every category, and ignores its own `allowed_states`
   and its category's limit. A disarm requested while the disarm command is
-  already running waits for that command rather than starting another, and
-  other commands are refused with `{:error, :disarming}` until it ends,
-  except its own pre-disarm work. If
+  already running waits for that command rather than starting another. While
+  it runs, the robot is in its pre-disarm state, where only commands that
+  list that state in `allowed_states` can start. If
   the command still can't start, for example because the runtime has
   stopped, this function disarms the hardware directly through the safety
   controller, skipping the command's pre-disarm work, rather than leaving the

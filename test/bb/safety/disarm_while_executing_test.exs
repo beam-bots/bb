@@ -210,6 +210,26 @@ defmodule BB.Safety.DisarmWhileExecutingTest.ParksInSteps do
   def result(%{result: result}), do: result
 end
 
+defmodule BB.Safety.DisarmWhileExecutingTest.Leaves do
+  @moduledoc """
+  Tries to take the robot out of whatever state it is in, to `:idle`: while
+  it runs, telling the test how that went, and again as it finishes.
+  """
+  use BB.Command
+
+  alias BB.Safety.DisarmWhileExecutingTest.GatedDisarm
+
+  @impl BB.Command
+  def handle_command(_goal, context, state) do
+    transition = BB.Command.transition_state(context, :idle)
+    send(:persistent_term.get({GatedDisarm, context.robot_module}), {:transition, transition})
+    {:stop, :normal, state}
+  end
+
+  @impl BB.Command
+  def result(_state), do: {:ok, :left, next_state: :idle}
+end
+
 defmodule BB.Safety.DisarmWhileExecutingTest.Reports do
   @moduledoc """
   A disarm callback that tells the test it ran, after waiting for the test's
@@ -377,7 +397,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     use BB
     import BB.Unit
 
-    alias BB.Safety.DisarmWhileExecutingTest.{GatedDisarm, Waits}
+    alias BB.Safety.DisarmWhileExecutingTest.{GatedDisarm, Leaves, Waits}
 
     commands do
       category :background
@@ -401,6 +421,12 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       command :hum do
         handler Waits
         category :background
+      end
+
+      command :leave do
+        handler Leaves
+        category :background
+        allowed_states [:preparing_to_disarm]
       end
     end
 
@@ -474,6 +500,10 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
     alias BB.Safety.DisarmWhileExecutingTest.{Parks, ParksFirst, ParksInSteps}
 
+    states do
+      pre_disarm_state(:parking)
+    end
+
     commands do
       category :motion
       category :steps
@@ -491,11 +521,13 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       command :park do
         handler Parks
         category :motion
+        allowed_states [:idle, :parking]
       end
 
       command :park_in_steps do
         handler ParksInSteps
         category :steps
+        allowed_states [:idle, :parking]
       end
     end
 
@@ -941,14 +973,40 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       end)
 
       assert BB.Safety.state(GatedRobot) == :error
+      :sys.get_state(BB.Process.whereis(GatedRobot, Runtime))
+      assert Runtime.operational_state(GatedRobot) == :idle
     end
 
-    test "refuses other commands, so none can cancel it" do
+    test "can't be ended early by a command allowed in the pre-disarm state" do
       disarming = Task.async(fn -> BB.Safety.disarm(GatedRobot) end)
       assert_receive {:disarm_waiting, disarm}
 
-      assert {:error, :disarming} = GatedRobot.preempt()
-      assert {:error, :disarming} = GatedRobot.hum()
+      {:ok, leave} = GatedRobot.leave()
+      assert_receive {:transition, {:error, :disarming}}
+      ref = Process.monitor(leave)
+      assert_receive {:DOWN, ^ref, :process, ^leave, _}
+      :sys.get_state(BB.Process.whereis(GatedRobot, Runtime))
+
+      assert Runtime.operational_state(GatedRobot) == :preparing_to_disarm
+      assert {:error, %BB.Error.State.NotAllowed{}} = GatedRobot.hum()
+
+      send(disarm, :release)
+      assert :ok = Task.await(disarming)
+      assert Runtime.state(GatedRobot) == :disarmed
+    end
+
+    test "holds the robot in its pre-disarm state, so commands not allowed there can't start or cancel it" do
+      disarming = Task.async(fn -> BB.Safety.disarm(GatedRobot) end)
+      assert_receive {:disarm_waiting, disarm}
+
+      assert Runtime.state(GatedRobot) == :preparing_to_disarm
+
+      assert {:error, %BB.Error.State.NotAllowed{current_state: :preparing_to_disarm}} =
+               GatedRobot.preempt()
+
+      assert {:error, %BB.Error.State.NotAllowed{current_state: :preparing_to_disarm}} =
+               GatedRobot.hum()
+
       send(disarm, :release)
 
       assert :ok = Task.await(disarming)
@@ -1067,6 +1125,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
       assert BB.Safety.state(BrokenDisarmRobot) == :disarmed
       assert log =~ "could not start"
+      assert Runtime.operational_state(BrokenDisarmRobot) == :idle
     end
 
     test "is replaced by a direct disarm when a reactive controller trips" do

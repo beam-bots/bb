@@ -96,6 +96,15 @@ defmodule BB.Dsl.Info do
   end
 
   @doc """
+  Returns the robot's pre-disarm state: the state it is in while its disarm
+  command does its pre-disarm work. See `BB.Dsl.State.pre_disarm_name/1`.
+  """
+  @spec pre_disarm_state(module) :: atom
+  def pre_disarm_state(robot_module) do
+    robot_module.__bb_pre_disarm_state__()
+  end
+
+  @doc """
   Returns the list of defined command categories for the robot module.
 
   Includes the built-in `:default` category plus any custom categories

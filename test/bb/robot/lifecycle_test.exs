@@ -226,9 +226,9 @@ defmodule BB.Robot.LifecycleTest do
       {:ok, cmd} = SimpleArm.disarm()
       BB.Command.await(cmd)
 
-      # Runtime publishes command start transition
+      # Runtime holds the robot in its pre-disarm state while the command runs
       assert_receive {:bb, [:state_machine],
-                      %BB.Message{payload: %Transition{from: :idle, to: :executing}}}
+                      %BB.Message{payload: %Transition{from: :idle, to: :preparing_to_disarm}}}
 
       # Safety.Controller publishes disarm transitions (during command execution)
       assert_receive {:bb, [:state_machine],
@@ -239,7 +239,7 @@ defmodule BB.Robot.LifecycleTest do
 
       # Runtime publishes command completion (to :disarmed due to next_state option)
       assert_receive {:bb, [:state_machine],
-                      %BB.Message{payload: %Transition{from: :executing, to: :disarmed}}}
+                      %BB.Message{payload: %Transition{from: :preparing_to_disarm, to: :disarmed}}}
     end
   end
 end
