@@ -49,7 +49,6 @@ defmodule BB.Robot.Runtime do
   alias BB.Error.State.CommandCrashed
   alias BB.Error.State.Invalid, as: StateInvalidError
   alias BB.Error.State.NotAllowed, as: StateError
-  alias BB.Error.State.Preempted, as: PreemptedError
   alias BB.{Message, PubSub}
   alias BB.Message.Sensor.JointState
   alias BB.Parameter.Changed, as: ParameterChanged
@@ -68,8 +67,6 @@ defmodule BB.Robot.Runtime do
     :operational_state,
     :commands,
     :executing_commands,
-    :stopping_commands,
-    :pending_starts,
     :category_counts,
     :category_limits,
     :valid_states,
@@ -84,18 +81,6 @@ defmodule BB.Robot.Runtime do
     :current_execution_id
   ]
 
-  @typedoc """
-  A command waiting for the commands it cancelled to stop before it starts.
-  It holds a slot in its category, and its caller's reply, until then.
-  """
-  @type pending_start :: %{
-          from: GenServer.from(),
-          command: BB.Dsl.Command.t(),
-          goal: map(),
-          category: atom(),
-          waiting_on: MapSet.t(reference())
-        }
-
   @type robot_state :: :disarmed | :disarming | :idle | :executing | :error | atom()
   @type simulation_mode :: nil | :kinematic | :external
   @type t :: %__MODULE__{
@@ -105,8 +90,6 @@ defmodule BB.Robot.Runtime do
           operational_state: atom(),
           commands: %{atom() => BB.Dsl.Command.t()},
           executing_commands: %{reference() => CommandInfo.t()},
-          stopping_commands: %{reference() => CommandInfo.t()},
-          pending_starts: %{reference() => pending_start()},
           category_counts: %{atom() => non_neg_integer()},
           category_limits: %{atom() => pos_integer()},
           valid_states: [atom()],
@@ -419,15 +402,13 @@ defmodule BB.Robot.Runtime do
       operational_state: initial_state,
       commands: commands,
       executing_commands: %{},
-      stopping_commands: %{},
-      pending_starts: %{},
       category_counts: Map.new(Map.keys(category_limits), &{&1, 0}),
       category_limits: category_limits,
       valid_states: valid_states,
       parameter_store: store_module,
       parameter_store_state: store_state,
       simulation_mode: simulation_mode,
-      cancel_timeout: Keyword.get(opts, :cancel_timeout, 3_000),
+      cancel_timeout: cancel_timeout!(opts),
       # Legacy fields - kept for backwards compatibility
       current_command_pid: nil,
       current_command_ref: nil,
@@ -541,10 +522,10 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  def handle_call({:execute, command_name, goal, execution_id}, from, state) do
+  def handle_call({:execute, command_name, goal, execution_id}, _from, state) do
     case Map.fetch(state.commands, command_name) do
       {:ok, command} ->
-        handle_execute_command(command, goal, execution_id, from, state)
+        handle_execute_command(command, goal, execution_id, state)
 
       :error ->
         {:reply, {:error, {:unknown_command, command_name}}, state}
@@ -731,19 +712,6 @@ defmodule BB.Robot.Runtime do
   end
 
   @impl GenServer
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
-      when is_map_key(state.stopping_commands, ref) do
-    {info, stopping} = Map.pop!(state.stopping_commands, ref)
-
-    state = %{
-      state
-      | stopping_commands: stopping,
-        category_counts: release_slot(state.category_counts, info.category)
-    }
-
-    {:noreply, start_released_commands(state, ref)}
-  end
-
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
     # Find the command with this monitor ref
     case find_command_by_ref(state.executing_commands, ref) do
@@ -800,15 +768,15 @@ defmodule BB.Robot.Runtime do
 
   # A disarm already running is joined rather than cancelled: cancelling it
   # part-way through its pre-disarm work would leave the hardware armed.
-  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, _from, state) do
+  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, state) do
     case running_disarm_pid(state) do
       nil -> start_disarm(command, goal, execution_id, state)
       pid -> {:reply, {:ok, pid}, state}
     end
   end
 
-  defp handle_execute_command(command, goal, execution_id, from, state) do
-    admit_command(command, goal, execution_id, from, state)
+  defp handle_execute_command(command, goal, execution_id, state) do
+    admit_command(command, goal, execution_id, state)
   end
 
   defp running_disarm_pid(state) do
@@ -821,56 +789,26 @@ defmodule BB.Robot.Runtime do
     match?(%{disarm: true}, Map.get(state.commands, name))
   end
 
-  # A disarm must never wait: it stops every running command, whatever its
-  # category, without waiting for them to stop, turns away every command
-  # waiting to start, and takes no notice of category limits.
+  # A disarm must never wait: it tells every running command to stop, whatever
+  # its category, without waiting for them, and takes no notice of category
+  # limits.
   defp start_disarm(command, goal, execution_id, state) do
     goal = coerce_goal(goal, command.arguments)
 
     case check_state_allowed(command, state) do
-      :ok ->
-        state =
-          state
-          |> preempt_pending_starts(command, fn _pending -> true end)
-          |> drop_all_commands()
-
-        reply_with_started(command, goal, execution_id, state)
-
-      {:error, _} = error ->
-        {:reply, error, state}
+      :ok -> reply_with_started(command, goal, execution_id, drop_all_commands(state))
+      {:error, _} = error -> {:reply, error, state}
     end
   end
 
-  # A command that cancels others doesn't start until they have stopped, so
-  # what they do as they stop - sending an actuator a final hold, say - can't
-  # land after its own first commands. The runtime waits for their `:DOWN`
-  # rather than blocking on the stop, and `BB.Command.cancel/1` kills any that
-  # take too long, so the wait is bounded.
-  defp admit_command(command, goal, execution_id, from, state) do
+  defp admit_command(command, goal, execution_id, state) do
     category = command.category || :default
     goal = coerce_goal(goal, command.arguments)
 
     with :ok <- check_state_allowed(command, state),
-         {waiting_on, state} = cancel_for(command, state),
-         :ok <- check_capacity(category, waiting_on, state) do
-      if waiting_on == [] do
-        reply_with_started(command, goal, execution_id, state)
-      else
-        pending = %{
-          from: from,
-          command: command,
-          goal: goal,
-          category: category,
-          waiting_on: MapSet.new(waiting_on, & &1.ref)
-        }
-
-        {:noreply,
-         %{
-           state
-           | pending_starts: Map.put(state.pending_starts, execution_id, pending),
-             category_counts: take_slot(state.category_counts, category)
-         }}
-      end
+         state = cancel_categories(command, state),
+         :ok <- check_capacity(category, state) do
+      reply_with_started(command, goal, execution_id, state)
     else
       {:error, _} = error -> {:reply, error, state}
     end
@@ -886,33 +824,6 @@ defmodule BB.Robot.Runtime do
 
       {:error, _} = error ->
         {:reply, error, state}
-    end
-  end
-
-  defp start_released_commands(state, ref) do
-    Enum.reduce(state.pending_starts, state, fn {execution_id, pending}, state ->
-      waiting_on = MapSet.delete(pending.waiting_on, ref)
-
-      if MapSet.size(waiting_on) == 0 do
-        start_pending(execution_id, pending, state)
-      else
-        put_in(state.pending_starts[execution_id].waiting_on, waiting_on)
-      end
-    end)
-  end
-
-  defp start_pending(execution_id, pending, state) do
-    %{command: command, category: category, goal: goal, from: from} = pending
-    state = %{state | pending_starts: Map.delete(state.pending_starts, execution_id)}
-
-    with :ok <- check_state_allowed(command, state),
-         {:ok, pid} <- start_command_server(state, command, category, goal, execution_id) do
-      GenServer.reply(from, {:ok, pid})
-      track_command(state, command, category, goal, execution_id, pid)
-    else
-      {:error, _} = error ->
-        GenServer.reply(from, error)
-        %{state | category_counts: release_slot(state.category_counts, category)}
     end
   end
 
@@ -981,87 +892,49 @@ defmodule BB.Robot.Runtime do
 
   defp describe_start_failure(reason), do: inspect(reason)
 
-  # Returns the commands this one must wait for: those it cancels now, and
-  # those already stopping in the categories it cancels. A command waiting to
-  # start in one of those categories is turned away, as it would have been
-  # cancelled had it started.
-  defp cancel_for(%{cancel: []}, state), do: {[], state}
+  # The cancelled commands have stopped before the new command starts, so what
+  # they do as they stop - sending an actuator a final hold, say - can't land
+  # after its first commands. The runtime waits for them, for at most the
+  # robot's `:cancel_timeout` each, after which they are killed.
+  defp cancel_categories(%{cancel: []}, state), do: state
 
-  defp cancel_for(%{cancel: categories} = command, state) do
-    in_categories? = &(&1.category in categories)
-    cancels? = &(in_categories?.(&1) and not disarm_command?(state, &1))
+  defp cancel_categories(%{cancel: categories}, state) do
+    {to_stop, to_keep} =
+      Enum.split_with(state.executing_commands, fn {_id, info} ->
+        info.category in categories and not disarm_command?(state, info)
+      end)
 
-    state =
-      state
-      |> preempt_pending_starts(command, in_categories?)
-      |> stop_commands(cancels?)
+    Enum.reduce(to_stop, %{state | executing_commands: Map.new(to_keep)}, fn {id, info}, state ->
+      BB.Command.cancel(info.pid, state.cancel_timeout)
+      Process.demonitor(info.ref, [:flush])
 
-    waiting_on = state.stopping_commands |> Map.values() |> Enum.filter(cancels?)
-    {waiting_on, state}
+      %{state | category_counts: release_slot(state.category_counts, info.category)}
+      |> forget_legacy_command([id])
+    end)
   end
 
-  # The commands being waited for still hold their slots, but this command
-  # takes one of theirs once they have stopped.
-  defp check_capacity(category, waiting_on, state) do
+  defp check_capacity(category, state) do
     current = Map.get(state.category_counts, category, 0)
-    freed = Enum.count(waiting_on, &(&1.category == category))
     limit = Map.get(state.category_limits, category, 1)
 
-    if current - freed < limit do
+    if current < limit do
       :ok
     else
       {:error, CategoryFullError.exception(category: category, limit: limit, current: current)}
     end
   end
 
-  defp preempt_pending_starts(state, preempting_command, preempts?) do
-    {preempted, waiting} =
-      Enum.split_with(state.pending_starts, fn {_id, pending} -> preempts?.(pending) end)
-
-    Enum.reduce(preempted, %{state | pending_starts: Map.new(waiting)}, fn {_id, pending},
-                                                                           state ->
-      error =
-        PreemptedError.exception(
-          preempted_operation: pending.command.name,
-          preempting_operation: preempting_command.name
-        )
-
-      GenServer.reply(pending.from, {:error, error})
-      %{state | category_counts: release_slot(state.category_counts, pending.category)}
-    end)
-  end
-
-  # The stopped commands keep their monitors and their slots until their
-  # `:DOWN` arrives.
-  defp stop_commands(state, stops?) do
-    {to_stop, to_keep} =
-      Enum.split_with(state.executing_commands, fn {_id, info} -> stops?.(info) end)
-
-    Enum.each(to_stop, fn {_id, info} -> stop_cancelled_command(state, info.pid) end)
-
-    stopping =
-      Enum.reduce(to_stop, state.stopping_commands, fn {_id, info}, stopping ->
-        Map.put(stopping, info.ref, info)
-      end)
-
-    %{state | executing_commands: Map.new(to_keep), stopping_commands: stopping}
-    |> forget_legacy_command(Enum.map(to_stop, fn {id, _info} -> id end))
-  end
-
-  # Nothing is waited for: every command is told to stop and forgotten, along
-  # with any already stopping, so none holds a slot any longer.
+  # Nothing is waited for: every command is told to stop and forgotten, so none
+  # holds a slot any longer.
   defp drop_all_commands(state) do
     Enum.each(state.executing_commands, fn {_id, info} ->
       stop_cancelled_command(state, info.pid)
       Process.demonitor(info.ref, [:flush])
     end)
 
-    Enum.each(state.stopping_commands, fn {ref, _info} -> Process.demonitor(ref, [:flush]) end)
-
     %{
       state
       | executing_commands: %{},
-        stopping_commands: %{},
         category_counts:
           Map.new(state.category_counts, fn {category, _count} -> {category, 0} end)
     }
@@ -1082,11 +955,28 @@ defmodule BB.Robot.Runtime do
     end
   end
 
+  # Checked here, because every cancel would crash on a bad value.
+  defp cancel_timeout!(opts) do
+    case Keyword.get(opts, :cancel_timeout, BB.Command.default_cancel_timeout()) do
+      :infinity ->
+        :infinity
+
+      timeout when is_integer(timeout) and timeout > 0 ->
+        timeout
+
+      other ->
+        raise ArgumentError,
+              "expected :cancel_timeout to be a positive integer or :infinity, got: " <>
+                inspect(other)
+    end
+  end
+
   defp take_slot(counts, category), do: Map.update(counts, category, 1, &(&1 + 1))
   defp release_slot(counts, category), do: Map.update(counts, category, 0, &max(&1 - 1, 0))
 
   # Stopping runs the command's own callbacks, which can block or call back
-  # into the runtime, so it is done off this process.
+  # into the runtime, so when nothing waits for it, it is done off this
+  # process.
   defp stop_cancelled_command(state, pid) do
     Task.Supervisor.start_child(
       BB.Process.via(state.robot_module, BB.TaskSupervisor),

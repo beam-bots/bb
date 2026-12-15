@@ -86,8 +86,8 @@ defmodule BB.Command do
   alias BB.Command.ResultCache
   alias BB.Robot.Runtime
 
-  # Below the default `GenServer.call/3` timeout, so a command waiting for the
-  # commands it cancelled can still start within its caller's call to
+  # Below the default `GenServer.call/3` timeout, so a command that cancels
+  # others still gets its answer within its caller's call to
   # `BB.Robot.Runtime.execute/3`.
   @default_cancel_timeout 3_000
 
@@ -335,6 +335,10 @@ defmodule BB.Command do
   @spec cancel(pid()) :: :ok
   def cancel(pid), do: cancel(pid, @default_cancel_timeout)
 
+  @doc false
+  @spec default_cancel_timeout() :: pos_integer()
+  def default_cancel_timeout, do: @default_cancel_timeout
+
   @doc """
   Cancel a running command, by its pid with a timeout, or by its execution id.
 
@@ -355,6 +359,12 @@ defmodule BB.Command do
     GenServer.stop(pid, {:shutdown, :cancelled}, timeout)
   catch
     :exit, {:timeout, _} ->
+      Process.exit(pid, :kill)
+      :ok
+
+    # `:proc_lib.stop/3` raises this rather than timing out when the time runs
+    # out just as the command acknowledges the stop.
+    :error, :timeout_value ->
       Process.exit(pid, :kill)
       :ok
 

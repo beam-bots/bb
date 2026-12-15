@@ -490,6 +490,26 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     end
   end
 
+  describe "BB.Safety.disarm/1, with cancelled commands never killed" do
+    setup do
+      start_supervised!({Robot, cancel_timeout: :infinity})
+      :ok = BB.Safety.arm(Robot)
+      :ok
+    end
+
+    test "isn't held up by a command blocked in a callback" do
+      command = start_command(Robot.blocks())
+
+      assert_disarms_through_command(Robot)
+      assert BB.Safety.state(Robot) == :disarmed
+      assert :ok = BB.Safety.arm(Robot)
+      assert Process.alive?(command)
+
+      send(command, :release)
+      assert_receive {:DOWN, _, :process, ^command, _}
+    end
+  end
+
   describe "BB.Safety.disarm/1, with a short cancel timeout" do
     setup do
       start_supervised!({Robot, cancel_timeout: 1})
@@ -497,13 +517,10 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       :ok
     end
 
-    test "isn't held up by a command blocked in a callback, which is then killed" do
+    test "kills a cancelled command blocked in a callback" do
       command = start_command(Robot.blocks())
 
       assert_disarms_through_command(Robot)
-      assert BB.Safety.state(Robot) == :disarmed
-
-      assert :ok = BB.Safety.arm(Robot)
       assert_receive {:DOWN, _, :process, ^command, :killed}, @disarm_timeout
     end
   end
