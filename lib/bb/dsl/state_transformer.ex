@@ -20,6 +20,11 @@ defmodule BB.Dsl.StateTransformer do
   alias Spark.Dsl.{Extension, Transformer}
   alias Spark.Error.DslError
 
+  # Names that already mean something else wherever a state is named or
+  # reported: `:*` in `allowed_states`, `:armed` and `:executing` in
+  # `BB.Robot.Runtime.state/1`, and the booleans and `nil` everywhere.
+  @meaningful_names [nil, true, false, :*, :armed, :executing]
+
   @doc false
   @impl true
   def after?(BB.Dsl.DefaultNameTransformer), do: true
@@ -43,6 +48,9 @@ defmodule BB.Dsl.StateTransformer do
 
       pre_disarm in State.reserved_names() or Enum.any?(states, &(&1.name == pre_disarm)) ->
         {:error, pre_disarm_taken_error(dsl, pre_disarm)}
+
+      pre_disarm in @meaningful_names ->
+        {:error, pre_disarm_meaningful_error(dsl, pre_disarm)}
 
       true ->
         inject_state_functions(dsl, states ++ [State.pre_disarm(pre_disarm)], pre_disarm)
@@ -84,6 +92,20 @@ defmodule BB.Dsl.StateTransformer do
       disarm command runs, and no command can move it there. Pick a name that
       isn't declared in `states`, built in (#{Enum.map_join(State.built_in_names(), ", ", &inspect/1)})
       or reserved (#{Enum.map_join(State.reserved_names(), ", ", &inspect/1)}).
+      """
+    )
+  end
+
+  defp pre_disarm_meaningful_error(dsl, name) do
+    DslError.exception(
+      module: Transformer.get_persisted(dsl, :module),
+      path: [:states, :pre_disarm_state],
+      message: """
+      Cannot use #{inspect(name)} as the pre-disarm state: it already means something else.
+
+      #{Enum.map_join(@meaningful_names, ", ", &inspect/1)} can't name a state, because
+      commands and code that read the robot's state would take it for something
+      it isn't.
       """
     )
   end

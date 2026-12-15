@@ -403,9 +403,11 @@ pre-disarm state, `:preparing_to_disarm` unless the `states` section's
 state in their `allowed_states` can start then, so nothing else starts under
 the arming the disarm is ending, and no other command's `cancel` option can
 cancel it. `:*` doesn't include the pre-disarm state, and no command can move
-the robot into or out of it: only the disarm command does, leaving it for
-`:disarmed` once the robot is disarmed, or for the state the robot was in
-before if it ends without disarming it.
+the robot into or out of it: only the disarm command does, as it ends. If the
+robot is disarmed by then, it moves to the state the command's result names
+in `next_state` (`:disarmed` for `BB.Command.Disarm`); otherwise it goes back
+to the state it was in before the disarm, once it has been latched in
+`:error` (see below).
 
 This is how a custom disarm command does pre-disarm work, such as moving to a
 home position through another command:
@@ -427,7 +429,8 @@ commands do
 end
 ```
 
-The disarm command holds a slot in its own category, `:default` here, so put
+The disarm command holds a slot in its own category, `:default` here, which
+allows one command at a time unless you raise its `concurrency_limit`, so put
 the commands it runs in another one, such as `:motion`. A second disarm waits
 for the running one rather than starting another.
 

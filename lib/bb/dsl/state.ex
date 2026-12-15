@@ -63,8 +63,9 @@ defmodule BB.Dsl.State do
   The name of the robot's pre-disarm state, from its `states` section's
   `pre_disarm_state` option.
 
-  The robot is in this state while its disarm command does its pre-disarm
-  work, before it disarms the hardware. Only commands that name it in
+  The robot is in this state while its disarm command runs, from when it
+  starts until it ends, so the command can do pre-disarm work such as moving
+  to a home position. Only commands that name it in
   `allowed_states` can run then; `:*` doesn't include it.
   """
   @spec pre_disarm_name(Spark.Dsl.t()) :: atom

@@ -38,8 +38,9 @@ defmodule BB.Command.Disarm do
   `BB.Safety.Controller.disarm/2` directly and flag it with
   `disarm true`. While it runs, the robot is in its pre-disarm state
   (`:preparing_to_disarm` by default), so the commands its pre-disarm work
-  runs must list that state in `allowed_states`, and belong to a category
-  other than the disarm command's own. If the custom
+  runs must list that state in `allowed_states`. The disarm command takes a
+  slot in its own category, so while that category allows one command at a
+  time, they must belong to another. If the custom
   handler ends before reaching the controller - with an error, cancelled,
   killed, or claiming success - the safety system runs the disarm callbacks
   and parks the robot in `:error` — `force_disarm/1` is required to recover.

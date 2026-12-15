@@ -1972,8 +1972,8 @@ them. Commands can specify which states they're allowed to run in via
 `:disarming` and `:error` are reserved — they belong to `BB.Safety`, and
 defining a state with either name is a compile error.
 
-The robot is in its pre-disarm state, named by `pre_disarm_state`, while
-its disarm command runs, until it disarms the hardware. Only commands that
+The robot is in its pre-disarm state, named by `pre_disarm_state`, from
+when its disarm command starts until it ends. Only commands that
 list it in `allowed_states` can run then.
 
 
@@ -1989,7 +1989,7 @@ list it in `allowed_states` can run then.
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`initial_state`](#states-initial_state){: #states-initial_state } | `atom` | `:idle` | The initial operational state when the robot starts |
-| [`pre_disarm_state`](#states-pre_disarm_state){: #states-pre_disarm_state } | `atom` | `:preparing_to_disarm` | The state the robot is in while its disarm command does its pre-disarm work, such as moving to a home position, before it disarms the hardware. Only commands that list it in `allowed_states` can run then, and `:*` doesn't include it. Put those commands in a category other than the disarm command's, which it occupies. It can't be a state declared here, a built-in state, or a reserved one, and commands can't transition to it. |
+| [`pre_disarm_state`](#states-pre_disarm_state){: #states-pre_disarm_state } | `atom` | `:preparing_to_disarm` | The state the robot is in from when its disarm command starts until it ends, so the command can do pre-disarm work such as moving to a home position. Only commands that list it in `allowed_states` can run then, and `:*` doesn't include it. The disarm command takes a slot in its own category, so while that category allows one command at a time, put those commands in another. It can't be a state declared here, a built-in state, or a reserved one, and commands can't transition to it. |
 
 
 

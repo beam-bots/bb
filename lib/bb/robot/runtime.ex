@@ -19,6 +19,9 @@ defmodule BB.Robot.Runtime do
   - `:disarmed` - Robot is not armed, commands restricted
   - `:idle` - Robot is armed and ready for commands
   - `:executing` - A command is currently executing
+  - `:preparing_to_disarm` - The robot's pre-disarm state (named by the
+    `states` section's `pre_disarm_state`): a disarm command is running, and
+    only commands allowed in this state can start
 
   ## State Transitions
 
@@ -26,8 +29,9 @@ defmodule BB.Robot.Runtime do
   :disarmed ──arm──→ :idle
   :idle ──execute──→ :executing
   :executing ──complete──→ :idle
-  :executing ──disarm──→ :disarmed
-  :idle ──disarm──→ :disarmed
+  :idle | :executing ──disarm command starts──→ :preparing_to_disarm
+  :preparing_to_disarm ──disarm command ends, disarmed──→ :disarmed
+  :preparing_to_disarm ──disarm command ends, still armed──→ previous state
   ```
 
   ## Command Execution
@@ -56,6 +60,7 @@ defmodule BB.Robot.Runtime do
   alias BB.Parameter.Type, as: ParameterType
   alias BB.Robot.ParamResolver
   alias BB.Robot.State, as: RobotState
+  alias BB.Safety.Controller, as: SafetyController
   alias BB.StateMachine.Transition
 
   alias BB.Robot.CommandInfo
@@ -237,6 +242,9 @@ defmodule BB.Robot.Runtime do
 
   @doc """
   Transition the robot to a new state.
+
+  Returns `{:error, :disarming}` for a transition into or out of the robot's
+  pre-disarm state, which only a disarm command can make.
   """
   @spec transition(module(), robot_state()) :: {:ok, robot_state()} | {:error, term()}
   def transition(robot_module, new_state) do
@@ -460,16 +468,14 @@ defmodule BB.Robot.Runtime do
   end
 
   @impl GenServer
-  def handle_call({:transition, new_state}, _from, state) do
-    old_state = state.operational_state
+  # Only a disarm command moves the robot into or out of its pre-disarm state.
+  def handle_call({:transition, new_state}, _from, %{pre_disarm_state: pre_disarm} = state)
+      when state.operational_state == pre_disarm or new_state == pre_disarm do
+    {:reply, {:error, :disarming}, state}
+  end
 
-    if old_state != new_state do
-      state = set_robot_machine_state(state, new_state)
-      publish_transition(state, old_state, new_state)
-      {:reply, {:ok, new_state}, state}
-    else
-      {:reply, {:ok, new_state}, state}
-    end
+  def handle_call({:transition, new_state}, _from, state) do
+    {:reply, {:ok, new_state}, move_to(state, new_state)}
   end
 
   def handle_call(:get_robot_state, _from, state) do
@@ -666,9 +672,9 @@ defmodule BB.Robot.Runtime do
   # A disarm command that ends with the robot still under the arming it was
   # ending - cancelled, killed, crashed, or claiming success without
   # disarming - has left the hardware armed, whoever started it. The robot is
-  # latched in :error, which runs the disarm callbacks, off this process
-  # because they can take seconds. A robot re-armed since, even while the
-  # task waits its turn, is left alone.
+  # latched in :error before it leaves its pre-disarm state, so no command
+  # can start in between; the controller replies once latched and runs the
+  # disarm callbacks after.
   defp escalate_unfinished_disarm(state, command_info, result) do
     if disarm_command?(state, command_info) and
          ending_current_arming?(command_info, BB.Safety.epoch(state.robot_module)) do
@@ -679,13 +685,18 @@ defmodule BB.Robot.Runtime do
           "ended with the robot still armed (#{inspect(result)}), so it is being latched in :error"
       )
 
-      Task.Supervisor.start_child(
-        BB.Process.via(state.robot_module, BB.TaskSupervisor),
-        BB.Safety.Controller,
-        :transition_to_error,
-        [state.robot_module, epoch]
-      )
+      latch_unfinished_disarm(state.robot_module, epoch)
     end
+  end
+
+  defp latch_unfinished_disarm(robot_module, epoch) do
+    SafetyController.transition_to_error(robot_module, epoch)
+  catch
+    :exit, reason ->
+      Logger.critical(
+        "Could not latch #{inspect(robot_module)} in :error after an unfinished disarm " <>
+          "command: #{inspect(reason)} - HARDWARE MAY NOT BE SAFE"
+      )
   end
 
   defp demonitor_command(command_info) do
@@ -882,7 +893,8 @@ defmodule BB.Robot.Runtime do
     case check_state_allowed(command, state) do
       :ok ->
         arming = BB.Safety.epoch(state.robot_module)
-        {state, resume_state} = enter_pre_disarm(drop_all_commands(state), arming)
+        resume_state = resume_state(state)
+        state = enter_pre_disarm(drop_all_commands(state), arming)
         info = [ending_arming: arming, resume_state: resume_state]
 
         case reply_with_started(command, goal, execution_id, state, info) do
@@ -895,25 +907,42 @@ defmodule BB.Robot.Runtime do
     end
   end
 
+  # The state a disarm returns the robot to if it ends without disarming. A
+  # robot already in its pre-disarm state is there for a disarm this one is
+  # replacing, so it inherits that disarm's.
+  defp resume_state(%{operational_state: pre_disarm, pre_disarm_state: pre_disarm} = state) do
+    Enum.find_value(state.executing_commands, Info.initial_state(state.robot_module), fn
+      {_id, %CommandInfo{resume_state: resume_state}} when resume_state != nil -> resume_state
+      _other -> nil
+    end)
+  end
+
+  defp resume_state(state), do: state.operational_state
+
   # While an armed robot's disarm command runs, only commands allowed in its
   # pre-disarm state can start: the disarm's own work, such as moving to a
   # home position. A robot that isn't armed has nothing to protect. The state
   # is entered before the command is tracked, so subscribers never see the
   # robot pass through `:executing` on the way.
-  defp enter_pre_disarm(state, {:ok, _epoch}) do
-    resume_state = state.operational_state
-    state = set_robot_machine_state(state, state.pre_disarm_state)
-    publish_transition(state, resume_state, state.pre_disarm_state)
-    {state, resume_state}
-  end
+  defp enter_pre_disarm(state, {:ok, _epoch}), do: move_to(state, state.pre_disarm_state)
+  defp enter_pre_disarm(state, :error), do: state
 
-  defp enter_pre_disarm(state, :error), do: {state, nil}
+  # Every command was dropped when the disarm failed to start, so nothing is
+  # left to hold the robot in its pre-disarm state.
+  defp leave_pre_disarm(
+         %{operational_state: pre_disarm, pre_disarm_state: pre_disarm} = state,
+         resume_state
+       ),
+       do: move_to(state, resume_state)
 
-  defp leave_pre_disarm(state, nil), do: state
+  defp leave_pre_disarm(state, _resume_state), do: state
 
-  defp leave_pre_disarm(state, resume_state) do
-    state = set_robot_machine_state(state, resume_state)
-    publish_transition(state, state.pre_disarm_state, resume_state)
+  defp move_to(%{operational_state: target} = state, target), do: state
+
+  defp move_to(state, target) do
+    from = state.operational_state
+    state = set_robot_machine_state(state, target)
+    publish_transition(state, from, target)
     state
   end
 

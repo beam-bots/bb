@@ -113,6 +113,20 @@ defmodule BB.Dsl.PreDisarmStateTest do
     end
   end
 
+  for name <- [nil, true, :*, :armed, :executing] do
+    test "can't be #{inspect(name)}" do
+      assert_raise Spark.Error.DslError,
+                   ~r/Cannot use #{Regex.escape(inspect(unquote(name)))} as the pre-disarm state: it already means something else/,
+                   fn ->
+                     compile_robot("BB.Dsl.PreDisarmStateTest.Meaningful", """
+                     states do
+                       pre_disarm_state #{inspect(unquote(name))}
+                     end
+                     """)
+                   end
+    end
+  end
+
   test "isn't a valid initial state" do
     output =
       capture_io(:stderr, fn ->

@@ -407,6 +407,11 @@ defmodule BB.Safety.Controller do
   time it runs, the robot may have been disarmed, acknowledged and armed
   again, and the new arming must be left alone. Returns
   `{:error, :arming_ended}` if the robot is no longer armed under `epoch`.
+
+  Returns as soon as the robot is latched, while the disarm callbacks are
+  still running, so the caller can rely on nothing arming or commanding the
+  robot from then on without waiting seconds for the hardware.
+  `transition_to_error/1` called meanwhile waits for the callbacks to finish.
   """
   @spec transition_to_error(module(), epoch()) :: :ok | {:error, :arming_ended | :not_registered}
   def transition_to_error(robot_module, epoch) do
@@ -533,8 +538,19 @@ defmodule BB.Safety.Controller do
 
   def handle_call({:transition_to_error, epoch}, from, state) do
     case lookup(state.robot) do
-      {:armed, ^epoch} -> handle_call(:transition_to_error, from, state)
-      _other -> {:reply, {:error, :arming_ended}, state}
+      {:armed, ^epoch} ->
+        Logger.critical(
+          "Transitioning #{inspect(state.robot)} to :error - " <>
+            "disarm command ended with the robot still armed"
+        )
+
+        latch_error(state.robot, :armed)
+        GenServer.reply(from, :ok)
+        disarm_latched(state, :armed)
+        {:noreply, state}
+
+      _other ->
+        {:reply, {:error, :arming_ended}, state}
     end
   end
 
