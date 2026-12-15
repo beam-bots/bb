@@ -9,7 +9,7 @@ defmodule BB.Controller.ThresholdTest.Reading do
   use BB.Message,
     schema: [
       temperature: [type: {:or, [:float, nil]}, default: nil],
-      supply: [type: {:or, [:map, nil]}, default: nil]
+      supply: [type: :any, default: nil]
     ]
 end
 
@@ -75,6 +75,32 @@ defmodule BB.Controller.ThresholdTest do
                   cooldown_ms: 0,
                   action: handle_event(&Notify.triggered/2)}
 
+      controller :band,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :band],
+                  field: :temperature,
+                  min: 283.15,
+                  max: 318.15,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :lenient_supply,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :lenient_supply],
+                  field: [:supply, :voltage],
+                  min: 11.0,
+                  allow_nil?: true,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :slow,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :slow],
+                  field: :temperature,
+                  max: 318.15,
+                  cooldown_ms: :timer.minutes(1),
+                  action: handle_event(&Notify.triggered/2)}
+
       controller :typed,
                  {BB.Controller.Threshold,
                   topic: [:sensor, :typed],
@@ -99,13 +125,6 @@ defmodule BB.Controller.ThresholdTest do
     end
   end
 
-  setup do
-    :persistent_term.put({Notify, Robot}, self())
-    on_exit(fn -> :persistent_term.erase({Notify, Robot}) end)
-    start_supervised!(Robot)
-    :ok
-  end
-
   describe "init/1 validation" do
     test "raises when neither min nor max is provided" do
       opts = [
@@ -125,6 +144,8 @@ defmodule BB.Controller.ThresholdTest do
   end
 
   describe "bounds" do
+    setup :start_robot
+
     test "triggers when the reading exceeds max" do
       publish(:hot, %Reading{temperature: 320.0})
       assert_receive {:triggered, :hot, %Reading{temperature: 320.0}}
@@ -145,6 +166,17 @@ defmodule BB.Controller.ThresholdTest do
       refute_triggered(:cold)
     end
 
+    test "triggers outside either bound of a band, and not inside it" do
+      publish(:band, %Reading{temperature: 280.0})
+      assert_receive {:triggered, :band, %Reading{temperature: 280.0}}
+
+      publish(:band, %Reading{temperature: 320.0})
+      assert_receive {:triggered, :band, %Reading{temperature: 320.0}}
+
+      publish(:band, %Reading{temperature: 300.0})
+      refute_triggered(:band)
+    end
+
     test "reads a nested field" do
       publish(:supply, %Reading{supply: %{voltage: 10.5}})
       assert_receive {:triggered, :supply, %Reading{supply: %{voltage: 10.5}}}
@@ -155,6 +187,8 @@ defmodule BB.Controller.ThresholdTest do
   end
 
   describe "a nil reading" do
+    setup :start_robot
+
     test "triggers by default, because the reading could not be got" do
       publish(:hot, %Reading{temperature: nil})
       assert_receive {:triggered, :hot, %Reading{temperature: nil}}
@@ -169,9 +203,39 @@ defmodule BB.Controller.ThresholdTest do
       publish(:lenient, %Reading{temperature: nil})
       refute_triggered(:lenient)
     end
+
+    test "is ignored with allow_nil?: true when a parent of a nested field is nil" do
+      publish(:lenient_supply, %Reading{supply: nil})
+      refute_triggered(:lenient_supply)
+    end
+
+    test "allow_nil?: true still trips on a reading out of range" do
+      publish(:lenient, %Reading{temperature: 320.0})
+      assert_receive {:triggered, :lenient, %Reading{temperature: 320.0}}
+    end
+
+    test "triggers once per cooldown while readings keep arriving nil" do
+      publish(:slow, %Reading{temperature: nil})
+      assert_receive {:triggered, :slow, %Reading{temperature: nil}}
+
+      publish(:slow, %Reading{temperature: nil})
+      refute_triggered(:slow)
+
+      :sys.replace_state(BB.Process.whereis(Robot, :slow), fn server ->
+        put_in(
+          server.user_state.last_triggered,
+          server.user_state.last_triggered - :timer.minutes(1)
+        )
+      end)
+
+      publish(:slow, %Reading{temperature: nil})
+      assert_receive {:triggered, :slow, %Reading{temperature: nil}}
+    end
   end
 
   describe "a message without the field" do
+    setup :start_robot
+
     test "is ignored, because it is a different kind of message" do
       publish(:hot, %Unrelated{count: 3})
       refute_triggered(:hot)
@@ -181,9 +245,16 @@ defmodule BB.Controller.ThresholdTest do
       publish(:supply, %Reading{supply: %{current: 1.0}})
       refute_triggered(:supply)
     end
+
+    test "is ignored when a nested path runs through something other than a map" do
+      publish(:supply, %Reading{supply: 12})
+      refute_triggered(:supply)
+    end
   end
 
   describe "message_types" do
+    setup :start_robot
+
     test "only receives the listed payload types" do
       publish(:typed, %OtherReading{temperature: 400.0})
       refute_triggered(:typed)
@@ -191,6 +262,13 @@ defmodule BB.Controller.ThresholdTest do
       publish(:typed, %Reading{temperature: 400.0})
       assert_receive {:triggered, :typed, %Reading{temperature: 400.0}}
     end
+  end
+
+  defp start_robot(_context) do
+    :persistent_term.put({Notify, Robot}, self())
+    on_exit(fn -> :persistent_term.erase({Notify, Robot}) end)
+    start_supervised!(Robot)
+    :ok
   end
 
   defp publish(controller, payload) do

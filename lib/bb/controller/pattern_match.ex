@@ -20,21 +20,12 @@ defmodule BB.Controller.PatternMatch do
 
   ## Example
 
-      defmodule MyRobot.Proximity do
-        def too_close?(message), do: message.payload.distance < 0.05
-      end
-
       controller :collision, {BB.Controller.PatternMatch,
         topic: [:sensor, :proximity],
         message_types: [MyRobot.Message.Proximity],
-        match: &MyRobot.Proximity.too_close?/1,
+        match: fn msg -> msg.payload.distance < 0.05 end,
         action: command(:disarm)
       }
-
-  `:match` must be a remote capture such as `&MyRobot.Proximity.too_close?/1`.
-  The DSL is compiled into the robot module, and an anonymous function can't be
-  stored there, so `fn msg -> ... end` fails to compile with "cannot escape
-  #Function".
 
   The predicate is handed every message published under `:topic`, unless
   `:message_types` narrows it. A topic often carries more than one payload type,
@@ -54,7 +45,7 @@ defmodule BB.Controller.PatternMatch do
       match: [
         type: {:fun, 1},
         required: true,
-        doc: "Predicate taking the message and returning a boolean; a remote capture in the DSL"
+        doc: "Predicate taking the message and returning a boolean"
       ],
       action: [type: :any, required: true, doc: "Action to trigger on match"],
       cooldown_ms: [

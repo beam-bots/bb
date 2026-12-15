@@ -24,12 +24,28 @@ defmodule BB.Controller.Action do
 
       controller :collision, {BB.Controller.PatternMatch,
         topic: [:sensor, :proximity],
-        match: &MyRobot.Proximity.too_close?/1,
-        action: handle_event(&MyRobot.Proximity.log_collision/2)
+        message_types: [MyRobot.Message.Proximity],
+        match: fn msg -> msg.payload.distance < 0.05 end,
+        action: handle_event(&MyRobot.Alerts.collision/2)
       }
 
-  `handle_event/1` takes a remote capture. The DSL is compiled into the robot
-  module, and an anonymous function can't be stored there.
+  `handle_event/1` needs a remote capture such as `&MyRobot.Alerts.collision/2`,
+  defined in a module of your own:
+
+      defmodule MyRobot.Alerts do
+        require Logger
+
+        def collision(_msg, ctx) do
+          Logger.warning("[\#{ctx.controller_name}] Collision detected")
+        end
+      end
+
+  An anonymous function such as `handle_event(fn msg, ctx -> ... end)` fails to
+  compile with "cannot escape #Function". `handle_event/1` runs while the robot
+  module compiles, and the struct it builds is stored in the module, which can't
+  hold an anonymous function. A `:match` predicate is different: it is an option
+  value, which the DSL turns into a function on the robot module, so an inline
+  `fn` works there.
   """
 
   alias BB.Controller.Action.{Callback, Command, Context}
@@ -91,8 +107,8 @@ defmodule BB.Controller.Action do
   Build a callback action that calls the given function.
 
   The function receives the triggering message and a context struct. In the
-  DSL it must be a remote capture, because an anonymous function can't be
-  compiled into the robot module.
+  DSL it must be a remote capture, because the struct this builds is stored in
+  the robot module, which can't hold an anonymous function.
 
   ## Examples
 

@@ -36,11 +36,15 @@ defmodule BB.Controller.Threshold do
   A message whose payload has the field but holds `nil` there, such as a status
   message whose read failed, triggers the action. A threshold that can't see its
   reading can't tell whether the limit has been crossed. Set `allow_nil?: true`
-  to ignore `nil` instead. While a reading stays `nil`, the action repeats once
-  per `:cooldown_ms`, so a field the publisher never fills triggers forever.
+  to ignore `nil` instead. While readings keep arriving `nil`, the action fires
+  again on the first one after each `:cooldown_ms`, so a field the publisher
+  never fills triggers for as long as it publishes.
 
   A message whose payload doesn't have the field at all is a different kind of
   message, and is ignored. `:message_types` makes that explicit.
+
+  For a nested `:field`, a `nil` anywhere along the path counts as a `nil`
+  reading, and a map that lacks the next key is ignored.
   """
 
   use BB.Controller,

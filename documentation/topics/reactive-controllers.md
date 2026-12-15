@@ -34,6 +34,10 @@ action: command(:disarm)
 action: command(:move_to, target: :home)
 ```
 
+The command must be defined in the robot's `commands` section. `command(:disarm)`
+calls `MyRobot.Robot.disarm/1`, which only exists if the robot declares a
+`:disarm` command.
+
 ### Callback Action
 
 Calls a function with the triggering message and context:
@@ -60,11 +64,15 @@ The callback receives:
 
 ### Functions in the DSL
 
-`handle_event/1` and PatternMatch's `:match` take a remote capture, such as
-`&MyRobot.Alerts.threshold_exceeded/2`. The DSL is compiled into the robot
-module, and an anonymous function can't be stored there: `fn msg -> ... end`
-fails to compile with "cannot escape #Function". Put the function in a module
-of its own and capture it.
+`handle_event/1` needs a remote capture, such as
+`&MyRobot.Alerts.threshold_exceeded/2`. An anonymous function,
+`handle_event(fn msg, ctx -> ... end)`, fails to compile with "cannot escape
+#Function": `handle_event/1` runs while the robot module compiles, and the
+struct it builds is stored in the module, which can't hold an anonymous
+function. Put the callback in a module of your own and capture it.
+
+A PatternMatch `:match` predicate can be an inline `fn`. It is an option value,
+which the DSL turns into a function on the robot module.
 
 ## Configuration
 
@@ -74,7 +82,7 @@ of its own and capture it.
 |--------|------|----------|-------------|
 | `:topic` | `[atom]` | Yes | PubSub topic path to subscribe to |
 | `:message_types` | `[module]` | No | Payload modules to receive (default: `[]`, every message under the topic) |
-| `:match` | function capture, arity 1 | Yes | Predicate that returns true when action should trigger |
+| `:match` | `fn msg -> boolean` | Yes | Predicate that returns true when action should trigger |
 | `:action` | action | Yes | Action to execute (see Actions above) |
 | `:cooldown_ms` | integer | No | Minimum ms between triggers (default: 1000) |
 
@@ -109,12 +117,14 @@ as a status message whose read failed, and triggers the action. A threshold
 that can't see its reading can't tell whether the limit has been crossed. Set
 `allow_nil?: true` to ignore `nil` instead.
 
-While the reading stays `nil`, the action repeats once per `:cooldown_ms`. A
-strict threshold on an optional field the hardware never reports, such as
-`BatteryState`'s `percentage` without a fuel gauge, triggers forever.
+While readings keep arriving `nil`, the action fires again on the first one
+after each `:cooldown_ms`. A strict threshold on an optional field the hardware
+never reports, such as `BatteryState`'s `percentage` without a fuel gauge,
+triggers for as long as the battery publishes.
 
 A message without the field at all is a different kind of message, and is
-ignored.
+ignored. For a nested `:field`, a `nil` anywhere along the path counts as a
+`nil` reading, and a map that lacks the next key is ignored.
 
 ## Examples
 
@@ -123,18 +133,14 @@ ignored.
 Disarm the robot if servo current exceeds safe limits:
 
 ```elixir
-defmodule MyRobot.Robot do
-  use BB
-
-  controllers do
-    controller :over_current, {BB.Controller.Threshold,
-      topic: [:sensor, :dynamixel],
-      message_types: [BB.Servo.Robotis.Message.ServoStatus],
-      field: :current,
-      max: 1.21,
-      action: command(:disarm)
-    }
-  end
+controllers do
+  controller :over_current, {BB.Controller.Threshold,
+    topic: [:sensor, :dynamixel],
+    message_types: [BB.Servo.Robotis.Message.ServoStatus],
+    field: :current,
+    max: 1.21,
+    action: command(:disarm)
+  }
 end
 ```
 
@@ -143,17 +149,11 @@ end
 React to proximity sensor readings:
 
 ```elixir
-defmodule MyRobot.Proximity do
-  def too_close?(msg), do: msg.payload.distance < 0.05
-end
-```
-
-```elixir
 controllers do
   controller :collision, {BB.Controller.PatternMatch,
     topic: [:sensor, :proximity],
     message_types: [MyRobot.Message.Proximity],
-    match: &MyRobot.Proximity.too_close?/1,
+    match: fn msg -> msg.payload.distance < 0.05 end,
     action: command(:disarm)
   }
 end
@@ -215,7 +215,7 @@ The first matching message always triggers immediately (no initial delay).
 
 ## Integration with Commands
 
-Reactive controllers work alongside the command system. When a controller triggers `command(:disarm)`, it's equivalent to calling `MyRobot.Robot.disarm(%{})` - the command goes through the normal command execution flow with state machine validation.
+Reactive controllers work alongside the command system. When a controller triggers `command(:disarm)`, it's equivalent to calling `MyRobot.Robot.disarm()` - the command goes through the normal command execution flow with state machine validation.
 
 This means:
 - Commands are logged via telemetry
