@@ -859,12 +859,18 @@ defmodule BB.Robot.Runtime do
 
   defp describe_start_failure(reason), do: inspect(reason)
 
+  # A disarm must never wait for a slot: it stops every running command,
+  # whatever its category, and takes no notice of category limits.
+  defp check_category_or_cancel(%{disarm: true}, _category, state) do
+    {:ok, cancel_commands(state, fn _command -> true end)}
+  end
+
   defp check_category_or_cancel(command, category, state) do
     # First, cancel commands in categories specified by the command's cancel option
     state =
       case command.cancel do
         [] -> state
-        categories -> cancel_commands_in_categories(state, categories)
+        categories -> cancel_commands(state, &(&1.category in categories))
       end
 
     # Now check if there's capacity in the command's own category
@@ -878,12 +884,9 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  defp cancel_commands_in_categories(state, categories) do
-    # Find all commands in the specified categories and terminate them
+  defp cancel_commands(state, cancel?) do
     {to_terminate, to_keep} =
-      Enum.split_with(state.executing_commands, fn {_id, cmd} ->
-        cmd.category in categories
-      end)
+      Enum.split_with(state.executing_commands, fn {_id, cmd} -> cancel?.(cmd) end)
 
     # Nothing to cancel
     if to_terminate == [] do
@@ -1005,6 +1008,10 @@ defmodule BB.Robot.Runtime do
       :disarmed -> check_disarmed_state(command)
     end
   end
+
+  # A disarm must run from any armed state, including a custom one a command
+  # moved the robot into, so its `allowed_states` don't apply while armed.
+  defp check_operational_state(%{disarm: true}, _state), do: :ok
 
   defp check_operational_state(command, state) do
     current_state = state.operational_state

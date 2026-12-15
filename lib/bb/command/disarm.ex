@@ -6,9 +6,11 @@ defmodule BB.Command.Disarm do
   @moduledoc """
   Standard command handler for disarming a robot.
 
-  When executed from the `:idle` state, this command disarms the robot
-  via `BB.Safety.Controller`, which calls all registered `BB.Safety.disarm/1`
-  callbacks to ensure hardware is made safe.
+  This command disarms the robot via `BB.Safety.Controller`, which calls all
+  registered `BB.Safety.disarm/1` callbacks to ensure hardware is made safe.
+  It runs from any armed state: as the robot's disarm command it cancels every
+  running command first, and its `allowed_states` and category limit don't
+  hold it back.
 
   ## Usage
 

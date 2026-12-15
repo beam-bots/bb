@@ -10,8 +10,6 @@ defmodule BB.Safety.DisarmDuringArmTest do
   """
   use ExUnit.Case, async: false
 
-  alias BB.Error.State.NotAllowed
-
   defmodule GatedArmHandler do
     @moduledoc """
     Tells the test process stored under `{__MODULE__, robot}` in
@@ -133,8 +131,9 @@ defmodule BB.Safety.DisarmDuringArmTest do
       assert_receive {:arming, command}, @command_start_timeout
 
       # The robot's disarm command is not allowed while `:disarmed`, so the
-      # request is refused - but it must still stop the arm.
-      assert {:error, %NotAllowed{}} = BB.Safety.disarm(DisarmCommandRobot)
+      # request falls back to the safety controller, which reports the robot
+      # already disarmed - but it must still stop the arm.
+      assert {:error, :already_disarmed} = BB.Safety.disarm(DisarmCommandRobot)
       send(command, :release)
 
       assert {:error, :disarm_requested} = Task.await(arming)

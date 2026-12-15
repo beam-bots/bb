@@ -372,6 +372,19 @@ The built-in `BB.Command.Arm` and `BB.Command.Disarm` are implicitly
 flagged, so robots using them automatically route through the command
 pipeline. Default behaviour is preserved.
 
+### A disarm always runs
+
+A disarm-flagged command is never refused while the robot is armed. When it
+starts, it cancels every running command, in every category, whatever its own
+`cancel` option says. It ignores its category's concurrency limit, and its
+`allowed_states`, so it runs from any armed state, including a custom one a
+command moved the robot into. Its `allowed_states` still decide whether it
+runs while the robot is `:disarmed`.
+
+That holds however the disarm is requested: `BB.Safety.disarm/2`, the
+generated `MyRobot.disarm()`, or a reactive controller's
+`action: command(:disarm)`.
+
 ### Failure semantics
 
 - **Arm command fails before flipping state** — the robot stays
@@ -385,6 +398,12 @@ pipeline. Default behaviour is preserved.
   started after the disarm arm as normal. The command is identified by its
   process, so call `BB.Safety.Controller.arm/1` from the command itself, not
   from a process it starts.
+- **Disarm command can't start** — for example because the runtime has
+  stopped. `BB.Safety.disarm/2` logs an error and disarms the hardware
+  directly through the safety controller, skipping the command's pre-disarm
+  work, rather than leaving the robot armed. A reactive controller's
+  `command(:disarm)` goes through `BB.Safety.disarm/1`, so it is forced the
+  same way. Calling `MyRobot.disarm()` directly returns the error instead.
 - **Disarm command fails before flipping state** — the robot is
   escalated to `:error`. By the time a disarm sequence has been started,
   any partial completion may have left hardware in an unsafe state, so
@@ -436,6 +455,7 @@ Always design physical systems assuming software may not execute cleanup.
 | Can I arm a robot in `:error` state? | No, use `force_disarm/1` first |
 | Do disarm callbacks run concurrently? | Yes, with 5 second timeout |
 | Can commands execute while disarming? | No, rejected with `:disarming` error |
+| Can a running command stop a disarm? | No, the disarm cancels every running command first |
 | Can a command outlive the arming session that authorised it? | No, it is refused as a stale arm epoch |
 | How do I tell whether the robot re-armed while I wasn't looking? | Compare `BB.Safety.epoch/1` against the one you last acted under |
 | Are robots disarmed on shutdown? | Yes, once, before their hardware processes are stopped |

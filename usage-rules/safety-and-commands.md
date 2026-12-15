@@ -43,6 +43,11 @@ short-lived processes; call the generated function to start one, then
   checks. Poking safety directly bypasses them.
 - `allowed_states` gates when a command may run. A command invoked from a
   disallowed state fails with a `BB.Error.State` error rather than executing.
+- The disarm command is the exception. While the robot is armed it always
+  runs: it cancels every running command, in every category, and ignores its
+  `allowed_states` and its category's limit. If it can't start at all,
+  `BB.Safety.disarm/2` disarms the hardware directly. Don't rely on a running
+  command to hold off a disarm.
 
 ## Writing a command
 

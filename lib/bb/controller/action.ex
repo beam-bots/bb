@@ -119,13 +119,26 @@ defmodule BB.Controller.Action do
 
   @doc """
   Execute an action with the given message and context.
+
+  A command action naming the robot's `disarm`-flagged command disarms through
+  `BB.Safety.disarm/1`, so it is forced through even if the command can't
+  start. Its `args` are not used.
   """
   @spec execute(t(), BB.Message.t(), Context.t()) :: any()
   def execute(%Command{command: cmd, args: args}, _message, %Context{robot_module: robot}) do
-    apply(robot, cmd, [Map.new(args)])
+    if disarm_command?(robot, cmd) do
+      BB.Safety.disarm(robot)
+    else
+      apply(robot, cmd, [Map.new(args)])
+    end
   end
 
   def execute(%Callback{handler: fun}, message, %Context{} = context) do
     fun.(message, context)
+  end
+
+  defp disarm_command?(robot, command) do
+    function_exported?(robot, :__bb_disarm_command__, 0) and
+      robot.__bb_disarm_command__() == command
   end
 end

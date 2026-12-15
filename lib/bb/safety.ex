@@ -200,14 +200,22 @@ defmodule BB.Safety do
   failure semantics, an incomplete disarm sequence means hardware may not be
   in a safe state.
 
+  The disarm command always runs while the robot is armed. It cancels every
+  running command, in every category, and ignores its own `allowed_states`
+  and its category's limit. If it still can't start, for example because the
+  runtime has stopped, this function disarms the hardware directly through
+  the safety controller, skipping the command's pre-disarm work, rather than
+  leaving the robot armed.
+
   If no `disarm`-flagged command is defined, this function falls through to
   the safety controller's direct disarm behaviour — the historical default.
 
   ## Options
 
     * `:timeout` - timeout in milliseconds for each disarm callback. Defaults
-      to 5000ms. Only applicable when no `disarm`-flagged command is defined;
-      otherwise the command's own `:timeout` is used.
+      to 5000ms. Used when the safety controller disarms directly: when no
+      `disarm`-flagged command is defined, or when it couldn't start.
+      Otherwise the command's own `:timeout` is used.
 
   Returns `:ok` or `{:error, :already_disarmed | {:disarm_failed, failures} |
   {:disarm_command_failed, reason} | term()}`.
@@ -222,7 +230,7 @@ defmodule BB.Safety do
         # The command may be refused - while an arm command is still running,
         # the robot is `:disarmed` - and must not leave that arm to go ahead.
         Controller.fence_arming(robot_module)
-        route_disarm(robot_module, command_name)
+        route_disarm(robot_module, command_name, opts)
     end
   end
 
@@ -246,15 +254,35 @@ defmodule BB.Safety do
     end
   end
 
-  defp route_disarm(robot_module, command_name) do
-    case Runtime.execute(robot_module, command_name, %{}) do
+  defp route_disarm(robot_module, command_name, opts) do
+    case start_disarm_command(robot_module, command_name) do
       {:ok, pid} ->
         result = BB.Command.await(pid, await_timeout(robot_module, command_name))
         handle_disarm_result(robot_module, command_name, result)
 
-      {:error, _} = error ->
-        error
+      {:error, reason} ->
+        disarm_without_command(robot_module, command_name, reason, opts)
     end
+  end
+
+  defp start_disarm_command(robot_module, command_name) do
+    Runtime.execute(robot_module, command_name, %{})
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  # The disarm command couldn't start, so its pre-disarm work is skipped and
+  # the hardware is disarmed directly: a refused disarm must not leave the
+  # robot armed.
+  defp disarm_without_command(robot_module, command_name, reason, opts) do
+    if Controller.state(robot_module) == :armed do
+      Logger.error(
+        "Disarm command #{inspect(command_name)} for #{inspect(robot_module)} could not " <>
+          "start (#{inspect(reason)}), so the robot is being disarmed directly"
+      )
+    end
+
+    Controller.disarm(robot_module, opts)
   end
 
   defp handle_disarm_result(_robot_module, _command_name, {:ok, _}), do: :ok
