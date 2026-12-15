@@ -76,6 +76,7 @@ defmodule BB.Robot.Runtime do
     :parameter_store,
     :parameter_store_state,
     :simulation_mode,
+    :cancel_timeout,
     # Legacy fields for backwards compatibility during migration
     :current_command_pid,
     :current_command_ref,
@@ -112,6 +113,7 @@ defmodule BB.Robot.Runtime do
           parameter_store: module() | nil,
           parameter_store_state: term() | nil,
           simulation_mode: simulation_mode(),
+          cancel_timeout: timeout(),
           # Legacy fields
           current_command_pid: pid() | nil,
           current_command_ref: reference() | nil,
@@ -425,6 +427,7 @@ defmodule BB.Robot.Runtime do
       parameter_store: store_module,
       parameter_store_state: store_state,
       simulation_mode: simulation_mode,
+      cancel_timeout: Keyword.get(opts, :cancel_timeout, 3_000),
       # Legacy fields - kept for backwards compatibility
       current_command_pid: nil,
       current_command_ref: nil,
@@ -1089,7 +1092,7 @@ defmodule BB.Robot.Runtime do
       BB.Process.via(state.robot_module, BB.TaskSupervisor),
       BB.Command,
       :cancel,
-      [pid]
+      [pid, state.cancel_timeout]
     )
   end
 

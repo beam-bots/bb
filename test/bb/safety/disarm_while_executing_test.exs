@@ -181,9 +181,6 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
   # An upper bound on a reactive controller's disarm finishing, which must happen.
   @disarm_timeout 5_000
 
-  # `BB.Command.cancel/1` kills a command still running after five seconds.
-  @kill_timeout 10_000
-
   defmodule Robot do
     @moduledoc false
     use BB
@@ -491,6 +488,14 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert Runtime.operational_state(Robot) == :disarmed
       refute_received {:DOWN, ^runtime, :process, _, _}
     end
+  end
+
+  describe "BB.Safety.disarm/1, with a short cancel timeout" do
+    setup do
+      start_supervised!({Robot, cancel_timeout: 1})
+      :ok = BB.Safety.arm(Robot)
+      :ok
+    end
 
     test "isn't held up by a command blocked in a callback, which is then killed" do
       command = start_command(Robot.blocks())
@@ -499,7 +504,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert BB.Safety.state(Robot) == :disarmed
 
       assert :ok = BB.Safety.arm(Robot)
-      assert_receive {:DOWN, _, :process, ^command, :killed}, @kill_timeout
+      assert_receive {:DOWN, _, :process, ^command, :killed}, @disarm_timeout
     end
   end
 

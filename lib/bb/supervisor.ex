@@ -107,6 +107,11 @@ defmodule BB.Supervisor do
       actuators are replaced with simulated versions and controllers may be
       omitted.
 
+    * `:cancel_timeout` - How long, in milliseconds, a cancelled command has to
+      stop before it is killed (default `3000`). A command that cancels others
+      starts once they have stopped, so keep this below the 5 second
+      `BB.Robot.Runtime.execute/3` call timeout.
+
   All options are also passed through to sensor, actuator, and controller
   child processes via the `:bb` key in their start options.
   """

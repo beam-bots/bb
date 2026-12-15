@@ -89,7 +89,7 @@ defmodule BB.Command do
   # Below the default `GenServer.call/3` timeout, so a command waiting for the
   # commands it cancelled can still start within its caller's call to
   # `BB.Robot.Runtime.execute/3`.
-  @cancel_timeout 3_000
+  @default_cancel_timeout 3_000
 
   @type execution_id :: reference()
   @type goal :: map()
@@ -326,13 +326,33 @@ defmodule BB.Command do
   normal completion. The command's `terminate/2` still runs, so awaiting callers
   receive whatever `result/1` returns.
 
-  A command that hasn't stopped within #{@cancel_timeout} milliseconds, because
-  it is blocked inside a callback, is killed. Its `terminate/2` and `result/1`
-  don't run then, and awaiting callers get `{:error, {:command_failed, :killed}}`.
+  A command that hasn't stopped within #{@default_cancel_timeout} milliseconds,
+  because it is blocked inside a callback, is killed. Its `terminate/2` and
+  `result/1` don't run then, and awaiting callers get
+  `{:error, {:command_failed, :killed}}`. See `cancel/2` for a different
+  timeout.
   """
   @spec cancel(pid()) :: :ok
-  def cancel(pid) do
-    GenServer.stop(pid, {:shutdown, :cancelled}, @cancel_timeout)
+  def cancel(pid), do: cancel(pid, @default_cancel_timeout)
+
+  @doc """
+  Cancel a running command, by its pid with a timeout, or by its execution id.
+
+  `cancel(pid, timeout)` behaves as `cancel/1`, but kills the command if it
+  hasn't stopped within `timeout` milliseconds, which may be `:infinity`.
+
+  `cancel(robot_module, execution_id)` cancels the command running under that
+  execution id. The execution id is the one reported by `list/1` and carried
+  in the `[:command, name, execution_id]` PubSub path, so a process that did
+  not start the command can still stop it. The encoded form from
+  `encode_execution_id/1` is accepted too, for surfaces that round-trip the id
+  through JSON or markup. It returns `{:error, :not_found}` if no command is
+  running under that id.
+  """
+  @spec cancel(pid(), timeout()) :: :ok
+  @spec cancel(module(), execution_id() | String.t()) :: :ok | {:error, :not_found}
+  def cancel(pid, timeout) when is_pid(pid) do
+    GenServer.stop(pid, {:shutdown, :cancelled}, timeout)
   catch
     :exit, {:timeout, _} ->
       Process.exit(pid, :kill)
@@ -347,18 +367,7 @@ defmodule BB.Command do
       :ok
   end
 
-  @doc """
-  Cancel a running command by its execution id.
-
-  The execution id is the one reported by `list/1` and carried in the
-  `[:command, name, execution_id]` PubSub path, so a process that did not start
-  the command can still stop it. The encoded form from `encode_execution_id/1`
-  is accepted too, for surfaces that round-trip the id through JSON or markup.
-
-  Returns `{:error, :not_found}` if no command is running under that id.
-  """
-  @spec cancel(module(), execution_id() | String.t()) :: :ok | {:error, :not_found}
-  def cancel(robot_module, execution_id) do
+  def cancel(robot_module, execution_id) when is_atom(robot_module) do
     case whereis(robot_module, execution_id) do
       :undefined -> {:error, :not_found}
       pid -> cancel(pid)

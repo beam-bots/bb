@@ -146,65 +146,111 @@ defmodule BB.Command.CancelOptionTest do
 
   setup do
     :persistent_term.put(__MODULE__, self())
-    start_supervised!(Robot)
-    :ok = BB.Safety.arm(Robot)
     :ok
   end
 
-  test "starts only once the command it cancels has stopped" do
-    {:ok, _moving} = Robot.moving()
-    redirecting = Task.async(fn -> Robot.redirect() end)
-    assert_receive {:stopping, moving}
+  describe "a command that cancels others" do
+    setup do
+      start_robot()
+    end
 
-    :sys.get_state(BB.Process.whereis(Robot, Runtime))
-    refute Enum.any?(Runtime.executing_commands(Robot), &(&1.name == :redirect))
+    test "starts only once the command it cancels has stopped" do
+      {:ok, _moving} = Robot.moving()
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, moving}
 
-    send(moving, :finish)
-    assert {:ok, redirect} = Task.await(redirecting)
-    assert_receive {:started, ^redirect}
+      :sys.get_state(BB.Process.whereis(Robot, Runtime))
+      refute Enum.any?(Runtime.executing_commands(Robot), &(&1.name == :redirect))
+
+      send(moving, :finish)
+      assert {:ok, redirect} = Task.await(redirecting)
+      assert_receive {:started, ^redirect}
+    end
+
+    test "answers a command that calls the runtime as it stops" do
+      {:ok, calls_runtime} = Robot.calls_runtime()
+      ref = Process.monitor(calls_runtime)
+
+      assert {:ok, redirect} = Robot.redirect()
+      assert_receive {:started, ^redirect}
+
+      assert_receive {:DOWN, ^ref, :process, ^calls_runtime, reason}
+      refute reason == :killed
+    end
+
+    test "turns away a command waiting to start when another cancels it" do
+      {:ok, _blocked} = Robot.blocked()
+      assert_receive {:blocking, blocked}
+
+      redirecting = start_waiting(fn -> Robot.redirect() end)
+      also_redirecting = start_waiting(fn -> Robot.also_redirect() end)
+
+      assert {:error,
+              %Preempted{preempted_operation: :redirect, preempting_operation: :also_redirect}} =
+               Task.await(redirecting)
+
+      send(blocked, :release)
+      assert {:ok, also_redirect} = Task.await(also_redirecting)
+      assert_receive {:started, ^also_redirect}
+    end
+
+    test "is turned away by a disarm, which doesn't wait" do
+      {:ok, _blocked} = Robot.blocked()
+      assert_receive {:blocking, blocked}
+
+      redirecting = start_waiting(fn -> Robot.redirect() end)
+
+      log = capture_log(fn -> assert :ok = BB.Safety.disarm(Robot) end)
+      refute log =~ "could not start"
+
+      assert {:error, %Preempted{preempted_operation: :redirect, preempting_operation: :disarm}} =
+               Task.await(redirecting)
+
+      assert BB.Safety.state(Robot) == :disarmed
+      send(blocked, :release)
+    end
   end
 
-  test "answers a command that calls the runtime as it stops" do
-    {:ok, calls_runtime} = Robot.calls_runtime()
-    ref = Process.monitor(calls_runtime)
+  describe "a command that cancels one blocked in a callback" do
+    setup do
+      start_robot(cancel_timeout: :infinity)
+    end
 
-    assert {:ok, redirect} = Robot.redirect()
-    assert_receive {:started, ^redirect}
+    test "leaves the runtime answering while it waits" do
+      {:ok, _blocked} = Robot.blocked()
+      assert_receive {:blocking, blocked}
 
-    assert_receive {:DOWN, ^ref, :process, ^calls_runtime, reason}
-    refute reason == :killed
+      redirecting = start_waiting(fn -> Robot.redirect() end)
+
+      assert is_boolean(Runtime.executing?(Robot))
+      refute_received {:started, _}
+
+      send(blocked, :release)
+      assert {:ok, redirect} = Task.await(redirecting)
+      assert_receive {:started, ^redirect}
+    end
   end
 
-  test "turns away a command waiting to start when another cancels it" do
-    {:ok, _blocked} = Robot.blocked()
-    assert_receive {:blocking, blocked}
+  describe "a command that cancels one blocked in a callback, with a short cancel timeout" do
+    setup do
+      start_robot(cancel_timeout: 1)
+    end
 
-    redirecting = start_waiting(fn -> Robot.redirect() end)
-    also_redirecting = start_waiting(fn -> Robot.also_redirect() end)
+    test "starts once the blocked command has been killed" do
+      {:ok, blocked} = Robot.blocked()
+      ref = Process.monitor(blocked)
+      assert_receive {:blocking, ^blocked}
 
-    assert {:error,
-            %Preempted{preempted_operation: :redirect, preempting_operation: :also_redirect}} =
-             Task.await(redirecting)
-
-    send(blocked, :release)
-    assert {:ok, also_redirect} = Task.await(also_redirecting)
-    assert_receive {:started, ^also_redirect}
+      assert {:ok, redirect} = Robot.redirect()
+      assert_receive {:DOWN, ^ref, :process, ^blocked, :killed}
+      assert_receive {:started, ^redirect}
+    end
   end
 
-  test "is turned away by a disarm, which doesn't wait" do
-    {:ok, _blocked} = Robot.blocked()
-    assert_receive {:blocking, blocked}
-
-    redirecting = start_waiting(fn -> Robot.redirect() end)
-
-    log = capture_log(fn -> assert :ok = BB.Safety.disarm(Robot) end)
-    refute log =~ "could not start"
-
-    assert {:error, %Preempted{preempted_operation: :redirect, preempting_operation: :disarm}} =
-             Task.await(redirecting)
-
-    assert BB.Safety.state(Robot) == :disarmed
-    send(blocked, :release)
+  defp start_robot(opts \\ []) do
+    start_supervised!({Robot, opts})
+    :ok = BB.Safety.arm(Robot)
+    :ok
   end
 
   # Starts the call in a task and returns once the runtime has received it.
