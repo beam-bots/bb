@@ -88,6 +88,8 @@ defmodule BB.Safety do
 
   require Logger
 
+  @disarm_command_cap_ms 30_000
+
   # --- API (delegates to Controller) ---
 
   @doc """
@@ -195,17 +197,24 @@ defmodule BB.Safety do
   result. The command is responsible for any pre-disarm work and for flipping
   safety state via `BB.Safety.Controller.disarm/2`. If the command returns
   successfully, the robot is in whatever state the command left it in
-  (typically `:disarmed`). If the command returns an error before the safety
-  state has been flipped, the robot is escalated to `:error` — by the issue's
-  failure semantics, an incomplete disarm sequence means hardware may not be
-  in a safe state.
+  (typically `:disarmed`). If the command returns an error, is cancelled, or
+  reports success, without the safety state having been flipped, the robot is
+  escalated to `:error` — an incomplete disarm sequence means hardware may not
+  be in a safe state — and its disarm callbacks are run on the way. See
+  `BB.Safety.Controller.transition_to_error/1`.
+
+  The wait for the command is bounded by its own `:timeout` plus five seconds,
+  or by #{@disarm_command_cap_ms} ms if it has none. A command still running
+  then is treated as failed, and killed.
 
   The disarm command always runs while the robot is armed. It cancels every
   running command, in every category, and ignores its own `allowed_states`
-  and its category's limit. If it still can't start, for example because the
-  runtime has stopped, this function disarms the hardware directly through
-  the safety controller, skipping the command's pre-disarm work, rather than
-  leaving the robot armed.
+  and its category's limit. A disarm requested while the disarm command is
+  already running waits for that command rather than starting another. If
+  the command still can't start, for example because the runtime has
+  stopped, this function disarms the hardware directly through the safety
+  controller, skipping the command's pre-disarm work, rather than leaving the
+  robot armed.
 
   If no `disarm`-flagged command is defined, this function falls through to
   the safety controller's direct disarm behaviour — the historical default.
@@ -217,7 +226,8 @@ defmodule BB.Safety do
       `disarm`-flagged command is defined, or when it couldn't start.
       Otherwise the command's own `:timeout` is used.
 
-  Returns `:ok` or `{:error, :already_disarmed | {:disarm_failed, failures} |
+  Returns `:ok` or `{:error, :already_disarmed | :already_disarming |
+  :already_in_error | {:disarm_failed, failures} |
   {:disarm_command_failed, reason} | term()}`.
   """
   @spec disarm(module(), keyword()) :: :ok | {:error, term()}
@@ -257,13 +267,23 @@ defmodule BB.Safety do
   defp route_disarm(robot_module, command_name, opts) do
     case start_disarm_command(robot_module, command_name) do
       {:ok, pid} ->
-        result = BB.Command.await(pid, await_timeout(robot_module, command_name))
-        handle_disarm_result(robot_module, command_name, result)
+        result = BB.Command.await(pid, disarm_await_timeout(robot_module, command_name))
+        outcome = handle_disarm_result(robot_module, command_name, result)
+        stop_stuck_disarm_command(pid, result)
+        outcome
 
       {:error, reason} ->
         disarm_without_command(robot_module, command_name, reason, opts)
     end
   end
+
+  # A disarm command still running once the wait is over has had its time, and
+  # is likely blocked in a callback. It is killed, so a later disarm starts it
+  # afresh rather than joining one that is stuck.
+  defp stop_stuck_disarm_command(pid, {:error, {:command_failed, :timeout}}),
+    do: Process.exit(pid, :kill)
+
+  defp stop_stuck_disarm_command(_pid, _result), do: :ok
 
   defp start_disarm_command(robot_module, command_name) do
     Runtime.execute(robot_module, command_name, %{})
@@ -285,24 +305,56 @@ defmodule BB.Safety do
     Controller.disarm(robot_module, opts)
   end
 
-  defp handle_disarm_result(_robot_module, _command_name, {:ok, _}), do: :ok
-  defp handle_disarm_result(_robot_module, _command_name, {:ok, _, _opts}), do: :ok
+  defp handle_disarm_result(robot_module, command_name, result) do
+    handle_disarm_result(result, Controller.state(robot_module), robot_module, command_name)
+  end
 
-  defp handle_disarm_result(robot_module, command_name, {:error, reason}) do
-    case Controller.state(robot_module) do
-      state when state in [:armed, :disarming] ->
-        Logger.error(
-          "Disarm command #{inspect(command_name)} for #{inspect(robot_module)} failed: " <>
-            inspect(reason)
-        )
+  # A command that reports success while the robot is still armed has not
+  # disarmed it, whatever it says.
+  defp handle_disarm_result({:ok, _}, :armed, robot_module, command_name),
+    do: escalate_disarm_failure(robot_module, command_name, :still_armed)
 
-        # Disarm command failed before safety state reached a terminal value —
-        # park the robot in :error so the operator has to acknowledge it.
-        :ok = Controller.transition_to_error(robot_module)
-        {:error, {:disarm_command_failed, reason}}
+  defp handle_disarm_result({:ok, _, _}, :armed, robot_module, command_name),
+    do: escalate_disarm_failure(robot_module, command_name, :still_armed)
 
-      _ ->
-        {:error, reason}
+  defp handle_disarm_result({:ok, _}, _state, _robot_module, _command_name), do: :ok
+  defp handle_disarm_result({:ok, _, _}, _state, _robot_module, _command_name), do: :ok
+
+  defp handle_disarm_result({:error, reason}, state, robot_module, command_name)
+       when state in [:armed, :disarming],
+       do: escalate_disarm_failure(robot_module, command_name, reason)
+
+  defp handle_disarm_result({:error, reason}, _state, _robot_module, _command_name),
+    do: {:error, reason}
+
+  # The disarm command didn't get the robot to a terminal safety state, so it
+  # is parked in :error for the operator to acknowledge. The safety controller
+  # runs the disarm callbacks as it does, and declines if a disarm already in
+  # progress left the robot :disarmed.
+  defp escalate_disarm_failure(robot_module, command_name, reason) do
+    Logger.error(
+      "Disarm command #{inspect(command_name)} for #{inspect(robot_module)} failed: " <>
+        inspect(reason)
+    )
+
+    transition_to_error(robot_module)
+    {:error, {:disarm_command_failed, reason}}
+  end
+
+  # The robot is latched in :error before its callbacks run, and they carry
+  # on if the call times out waiting for them.
+  defp transition_to_error(robot_module) do
+    _ = Controller.transition_to_error(robot_module)
+  catch
+    :exit, {:timeout, _} -> :ok
+  end
+
+  # A disarm can't wait for ever on a command that may never finish: one with
+  # no timeout of its own gets #{@disarm_command_cap_ms} ms.
+  defp disarm_await_timeout(robot_module, command_name) do
+    case await_timeout(robot_module, command_name) do
+      :infinity -> @disarm_command_cap_ms
+      ms -> ms
     end
   end
 

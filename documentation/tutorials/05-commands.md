@@ -560,9 +560,11 @@ end
 ```
 
 When a command with `cancel` starts:
-1. Running commands in the specified categories are cancelled
-2. The new command starts
-3. Cancelled commands' `result/1` is called and awaiting callers receive `{:error, :cancelled}`
+1. Running commands in the specified categories are told to stop
+2. The new command starts, without waiting for them
+3. Cancelled commands' `result/1` is called and awaiting callers receive whatever it returns
+
+A cancelled command that is blocked in a callback and hasn't stopped five seconds later is killed, without its `terminate/2` or `result/1` running.
 
 The `cancel` option accepts:
 - `:*` - cancels all categories (expanded to all defined categories at compile time)
@@ -584,11 +586,13 @@ Example with cancellable motion:
 # This cancels cmd_a automatically
 {:ok, cmd_b} = MyRobot.Robot.move_to(position: 2.0)
 
-# cmd_a returns {:error, :cancelled}
+# cmd_a returns whatever its result/1 says
 # cmd_b continues to completion
 ```
 
 > **Caution:** Only enable cancellation for commands where interruption is safe. A calibration routine or homing sequence probably shouldn't be cancellable.
+>
+> The disarm command is the exception: it cancels every running command, whatever their categories, so no command can opt out of being stopped by a disarm. A command with cleanup to do when it is stopped should do it in `terminate/2`, not in `handle_safety_state_change/2`, which a cancelled command doesn't get.
 
 ## Cancelling Commands
 

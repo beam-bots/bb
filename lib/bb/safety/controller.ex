@@ -384,6 +384,9 @@ defmodule BB.Safety.Controller do
   means hardware may not be in a safe state, so the robot is parked in
   `:error` and requires `force_disarm/1` to recover.
 
+  A robot still `:armed` has its disarm callbacks run once it is in `:error`,
+  so the hardware is made safe even though the command never got that far.
+
   Returns `:ok` even if the robot is already in `:error` (idempotent).
   Returns `{:error, :not_registered}` if the robot is not running.
   Returns `{:error, :already_disarmed}` if the robot is already disarmed —
@@ -392,7 +395,9 @@ defmodule BB.Safety.Controller do
   """
   @spec transition_to_error(module()) ::
           :ok | {:error, :already_disarmed | :not_registered}
-  def transition_to_error(robot_module), do: call(robot_module, :transition_to_error)
+  def transition_to_error(robot_module) do
+    call(robot_module, :transition_to_error, @default_disarm_timeout_ms + 5_000)
+  end
 
   @doc """
   Report a hardware error from a component.
@@ -506,6 +511,7 @@ defmodule BB.Safety.Controller do
           )
 
           latch_error(state.robot, current)
+          disarm_latched(state, current)
       end
 
     {:reply, reply, state}
@@ -773,6 +779,19 @@ defmodule BB.Safety.Controller do
     :ok
   end
 
+  # Latched first, so nothing can arm or command the robot while its
+  # callbacks run. A robot already `:disarming` is having them run by the
+  # disarm in progress.
+  defp disarm_latched(state, :armed) do
+    with {:error, failures} <- disarm_all_handlers(state, @default_disarm_timeout_ms) do
+      log_disarm_failures(state.robot, failures, "after a failed disarm command")
+    end
+
+    :ok
+  end
+
+  defp disarm_latched(_state, _from), do: :ok
+
   defp log_disarm_failures(robot_module, failures, context) do
     Logger.critical(
       "DISARM CALLBACKS FAILED for #{inspect(robot_module)} #{context}: " <>
@@ -842,6 +861,9 @@ defmodule BB.Safety.Controller do
         fn {path, module, opts} -> {path, safe_disarm(module, path, opts)} end,
         timeout: timeout,
         on_timeout: :kill_task,
+        # Every callback at once, so the disarm takes one callback's timeout
+        # at most, not one per batch of schedulers.
+        max_concurrency: max(length(handlers), 1),
         ordered: false,
         zip_input_on_exit: true
       )

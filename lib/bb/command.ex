@@ -86,6 +86,8 @@ defmodule BB.Command do
   alias BB.Command.ResultCache
   alias BB.Robot.Runtime
 
+  @cancel_timeout 5_000
+
   @type execution_id :: reference()
   @type goal :: map()
   @type result :: term()
@@ -259,7 +261,7 @@ defmodule BB.Command do
   catch
     :exit, {:noproc, _} ->
       # Process already terminated - check the result cache
-      case ResultCache.fetch_and_delete(pid) do
+      case ResultCache.fetch(pid) do
         {:ok, result} -> result
         :error -> {:error, {:command_failed, :noproc}}
       end
@@ -269,7 +271,7 @@ defmodule BB.Command do
 
     :exit, {reason, _} ->
       # Process terminated during call - check the result cache
-      case ResultCache.fetch_and_delete(pid) do
+      case ResultCache.fetch(pid) do
         {:ok, result} -> result
         :error -> {:error, {:command_failed, reason}}
       end
@@ -300,14 +302,14 @@ defmodule BB.Command do
 
     :exit, {:noproc, _} ->
       # Process already terminated - check the result cache
-      case ResultCache.fetch_and_delete(pid) do
+      case ResultCache.fetch(pid) do
         {:ok, result} -> result
         :error -> {:error, {:command_failed, :noproc}}
       end
 
     :exit, {reason, _} ->
       # Process terminated during call - check the result cache
-      case ResultCache.fetch_and_delete(pid) do
+      case ResultCache.fetch(pid) do
         {:ok, result} -> result
         :error -> {:error, {:command_failed, reason}}
       end
@@ -320,12 +322,26 @@ defmodule BB.Command do
   graceful stop (no crash report), while still being distinguishable from a
   normal completion. The command's `terminate/2` still runs, so awaiting callers
   receive whatever `result/1` returns.
+
+  A command that hasn't stopped within #{@cancel_timeout} milliseconds, because
+  it is blocked inside a callback, is killed. Its `terminate/2` and `result/1`
+  don't run then, and awaiting callers get `{:error, {:command_failed, :killed}}`.
   """
   @spec cancel(pid()) :: :ok
   def cancel(pid) do
-    GenServer.stop(pid, {:shutdown, :cancelled})
+    GenServer.stop(pid, {:shutdown, :cancelled}, @cancel_timeout)
   catch
-    :exit, {:noproc, _} -> :ok
+    :exit, {:timeout, _} ->
+      Process.exit(pid, :kill)
+      :ok
+
+    :exit, {:calling_self, _} = reason ->
+      exit(reason)
+
+    # Any other exit means the command stopped by itself before it could be
+    # cancelled.
+    :exit, _ ->
+      :ok
   end
 
   @doc """

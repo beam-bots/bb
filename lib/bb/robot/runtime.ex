@@ -358,8 +358,9 @@ defmodule BB.Robot.Runtime do
   @doc """
   Cancel the currently executing command.
 
-  Stops the command server with `:cancelled` reason. Awaiting callers
-  will receive the result from the command's `result/1` callback.
+  Stops the command server with `:cancelled` reason, without waiting for it
+  to stop. Awaiting callers will receive the result from the command's
+  `result/1` callback. See `BB.Command.cancel/1`.
   """
   @spec cancel(module()) :: :ok | {:error, :no_execution}
   def cancel(robot_module) do
@@ -534,7 +535,7 @@ defmodule BB.Robot.Runtime do
 
   def handle_call(:cancel, _from, state) do
     # Stop the command server - it will notify us via {:command_complete, ...} cast
-    BB.Command.cancel(state.current_command_pid)
+    stop_cancelled_command(state, state.current_command_pid)
     {:reply, :ok, state}
   end
 
@@ -776,7 +777,30 @@ defmodule BB.Robot.Runtime do
     :ok
   end
 
+  # A disarm already running is joined rather than cancelled: cancelling it
+  # part-way through its pre-disarm work would leave the hardware armed.
+  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, state) do
+    case running_disarm_pid(state) do
+      nil -> start_command(command, goal, execution_id, state)
+      pid -> {:reply, {:ok, pid}, state}
+    end
+  end
+
   defp handle_execute_command(command, goal, execution_id, state) do
+    start_command(command, goal, execution_id, state)
+  end
+
+  defp running_disarm_pid(state) do
+    Enum.find_value(state.executing_commands, fn {_id, info} ->
+      if disarm_command?(state, info), do: info.pid
+    end)
+  end
+
+  defp disarm_command?(state, %CommandInfo{name: name}) do
+    match?(%{disarm: true}, Map.get(state.commands, name))
+  end
+
+  defp start_command(command, goal, execution_id, state) do
     category = command.category || :default
     goal = coerce_goal(goal, command.arguments)
 
@@ -869,8 +893,14 @@ defmodule BB.Robot.Runtime do
     # First, cancel commands in categories specified by the command's cancel option
     state =
       case command.cancel do
-        [] -> state
-        categories -> cancel_commands(state, &(&1.category in categories))
+        [] ->
+          state
+
+        categories ->
+          cancel_commands(
+            state,
+            &(&1.category in categories and not disarm_command?(state, &1))
+          )
       end
 
     # Now check if there's capacity in the command's own category
@@ -884,6 +914,18 @@ defmodule BB.Robot.Runtime do
     end
   end
 
+  # Stopping runs the command's own callbacks, which can block or call back
+  # into the runtime, so it is done off this process. The runtime stops
+  # tracking the command straight away.
+  defp stop_cancelled_command(state, pid) do
+    Task.Supervisor.start_child(
+      BB.Process.via(state.robot_module, BB.TaskSupervisor),
+      BB.Command,
+      :cancel,
+      [pid]
+    )
+  end
+
   defp cancel_commands(state, cancel?) do
     {to_terminate, to_keep} =
       Enum.split_with(state.executing_commands, fn {_id, cmd} -> cancel?.(cmd) end)
@@ -894,7 +936,7 @@ defmodule BB.Robot.Runtime do
     else
       # Terminate each command
       Enum.each(to_terminate, fn {_id, cmd} ->
-        BB.Command.cancel(cmd.pid)
+        stop_cancelled_command(state, cmd.pid)
         Process.demonitor(cmd.ref, [:flush])
       end)
 

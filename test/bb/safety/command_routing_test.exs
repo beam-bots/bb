@@ -102,6 +102,14 @@ defmodule BB.Safety.CommandRoutingTest do
     def result(%{result: result}), do: result
   end
 
+  defmodule ReportsDisarm do
+    @moduledoc false
+    def disarm(opts) do
+      send(Keyword.fetch!(opts, :test_pid), :hardware_disarmed)
+      :ok
+    end
+  end
+
   defmodule CustomArmRobot do
     @moduledoc false
     use BB
@@ -423,6 +431,26 @@ defmodule BB.Safety.CommandRoutingTest do
       assert BB.Safety.state(FailingDisarmRobot) == :error
       assert BB.Safety.in_error?(FailingDisarmRobot)
       assert log =~ "failed: :motion_to_home_failed"
+    end
+
+    test "disarm command failure still disarms the hardware" do
+      start_supervised!(FailingDisarmRobot)
+      :ok = BB.Safety.arm(FailingDisarmRobot)
+
+      :ok =
+        BB.Safety.register(ReportsDisarm,
+          robot: FailingDisarmRobot,
+          path: [:reporter],
+          opts: [test_pid: self()]
+        )
+
+      capture_log(fn ->
+        assert {:error, {:disarm_command_failed, :motion_to_home_failed}} =
+                 BB.Safety.disarm(FailingDisarmRobot)
+      end)
+
+      assert_received :hardware_disarmed
+      assert BB.Safety.state(FailingDisarmRobot) == :error
     end
 
     test "force_disarm/1 recovers from disarm-command-failed escalation" do
