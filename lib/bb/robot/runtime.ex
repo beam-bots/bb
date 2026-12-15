@@ -73,6 +73,7 @@ defmodule BB.Robot.Runtime do
     :parameter_store,
     :parameter_store_state,
     :simulation_mode,
+    :cancel_timeout,
     # Legacy fields for backwards compatibility during migration
     :current_command_pid,
     :current_command_ref,
@@ -95,6 +96,7 @@ defmodule BB.Robot.Runtime do
           parameter_store: module() | nil,
           parameter_store_state: term() | nil,
           simulation_mode: simulation_mode(),
+          cancel_timeout: timeout(),
           # Legacy fields
           current_command_pid: pid() | nil,
           current_command_ref: reference() | nil,
@@ -358,8 +360,9 @@ defmodule BB.Robot.Runtime do
   @doc """
   Cancel the currently executing command.
 
-  Stops the command server with `:cancelled` reason. Awaiting callers
-  will receive the result from the command's `result/1` callback.
+  Stops the command server with `:cancelled` reason, without waiting for it
+  to stop. Awaiting callers will receive the result from the command's
+  `result/1` callback. See `BB.Command.cancel/1`.
   """
   @spec cancel(module()) :: :ok | {:error, :no_execution}
   def cancel(robot_module) do
@@ -405,6 +408,7 @@ defmodule BB.Robot.Runtime do
       parameter_store: store_module,
       parameter_store_state: store_state,
       simulation_mode: simulation_mode,
+      cancel_timeout: cancel_timeout!(opts),
       # Legacy fields - kept for backwards compatibility
       current_command_pid: nil,
       current_command_ref: nil,
@@ -534,7 +538,7 @@ defmodule BB.Robot.Runtime do
 
   def handle_call(:cancel, _from, state) do
     # Stop the command server - it will notify us via {:command_complete, ...} cast
-    BB.Command.cancel(state.current_command_pid)
+    stop_cancelled_command(state, state.current_command_pid, {:shutdown, :cancelled})
     {:reply, :ok, state}
   end
 
@@ -649,26 +653,12 @@ defmodule BB.Robot.Runtime do
   end
 
   defp remove_command_from_tracking(state, execution_id, category) do
-    new_executing = Map.delete(state.executing_commands, execution_id)
-    new_counts = Map.update(state.category_counts, category, 0, &max(&1 - 1, 0))
-
-    {legacy_pid, legacy_ref, legacy_name, legacy_id} =
-      if state.current_execution_id == execution_id do
-        {nil, nil, nil, nil}
-      else
-        {state.current_command_pid, state.current_command_ref, state.current_command_name,
-         state.current_execution_id}
-      end
-
     %{
       state
-      | executing_commands: new_executing,
-        category_counts: new_counts,
-        current_command_pid: legacy_pid,
-        current_command_ref: legacy_ref,
-        current_command_name: legacy_name,
-        current_execution_id: legacy_id
+      | executing_commands: Map.delete(state.executing_commands, execution_id),
+        category_counts: release_slot(state.category_counts, category)
     }
+    |> forget_legacy_command([execution_id])
   end
 
   defp handle_completion_transitions(state, old_state, next_state, was_last_command) do
@@ -776,60 +766,101 @@ defmodule BB.Robot.Runtime do
     :ok
   end
 
+  # A disarm already running is joined rather than cancelled: cancelling it
+  # part-way through its pre-disarm work would leave the hardware armed.
+  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, state) do
+    case running_disarm_pid(state) do
+      nil -> start_disarm(command, goal, execution_id, state)
+      pid -> {:reply, {:ok, pid}, state}
+    end
+  end
+
   defp handle_execute_command(command, goal, execution_id, state) do
     category = command.category || :default
     goal = coerce_goal(goal, command.arguments)
+    arming = BB.Safety.epoch(state.robot_module)
 
     with :ok <- check_state_allowed(command, state),
-         {:ok, state} <- check_category_or_cancel(command, category, state),
-         {:ok, pid} <- start_command_server(state, command, category, goal, execution_id) do
-      monitor_ref = Process.monitor(pid)
-
-      # Publish command started event
-      path = [:command, command.name, execution_id]
-      publish_command_event(state.robot_module, path, :started, %{goal: goal})
-
-      # Track the command
-      command_info = %CommandInfo{
-        name: command.name,
-        pid: pid,
-        ref: monitor_ref,
-        category: category
-      }
-
-      new_state = %{
-        state
-        | executing_commands: Map.put(state.executing_commands, execution_id, command_info),
-          category_counts: Map.update(state.category_counts, category, 1, &(&1 + 1)),
-          # Legacy fields for backwards compatibility
-          current_command_pid: pid,
-          current_command_ref: monitor_ref,
-          current_command_name: command.name,
-          current_execution_id: execution_id
-      }
-
-      # Backwards compatibility: publish :idle -> :executing transition when first command starts
-      # This maintains the old PubSub contract where state would transition to :executing
-      if map_size(state.executing_commands) == 0 and state.operational_state == :idle do
-        publish_transition(new_state, :idle, :executing)
-      end
-
-      {:reply, {:ok, pid}, new_state}
+         state = cancel_categories(command, state),
+         :ok <- check_arming_unchanged(arming, state),
+         :ok <- check_capacity(category, state) do
+      reply_with_started(command, goal, execution_id, state)
     else
-      {:error, _} = err ->
-        {:reply, err, state}
-
-      # Any commands this one cancelled have already been stopped, so the
-      # failure is reported against the state that says so.
-      {:start_failed, error, cancelled_state} ->
-        {:reply, {:error, error}, cancelled_state}
+      {:error, _} = error -> {:reply, error, state}
     end
+  end
+
+  defp running_disarm_pid(state) do
+    Enum.find_value(state.executing_commands, fn {_id, info} ->
+      if disarm_command?(state, info), do: info.pid
+    end)
+  end
+
+  defp disarm_command?(state, %CommandInfo{name: name}) do
+    match?(%{disarm: true}, Map.get(state.commands, name))
+  end
+
+  # A disarm must never wait: it tells every running command to stop, whatever
+  # its category, without waiting for them, and takes no notice of category
+  # limits.
+  defp start_disarm(command, goal, execution_id, state) do
+    goal = coerce_goal(goal, command.arguments)
+
+    case check_state_allowed(command, state) do
+      :ok -> reply_with_started(command, goal, execution_id, drop_all_commands(state))
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  defp reply_with_started(command, goal, execution_id, state) do
+    category = command.category || :default
+
+    case start_command_server(state, command, category, goal, execution_id) do
+      {:ok, pid} ->
+        state = %{state | category_counts: take_slot(state.category_counts, category)}
+        {:reply, {:ok, pid}, track_command(state, command, category, goal, execution_id, pid)}
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  defp track_command(state, command, category, goal, execution_id, pid) do
+    monitor_ref = Process.monitor(pid)
+
+    path = [:command, command.name, execution_id]
+    publish_command_event(state.robot_module, path, :started, %{goal: goal})
+
+    command_info = %CommandInfo{
+      name: command.name,
+      pid: pid,
+      ref: monitor_ref,
+      category: category
+    }
+
+    new_state = %{
+      state
+      | executing_commands: Map.put(state.executing_commands, execution_id, command_info),
+        # Legacy fields for backwards compatibility
+        current_command_pid: pid,
+        current_command_ref: monitor_ref,
+        current_command_name: command.name,
+        current_execution_id: execution_id
+    }
+
+    # Backwards compatibility: publish :idle -> :executing transition when first command starts
+    # This maintains the old PubSub contract where state would transition to :executing
+    if map_size(state.executing_commands) == 0 and state.operational_state == :idle do
+      publish_transition(new_state, :idle, :executing)
+    end
+
+    new_state
   end
 
   defp start_command_server(state, command, category, goal, execution_id) do
     case spawn_command_server(state, command, category, goal, execution_id) do
       {:ok, pid} -> {:ok, pid}
-      {:error, reason} -> {:start_failed, start_failure(command, reason), state}
+      {:error, reason} -> {:error, start_failure(command, reason)}
     end
   end
 
@@ -859,80 +890,116 @@ defmodule BB.Robot.Runtime do
 
   defp describe_start_failure(reason), do: inspect(reason)
 
-  defp check_category_or_cancel(command, category, state) do
-    # First, cancel commands in categories specified by the command's cancel option
-    state =
-      case command.cancel do
-        [] -> state
-        categories -> cancel_commands_in_categories(state, categories)
-      end
+  # The cancelled commands have stopped before the new command starts, so what
+  # they do as they stop - sending an actuator a final hold, say - can't land
+  # after its first commands. They are stopped together, so the runtime waits
+  # at most the robot's `:cancel_timeout` however many there are, after which
+  # any still running are killed.
+  defp cancel_categories(%{cancel: []}, state), do: state
 
-    # Now check if there's capacity in the command's own category
+  defp cancel_categories(%{cancel: categories}, state) do
+    {to_stop, to_keep} =
+      Enum.split_with(state.executing_commands, fn {_id, info} ->
+        info.category in categories and not disarm_command?(state, info)
+      end)
+
+    to_stop
+    |> Enum.map(fn {_id, info} ->
+      Task.async(BB.Command, :cancel, [info.pid, state.cancel_timeout])
+    end)
+    |> Task.await_many(:infinity)
+
+    Enum.reduce(to_stop, %{state | executing_commands: Map.new(to_keep)}, fn {id, info}, state ->
+      Process.demonitor(info.ref, [:flush])
+
+      %{state | category_counts: release_slot(state.category_counts, info.category)}
+      |> forget_legacy_command([id])
+    end)
+  end
+
+  # The robot can be disarmed directly, and even re-armed, while the runtime
+  # waits for cancelled commands to stop. A command admitted under the old
+  # arming must not start in a new one, or on a disarmed robot.
+  defp check_arming_unchanged(arming, state) do
+    case BB.Safety.epoch(state.robot_module) do
+      ^arming -> :ok
+      _ -> {:error, :safety_state_changed}
+    end
+  end
+
+  defp check_capacity(category, state) do
     current = Map.get(state.category_counts, category, 0)
     limit = Map.get(state.category_limits, category, 1)
 
     if current < limit do
-      {:ok, state}
+      :ok
     else
       {:error, CategoryFullError.exception(category: category, limit: limit, current: current)}
     end
   end
 
-  defp cancel_commands_in_categories(state, categories) do
-    # Find all commands in the specified categories and terminate them
-    {to_terminate, to_keep} =
-      Enum.split_with(state.executing_commands, fn {_id, cmd} ->
-        cmd.category in categories
-      end)
+  # Nothing is waited for: every command is told to stop and forgotten, so none
+  # holds a slot any longer. They stop with the reason a command gives itself
+  # on the safety transition, so callers see the same outcome whichever
+  # reaches the command first.
+  defp drop_all_commands(state) do
+    Enum.each(state.executing_commands, fn {_id, info} ->
+      stop_cancelled_command(state, info.pid, {:shutdown, :disarmed})
+      Process.demonitor(info.ref, [:flush])
+    end)
 
-    # Nothing to cancel
-    if to_terminate == [] do
+    %{
       state
-    else
-      # Terminate each command
-      Enum.each(to_terminate, fn {_id, cmd} ->
-        BB.Command.cancel(cmd.pid)
-        Process.demonitor(cmd.ref, [:flush])
-      end)
+      | executing_commands: %{},
+        category_counts:
+          Map.new(state.category_counts, fn {category, _count} -> {category, 0} end)
+    }
+    |> forget_legacy_command(Map.keys(state.executing_commands))
+  end
 
-      # Calculate new category counts
-      terminated_pids = MapSet.new(to_terminate, fn {_, c} -> c.pid end)
-      terminated_refs = MapSet.new(to_terminate, fn {_, c} -> c.ref end)
-      terminated_ids = MapSet.new(to_terminate, fn {id, _} -> id end)
-
-      new_category_counts =
-        Enum.reduce(to_terminate, state.category_counts, fn {_id, cmd}, counts ->
-          Map.update(counts, cmd.category, 0, &max(&1 - 1, 0))
-        end)
-
-      # Update state
+  defp forget_legacy_command(state, execution_ids) do
+    if state.current_execution_id in execution_ids do
       %{
         state
-        | executing_commands: Map.new(to_keep),
-          category_counts: new_category_counts,
-          # Clear legacy fields if the tracked command was terminated
-          current_command_pid:
-            if(state.current_command_pid in terminated_pids,
-              do: nil,
-              else: state.current_command_pid
-            ),
-          current_command_ref:
-            if(state.current_command_ref in terminated_refs,
-              do: nil,
-              else: state.current_command_ref
-            ),
-          current_command_name:
-            if(state.current_execution_id in terminated_ids,
-              do: nil,
-              else: state.current_command_name
-            ),
-          current_execution_id:
-            if(state.current_execution_id in terminated_ids,
-              do: nil,
-              else: state.current_execution_id
-            )
+        | current_command_pid: nil,
+          current_command_ref: nil,
+          current_command_name: nil,
+          current_execution_id: nil
       }
+    else
+      state
     end
+  end
+
+  # Checked here, because every cancel would crash on a bad value.
+  defp cancel_timeout!(opts) do
+    case Keyword.get(opts, :cancel_timeout, BB.Command.default_cancel_timeout()) do
+      :infinity ->
+        :infinity
+
+      timeout when is_integer(timeout) and timeout > 0 ->
+        timeout
+
+      other ->
+        raise ArgumentError,
+              "expected :cancel_timeout to be a positive integer or :infinity, got: " <>
+                inspect(other)
+    end
+  end
+
+  defp take_slot(counts, category), do: Map.update(counts, category, 1, &(&1 + 1))
+  defp release_slot(counts, category), do: Map.update(counts, category, 0, &max(&1 - 1, 0))
+
+  # Stopping runs the command's own callbacks, which can block or call back
+  # into the runtime, so when nothing waits for it, it is done off this
+  # process.
+  defp stop_cancelled_command(state, pid, reason) do
+    Task.Supervisor.start_child(
+      BB.Process.via(state.robot_module, BB.TaskSupervisor),
+      BB.Command,
+      :stop,
+      [pid, reason, state.cancel_timeout]
+    )
   end
 
   defp spawn_command_server(state, command, category, goal, execution_id) do
@@ -1005,6 +1072,10 @@ defmodule BB.Robot.Runtime do
       :disarmed -> check_disarmed_state(command)
     end
   end
+
+  # A disarm must run from any armed state, including a custom one a command
+  # moved the robot into, so its `allowed_states` don't apply while armed.
+  defp check_operational_state(%{disarm: true}, _state), do: :ok
 
   defp check_operational_state(command, state) do
     current_state = state.operational_state

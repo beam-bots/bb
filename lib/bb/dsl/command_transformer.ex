@@ -138,9 +138,8 @@ defmodule BB.Dsl.CommandTransformer do
   defp validate_flags(commands, dsl) do
     with :ok <- validate_unique_flag(commands, :arm, dsl),
          :ok <- validate_unique_flag(commands, :disarm, dsl),
-         :ok <- validate_not_both(commands, dsl),
-         :ok <- validate_arm_states(commands, dsl) do
-      validate_disarm_states(commands, dsl)
+         :ok <- validate_not_both(commands, dsl) do
+      validate_arm_states(commands, dsl)
     end
   end
 
@@ -212,40 +211,8 @@ defmodule BB.Dsl.CommandTransformer do
     end
   end
 
-  defp validate_disarm_states(commands, dsl) do
-    case find_command_with_flag(commands, :disarm) do
-      nil ->
-        :ok
-
-      command ->
-        if armed_state_reachable?(command.allowed_states) do
-          :ok
-        else
-          {:error,
-           DslError.exception(
-             module: Transformer.get_persisted(dsl, :module),
-             path: [:commands, command.name],
-             message:
-               "Disarm-flagged command #{inspect(command.name)} must be " <>
-                 "runnable from an armed state (got `allowed_states: " <>
-                 "#{inspect(command.allowed_states)}`). Include `:idle` (or " <>
-                 "another non-`:disarmed`, non-`:error` state) so the command " <>
-                 "is reachable when the robot is armed."
-           )}
-        end
-    end
-  end
-
   defp find_command_with_flag(commands, key) do
     Enum.find(commands, &Map.fetch!(&1, key))
-  end
-
-  # An armed state is anything other than :disarmed/:disarming/:error.
-  # The wildcard `:*` is also acceptable.
-  defp armed_state_reachable?(allowed_states) do
-    Enum.any?(allowed_states, fn state ->
-      state == :* or state not in [:disarmed, :disarming, :error]
-    end)
   end
 
   defp key_to_phrase(:arm), do: "arming"

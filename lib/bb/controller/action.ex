@@ -119,13 +119,40 @@ defmodule BB.Controller.Action do
 
   @doc """
   Execute an action with the given message and context.
+
+  A command action naming the robot's `disarm`-flagged command disarms through
+  `BB.Safety.disarm/1`, so it is forced through even if the command can't
+  start. That runs in a task under the robot's task supervisor, so the
+  controller carries on handling messages while the robot disarms. A trigger
+  while an earlier one's disarm is still running is ignored. Its `args` are
+  not used.
   """
   @spec execute(t(), BB.Message.t(), Context.t()) :: any()
   def execute(%Command{command: cmd, args: args}, _message, %Context{robot_module: robot}) do
-    apply(robot, cmd, [Map.new(args)])
+    if disarm_command?(robot, cmd) do
+      Task.Supervisor.start_child(BB.Process.via(robot, BB.TaskSupervisor), fn ->
+        disarm_unless_disarming(robot)
+      end)
+    else
+      apply(robot, cmd, [Map.new(args)])
+    end
   end
 
   def execute(%Callback{handler: fun}, message, %Context{} = context) do
     fun.(message, context)
+  end
+
+  # The registration is held for the task's lifetime, so reactive disarms
+  # can't pile up behind one that is still running.
+  defp disarm_unless_disarming(robot) do
+    case Registry.register(BB.Process.registry_name(robot), {__MODULE__, :disarm}, nil) do
+      {:ok, _owner} -> BB.Safety.disarm(robot)
+      {:error, {:already_registered, _pid}} -> :ok
+    end
+  end
+
+  defp disarm_command?(robot, command) do
+    function_exported?(robot, :__bb_disarm_command__, 0) and
+      robot.__bb_disarm_command__() == command
   end
 end

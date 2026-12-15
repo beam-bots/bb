@@ -43,6 +43,19 @@ short-lived processes; call the generated function to start one, then
   checks. Poking safety directly bypasses them.
 - `allowed_states` gates when a command may run. A command invoked from a
   disallowed state fails with a `BB.Error.State` error rather than executing.
+- The disarm command is the exception. While the robot is armed it always
+  runs: it cancels every running command, in every category, and ignores its
+  `allowed_states` and its category's limit. If it can't start at all,
+  `BB.Safety.disarm/2` disarms the hardware directly. Don't rely on a running
+  command to hold off a disarm.
+- A command with `cancel` starts once the commands it cancels have stopped,
+  so their `terminate/2` can't land after its first actuator commands. It is
+  refused with `{:error, :safety_state_changed}` if the robot is disarmed or
+  re-armed while they stop. A disarm doesn't wait: their `terminate/2` and `result/1` may run after it
+  has started. A cancelled command still running after the robot's
+  `:cancel_timeout` (3 seconds by default) is killed without them. Don't call
+  the runtime from a command's `terminate/2` or `result/1`: while a `cancel`
+  is stopping it, the runtime can't answer.
 
 ## Writing a command
 

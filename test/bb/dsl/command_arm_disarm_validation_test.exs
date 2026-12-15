@@ -198,23 +198,6 @@ defmodule BB.Dsl.CommandArmDisarmValidationTest do
       end
     end
 
-    test "rejects disarm-flagged command not reachable from armed states" do
-      assert_raise Spark.Error.DslError, ~r/must be.*runnable from an armed state/, fn ->
-        compile_robot(
-          "BB.Dsl.ArmDisarmTest.DisarmBadStates#{System.unique_integer([:positive])}",
-          """
-          commands do
-            command :bad_disarm do
-              handler BB.Test.ImmediateSuccessCommand
-              disarm true
-              allowed_states [:disarmed]
-            end
-          end
-          """
-        )
-      end
-    end
-
     test "accepts disarm-flagged command runnable from a custom armed state" do
       [{mod, _}] =
         compile_robot(

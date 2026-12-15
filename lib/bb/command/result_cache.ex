@@ -39,9 +39,27 @@ defmodule BB.Command.ResultCache do
   end
 
   @doc """
-  Fetches and removes a cached result for the given pid.
+  Fetches a cached result for the given pid.
+
+  The result is left in place until its TTL expires, so every caller awaiting
+  the same command gets it.
 
   Returns `{:ok, result}` if found, `:error` if not cached.
+  """
+  @spec fetch(pid()) :: {:ok, BB.Command.outcome()} | :error
+  def fetch(pid) do
+    case :ets.lookup(@table_name, pid) do
+      [{^pid, result, _expiry}] -> {:ok, result}
+      [] -> :error
+    end
+  end
+
+  @doc """
+  Fetches and removes a cached result for the given pid.
+
+  Returns `{:ok, result}` if found, `:error` if not cached. Prefer `fetch/1`
+  when more than one caller may be waiting on the same command: once this has
+  taken the result, the others can't get it.
   """
   @spec fetch_and_delete(pid()) :: {:ok, BB.Command.outcome()} | :error
   def fetch_and_delete(pid) do

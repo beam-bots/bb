@@ -1140,21 +1140,21 @@ defmodule BB.Dsl do
         required: false,
         default: [:idle],
         doc:
-          "Robot states in which this command can run. Use `:*` for all states (except `:disarmed`). Use `:disarmed` explicitly if the command should run when disarmed."
+          "Robot states in which this command can run. Use `:*` for all states (except `:disarmed`). Use `:disarmed` explicitly if the command should run when disarmed. A `disarm`-flagged command runs from any armed state, so for it this only decides whether it runs while disarmed."
       ],
       category: [
         type: :atom,
         required: false,
         default: :default,
         doc:
-          "The command category for concurrency control. Commands in the same category are limited by that category's concurrency_limit."
+          "The command category for concurrency control. Commands in the same category are limited by that category's concurrency_limit. A `disarm`-flagged command ignores the limit."
       ],
       cancel: [
         type: {:wrap_list, :atom},
         required: false,
         default: [],
         doc:
-          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity."
+          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. This command starts once the cancelled commands have stopped. They are stopped together, and any blocked in a callback are killed after the robot's `:cancel_timeout` (3 seconds by default). If the robot is disarmed or re-armed meanwhile, this command is refused with `{:error, :safety_state_changed}`. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
       ],
       arm: [
         type: :boolean,
