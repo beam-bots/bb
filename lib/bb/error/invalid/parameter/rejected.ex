@@ -8,8 +8,11 @@ defmodule BB.Error.Invalid.Parameter.Rejected do
 
   The value passed the parameter's declared schema, but the component that
   uses it can't take it: its `handle_options/2` or `init/1` returned
-  `{:error, reason}`, or the value failed its `options_schema/0`. The
-  component keeps running on the value it had, so this is a warning.
+  `{:error, reason}`, or the value failed its `options_schema/0`. A running
+  component keeps the value it had, and one refusing the values it is started
+  with goes back to its parameters' declared defaults, so this is a warning.
+  A component that refuses the defaults too stops, as any component failing
+  to start does.
 
   `reason` is whatever the component gave - often an exception, such as the
   `Spark.Options.ValidationError` from a failed `options_schema/0`.

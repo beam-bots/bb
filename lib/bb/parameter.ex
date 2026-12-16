@@ -114,13 +114,18 @@ defmodule BB.Parameter do
   A component can also be started on a value it can't use - one persisted by
   the parameter store, set while it wasn't running, or written for different
   hardware. Its `init/1` refuses by returning `{:error, reason}`, and a value
-  failing its `options_schema/0` is refused the same way. Each of its
-  parameters is reported as above, every one whose declared default differs
+  failing its `options_schema/0` is refused the same way. Each refused
+  parameter is reported as above, every one whose declared default differs
   from its value is put back to that default (persisted, and published with
   `source: :rejected`), and `init/1` is called once more with the defaults. If
-  the defaults are refused too, or none of its parameters had a different
-  default to go back to, the component stops as it would have before, and
-  its supervisor restarts it or gives up.
+  the defaults are refused too, or none of the refused parameters had a
+  different default to go back to, the component stops as it would have
+  before, and its supervisor restarts it or gives up.
+
+  A refusal from `init/1` covers every parameter the component takes. A
+  failed `options_schema/0` covers only the parameter behind the option it
+  failed on, and a failure on an option no parameter sets stops the component
+  straight away, leaving every parameter's value as it was.
   """
 
   alias BB.Robot.Runtime

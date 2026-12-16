@@ -48,9 +48,10 @@ defmodule BB.Telemetry do
 
   ## Parameter Events
 
-  * `[:bb, :parameter, :rejected]` - A component refused a parameter value
-    and kept running on the one it had. See "Refusing a value" in
-    `BB.Parameter`.
+  * `[:bb, :parameter, :rejected]` - A component refused a parameter value.
+    A running component keeps the value it had; one refusing the values it
+    is started with goes back to its parameters' declared defaults, or stops
+    if it refuses those too. See "Refusing a value" in `BB.Parameter`.
     * Measurements: `%{count: 1}`
     * Metadata: `%{robot: atom, path: [atom], component: [atom] | module, reason: term}`
 

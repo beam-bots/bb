@@ -376,7 +376,7 @@ Invalid parameter value.
 
 ### Parameter.Rejected
 
-A component refused a parameter value that passed the parameter's declared schema - its `handle_options/2` or `init/1` returned `{:error, reason}`, or the value failed its `options_schema/0`. The component keeps running on the value it had. Carried by `BB.Parameter.Rejected`; see "Refusing a value" in `BB.Parameter`.
+A component refused a parameter value that passed the parameter's declared schema - its `handle_options/2` or `init/1` returned `{:error, reason}`, or the value failed its `options_schema/0`. A running component keeps the value it had. One refusing the values it is started with goes back to its parameters' declared defaults, or stops if it refuses those too. Carried by `BB.Parameter.Rejected`; see "Refusing a value" in `BB.Parameter`.
 
 **Module:** `BB.Error.Invalid.Parameter.Rejected`
 
