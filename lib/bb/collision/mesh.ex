@@ -15,6 +15,10 @@ defmodule BB.Collision.Mesh do
   - Binary STL files
   - ASCII STL files
 
+  `load_bounds/1` returns an error tuple when a file can't be loaded;
+  `load_bounds!/1`, which collision checking uses, raises
+  `BB.Error.Invalid.CollisionMesh`.
+
   ## Usage
 
       # Load mesh and compute bounds
@@ -32,6 +36,7 @@ defmodule BB.Collision.Mesh do
   The cache key includes the file path and modification time.
   """
 
+  alias BB.Error.Invalid.CollisionMesh
   alias BB.Math.Vec3
 
   @type bounds :: %{
@@ -63,13 +68,13 @@ defmodule BB.Collision.Mesh do
   end
 
   @doc """
-  Load mesh bounds, raising on error.
+  Load mesh bounds, raising `BB.Error.Invalid.CollisionMesh` on error.
   """
   @spec load_bounds!(String.t()) :: bounds()
   def load_bounds!(path) do
     case load_bounds(path) do
       {:ok, bounds} -> bounds
-      {:error, reason} -> raise "Failed to load mesh bounds: #{inspect(reason)}"
+      {:error, reason} -> raise CollisionMesh, filename: path, reason: reason
     end
   end
 
@@ -141,14 +146,13 @@ defmodule BB.Collision.Mesh do
     expected_size = num_triangles * 50
 
     if byte_size(rest) >= expected_size do
-      vertices = parse_binary_triangles(rest, num_triangles, [])
-      {:ok, vertices}
+      parse_binary_triangles(rest, num_triangles, [])
     else
       {:error, :truncated_stl}
     end
   end
 
-  defp parse_binary_triangles(_data, 0, acc), do: Enum.uniq(acc)
+  defp parse_binary_triangles(_data, 0, acc), do: {:ok, Enum.uniq(acc)}
 
   defp parse_binary_triangles(
          <<_nx::little-float-32, _ny::little-float-32, _nz::little-float-32, v1x::little-float-32,
@@ -167,6 +171,10 @@ defmodule BB.Collision.Mesh do
 
     parse_binary_triangles(rest, remaining - 1, vertices)
   end
+
+  # `float-32` doesn't match NaN or infinity, so a file that isn't really an
+  # STL can fail to match above.
+  defp parse_binary_triangles(_data, _remaining, _acc), do: {:error, :invalid_stl}
 
   defp parse_ascii_stl(data) do
     # Extract all vertex lines

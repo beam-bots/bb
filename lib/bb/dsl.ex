@@ -650,6 +650,11 @@ defmodule BB.Dsl do
     name: :mesh,
     describe: """
     A mesh object specified by a filename
+
+    Collision checking reads STL files (binary or ASCII) only, and bounds the
+    mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+    the box turns with the link. A collision check raises
+    `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
     """,
     target: BB.Dsl.Mesh,
     identifier: {:auto, :unique_integer},
@@ -662,7 +667,7 @@ defmodule BB.Dsl do
       ],
       scale: [
         type: :number,
-        doc: "A scale factor for the mest",
+        doc: "A scale factor for the mesh",
         required: false,
         default: 1
       ]

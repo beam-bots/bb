@@ -6,7 +6,8 @@ defmodule BB.CollisionTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision
-  alias BB.ExampleRobots.{CollisionMeshRobot, CollisionTestArm}
+  alias BB.Error.Invalid.CollisionMesh
+  alias BB.ExampleRobots.{CollisionMeshRobot, CollisionTestArm, MissingCollisionMeshRobot}
   alias BB.Math.{Quaternion, Vec3}
 
   describe "build_adjacency_set/1" do
@@ -276,6 +277,21 @@ defmodule BB.CollisionTest do
                Collision.detect_collisions(robot, positions, turned_into)
 
       assert [] = Collision.detect_collisions(robot, positions, turned_away_from)
+    end
+
+    test "raises from every check when the mesh file can't be loaded" do
+      robot = MissingCollisionMeshRobot.robot()
+      obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, 0.0), 0.1)]
+
+      error =
+        assert_raise CollisionMesh, fn -> Collision.detect_collisions(robot, %{}, obstacles) end
+
+      assert error.filename =~ "does_not_exist.stl"
+      assert error.reason == {:file_stat_error, :enoent}
+
+      assert_raise CollisionMesh, fn -> Collision.collides_with?(robot, %{}, obstacles) end
+      assert_raise CollisionMesh, fn -> Collision.detect_self_collisions(robot, %{}) end
+      assert_raise CollisionMesh, fn -> Collision.self_collision?(robot, %{}) end
     end
   end
 end

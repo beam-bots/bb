@@ -342,6 +342,23 @@ Invalid command definition.
 
 **Severity:** `:error`
 
+### CollisionMesh
+
+A collision mesh could not be loaded: its file is missing, unreadable, not
+an STL, or has no vertices. Raised by `BB.Collision` checks and
+`BB.Collision.Mesh.load_bounds!/1`.
+
+**Module:** `BB.Error.Invalid.CollisionMesh`
+
+**Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `filename` | `String.t` | Path that was loaded |
+| `reason` | `term` | Error from `BB.Collision.Mesh.load_bounds/1` |
+
+**Severity:** `:error`
+
 ### JointConfig
 
 Invalid joint configuration.

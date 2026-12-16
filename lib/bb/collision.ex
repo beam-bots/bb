@@ -43,7 +43,10 @@ defmodule BB.Collision do
     cylinder by its radius at each end.
   - `mesh` - the axis-aligned box of its vertices in the mesh's own frame,
     scaled, and oriented with the link, so it rotates as the link does.
-    Triangle-level checks are not supported.
+    Triangle-level checks are not supported. If a mesh's file can't be
+    loaded, the check raises `BB.Error.Invalid.CollisionMesh` rather than
+    guess at its shape, so a caller that moves on a clear result moves
+    nothing.
 
   ## Performance
 
@@ -88,6 +91,8 @@ defmodule BB.Collision do
 
   - `:margin` - Safety margin in metres added to all geometries (default: 0.0)
 
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
+
   ## Examples
 
       positions = %{shoulder: 0.0, elbow: 1.57, wrist: 0.0}
@@ -114,6 +119,8 @@ defmodule BB.Collision do
   ## Options
 
   - `:margin` - Safety margin in metres added to all geometries (default: 0.0)
+
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
 
   ## Examples
 
@@ -160,6 +167,8 @@ defmodule BB.Collision do
 
   - `:margin` - Safety margin in metres (default: 0.0)
 
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
+
   ## Examples
 
       obstacles = [BB.Collision.obstacle(:sphere, Vec3.new(0.5, 0, 0.3), 0.1)]
@@ -179,6 +188,8 @@ defmodule BB.Collision do
   ## Options
 
   - `:margin` - Safety margin in metres (default: 0.0)
+
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
   """
   @spec detect_collisions(Robot.t(), positions(), [obstacle()], keyword()) :: [collision_info()]
   def detect_collisions(%Robot{} = robot, positions, obstacles, opts \\ []) do
@@ -420,17 +431,10 @@ defmodule BB.Collision do
   end
 
   defp geometry_to_primitive({:mesh, %{filename: filename, scale: scale}}, transform) do
-    case Mesh.load_bounds(filename) do
-      {:ok, %{aabb: {local_min, local_max}}} ->
-        local_centre = local_min |> Vec3.lerp(local_max, 0.5) |> Vec3.scale(scale)
-        half_extents = local_max |> Vec3.subtract(local_min) |> Vec3.scale(scale / 2)
-        oriented_box(local_centre, half_extents, transform)
-
-      {:error, _} ->
-        # Fallback: unit sphere at transform origin
-        centre = Transform.get_translation(transform)
-        {:sphere, centre, 1.0}
-    end
+    {local_min, local_max} = Mesh.load_bounds!(filename).aabb
+    local_centre = local_min |> Vec3.lerp(local_max, 0.5) |> Vec3.scale(scale)
+    half_extents = local_max |> Vec3.subtract(local_min) |> Vec3.scale(scale / 2)
+    oriented_box(local_centre, half_extents, transform)
   end
 
   defp oriented_box(local_centre, half_extents, transform) do

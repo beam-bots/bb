@@ -53,6 +53,8 @@ defmodule BB.Collision.BroadPhase do
     axis-aligned box of its vertices in its own frame, scaled and then
     transformed with it
 
+  Raises `BB.Error.Invalid.CollisionMesh` if a mesh's file can't be loaded.
+
   ## Examples
 
       iex> geometry = {:sphere, %{radius: 1.0}}
@@ -113,19 +115,8 @@ defmodule BB.Collision.BroadPhase do
   end
 
   def compute_aabb({:mesh, %{filename: filename, scale: scale}}, transform) do
-    case Mesh.load_bounds(filename) do
-      {:ok, %{aabb: {local_min, local_max}}} ->
-        transform_local_aabb(
-          {Vec3.scale(local_min, scale), Vec3.scale(local_max, scale)},
-          transform
-        )
-
-      {:error, _} ->
-        # Fall back to placeholder (unit sphere AABB)
-        centre = Transform.get_translation(transform)
-        offset = Vec3.new(1.0, 1.0, 1.0)
-        {Vec3.subtract(centre, offset), Vec3.add(centre, offset)}
-    end
+    {local_min, local_max} = Mesh.load_bounds!(filename).aabb
+    transform_local_aabb({Vec3.scale(local_min, scale), Vec3.scale(local_max, scale)}, transform)
   end
 
   defp transform_local_aabb({local_min, local_max}, transform) do

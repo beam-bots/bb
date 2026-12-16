@@ -147,6 +147,23 @@ defmodule BB.ExampleRobots do
     end
   end
 
+  defmodule MissingCollisionMeshRobot do
+    @moduledoc """
+    A single link whose collision mesh file doesn't exist.
+    """
+    use BB
+
+    topology do
+      link :base do
+        collision do
+          mesh do
+            filename(Path.expand("../fixtures/does_not_exist.stl", __DIR__))
+          end
+        end
+      end
+    end
+  end
+
   defmodule DifferentialDriveRobot do
     @moduledoc """
     A simple two-wheeled differential drive robot with a caster.

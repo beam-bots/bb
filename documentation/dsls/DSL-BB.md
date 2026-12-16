@@ -328,6 +328,11 @@ Target: `BB.Dsl.Capsule`
 
 A mesh object specified by a filename
 
+Collision checking reads STL files (binary or ASCII) only, and bounds the
+mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+the box turns with the link. A collision check raises
+`BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
 
 
 
@@ -339,7 +344,7 @@ A mesh object specified by a filename
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`filename`](#topology-link-visual-mesh-filename){: #topology-link-visual-mesh-filename .spark-required} | `String.t` |  | The path to the 3D model |
-| [`scale`](#topology-link-visual-mesh-scale){: #topology-link-visual-mesh-scale } | `number` | `1` | A scale factor for the mest |
+| [`scale`](#topology-link-visual-mesh-scale){: #topology-link-visual-mesh-scale } | `number` | `1` | A scale factor for the mesh |
 
 
 
@@ -636,6 +641,11 @@ Target: `BB.Dsl.Capsule`
 
 A mesh object specified by a filename
 
+Collision checking reads STL files (binary or ASCII) only, and bounds the
+mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+the box turns with the link. A collision check raises
+`BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
 
 
 
@@ -647,7 +657,7 @@ A mesh object specified by a filename
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`filename`](#topology-link-collision-mesh-filename){: #topology-link-collision-mesh-filename .spark-required} | `String.t` |  | The path to the 3D model |
-| [`scale`](#topology-link-collision-mesh-scale){: #topology-link-collision-mesh-scale } | `number` | `1` | A scale factor for the mest |
+| [`scale`](#topology-link-collision-mesh-scale){: #topology-link-collision-mesh-scale } | `number` | `1` | A scale factor for the mesh |
 
 
 

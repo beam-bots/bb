@@ -73,9 +73,12 @@ defmodule BB.Collision.MeshTest do
     end
 
     test "raises for invalid file" do
-      assert_raise RuntimeError, ~r/Failed to load mesh bounds/, fn ->
-        Mesh.load_bounds!("/nonexistent/file.stl")
-      end
+      error =
+        assert_raise BB.Error.Invalid.CollisionMesh, ~r/nonexistent\/file\.stl/, fn ->
+          Mesh.load_bounds!("/nonexistent/file.stl")
+        end
+
+      assert %{filename: "/nonexistent/file.stl", reason: {:file_stat_error, :enoent}} = error
     end
   end
 

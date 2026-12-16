@@ -6,6 +6,7 @@ defmodule BB.Collision.BroadPhaseTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision.BroadPhase
+  alias BB.Error.Invalid.CollisionMesh
   alias BB.Math.{Quaternion, Transform, Vec3}
 
   describe "overlap?/2" do
@@ -273,17 +274,58 @@ defmodule BB.Collision.BroadPhaseTest do
       assert_in_delta Vec3.x(max_pt), 6.0, 0.001
     end
 
-    test "mesh with non-existent file returns placeholder AABB" do
+    test "mesh with non-existent file raises" do
       geometry = {:mesh, %{filename: "/nonexistent/model.stl", scale: 1.0}}
 
-      transform =
-        Transform.from_position_quaternion(Vec3.new(5.0, 0.0, 0.0), Quaternion.identity())
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
 
-      {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
+      assert %{filename: "/nonexistent/model.stl", reason: {:file_stat_error, :enoent}} = error
+    end
 
-      # Placeholder is a unit sphere around the translation
-      assert_in_delta Vec3.x(min_pt), 4.0, 0.001
-      assert_in_delta Vec3.x(max_pt), 6.0, 0.001
+    @tag :tmp_dir
+    test "mesh whose file isn't an STL raises", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "garbage.stl")
+      File.write!(path, "not a mesh")
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
+
+      assert %{filename: ^path, reason: :invalid_stl} = error
+    end
+
+    @tag :tmp_dir
+    test "mesh whose binary STL holds NaN coordinates raises", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "nan.stl")
+      nan_triangle = :binary.copy(<<0xFF>>, 50)
+      File.write!(path, :binary.copy(<<0>>, 80) <> <<1::little-unsigned-32>> <> nan_triangle)
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
+
+      assert %{filename: ^path, reason: :invalid_stl} = error
+    end
+
+    @tag :tmp_dir
+    test "mesh whose ASCII STL has no vertices raises", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "empty.stl")
+      File.write!(path, "solid empty\n  facet normal 0 0 1\n  endfacet\nendsolid empty\n")
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
+
+      assert %{filename: ^path, reason: :no_vertices_found} = error
     end
 
     test "mesh rotated 90 degrees around Z keeps its box in the mesh's own frame" do
