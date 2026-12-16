@@ -374,6 +374,24 @@ Invalid parameter value.
 
 **Severity:** `:error`
 
+### Reading
+
+A reading a `BB.Controller.Threshold` limit can't be checked against: the
+monitored field holds something other than a number or `nil`. The controller
+fires its action, as for a trip, then raises this and crashes.
+
+**Module:** `BB.Error.Invalid.Reading`
+
+**Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `controller` | `atom` | The controller's DSL name |
+| `field` | `atom \| [atom]` | The controller's `:field` option |
+| `value` | `term` | The reading found there |
+
+**Severity:** `:error`
+
 ### Topology
 
 Invalid topology definition.
