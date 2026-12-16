@@ -655,6 +655,15 @@ BB.PubSub.subscribe(MyRobot.Robot, [:command])
 # => {:bb, [:command, :long_running_command, execution_id], %BB.Message{...}}
 ```
 
+After `:started`, each command publishes exactly one of `:succeeded`, `:failed`
+or `:cancelled`, so a UI can drop the entry when it sees one. `:cancelled` is
+for a command the runtime dropped, because another command's `cancel` option or
+a disarm replaced it. It is published once the command's process has gone, with
+its exit reason in `data.reason`, such as `{:shutdown, :cancelled}` or
+`{:shutdown, :disarmed}`. A command you stop yourself with `BB.Command.cancel/1`
+or `cancel/2` reports what its `result/1` returns instead, as `:succeeded` or
+`:failed`.
+
 ## What's Next?
 
 You now understand the command system and robot state machine. In the next tutorial, we'll:

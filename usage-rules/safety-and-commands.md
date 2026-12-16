@@ -66,6 +66,11 @@ short-lived processes; call the generated function to start one, then
   `:cancel_timeout` (3 seconds by default) is killed without them. Don't call
   the runtime from a command's `terminate/2` or `result/1`: while a `cancel`
   is stopping it, the runtime can't answer.
+- A command the runtime drops - for another command's `cancel` option, or a
+  disarm - publishes a final `BB.Command.Event` with status `:cancelled` on
+  `[:command, name, execution_id]` once its process has gone, with the exit
+  reason in `data.reason`. Every other command ends with `:succeeded` or
+  `:failed`, including one stopped with `BB.Command.cancel/1,2`.
 
 ## Writing a command
 

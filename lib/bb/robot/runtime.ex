@@ -72,6 +72,7 @@ defmodule BB.Robot.Runtime do
     :operational_state,
     :commands,
     :executing_commands,
+    :stopping_commands,
     :category_counts,
     :category_limits,
     :valid_states,
@@ -96,6 +97,9 @@ defmodule BB.Robot.Runtime do
           operational_state: atom(),
           commands: %{atom() => BB.Dsl.Command.t()},
           executing_commands: %{reference() => CommandInfo.t()},
+          stopping_commands: %{
+            reference() => {BB.Command.execution_id(), CommandInfo.t(), holds_slot? :: boolean()}
+          },
           category_counts: %{atom() => non_neg_integer()},
           category_limits: %{atom() => pos_integer()},
           valid_states: [atom()],
@@ -414,6 +418,7 @@ defmodule BB.Robot.Runtime do
       operational_state: initial_state,
       commands: commands,
       executing_commands: %{},
+      stopping_commands: %{},
       category_counts: Map.new(Map.keys(category_limits), &{&1, 0}),
       category_limits: category_limits,
       valid_states: valid_states,
@@ -787,7 +792,25 @@ defmodule BB.Robot.Runtime do
     end)
   end
 
+  # A command the runtime dropped has finished only once its process has gone,
+  # whatever it reported on the way, so its exit is what ends it.
   @impl GenServer
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.stopping_commands, ref) do
+    {{execution_id, command_info, holds_slot?}, stopping_commands} =
+      Map.pop!(state.stopping_commands, ref)
+
+    publish_command_event(
+      state.robot_module,
+      [:command, command_info.name, execution_id],
+      :cancelled,
+      %{reason: reason}
+    )
+
+    state = %{state | stopping_commands: stopping_commands}
+    {:noreply, release_held_slot(state, command_info.category, holds_slot?)}
+  end
+
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
     # Find the command with this monitor ref
     case find_command_by_ref(state.executing_commands, ref) do
@@ -1045,10 +1068,8 @@ defmodule BB.Robot.Runtime do
     |> Task.await_many(:infinity)
 
     Enum.reduce(to_stop, %{state | executing_commands: Map.new(to_keep)}, fn {id, info}, state ->
-      Process.demonitor(info.ref, [:flush])
-
       %{state | category_counts: release_slot(state.category_counts, info.category)}
-      |> forget_legacy_command([id])
+      |> track_stopping(id, info, false)
     end)
   end
 
@@ -1073,24 +1094,45 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  # Nothing is waited for: every command is told to stop and forgotten, so none
-  # holds a slot any longer. They stop with the reason a command gives itself
-  # on the safety transition, so callers see the same outcome whichever
-  # reaches the command first.
+  # Nothing is waited for: every command is told to stop, and none holds a slot
+  # any longer, so the disarm's own work can take one. They stop with the
+  # reason a command gives itself on the safety transition, so callers see the
+  # same outcome whichever reaches the command first.
   defp drop_all_commands(state) do
-    Enum.each(state.executing_commands, fn {_id, info} ->
-      stop_cancelled_command(state, info.pid, {:shutdown, :disarmed})
-      Process.demonitor(info.ref, [:flush])
-    end)
+    Enum.reduce(
+      state.executing_commands,
+      %{
+        state
+        | executing_commands: %{},
+          category_counts:
+            Map.new(state.category_counts, fn {category, _count} -> {category, 0} end)
+      },
+      fn {id, info}, state ->
+        stop_cancelled_command(state, info.pid, {:shutdown, :disarmed})
+        track_stopping(state, id, info, false)
+      end
+    )
+  end
 
+  # A dropped command is no longer running, but it is kept track of until it
+  # has stopped, because until then it may still be commanding actuators.
+  defp track_stopping(state, execution_id, command_info, holds_slot?) do
     %{
       state
-      | executing_commands: %{},
-        category_counts:
-          Map.new(state.category_counts, fn {category, _count} -> {category, 0} end)
+      | stopping_commands:
+          Map.put(
+            state.stopping_commands,
+            command_info.ref,
+            {execution_id, command_info, holds_slot?}
+          )
     }
-    |> forget_legacy_command(Map.keys(state.executing_commands))
+    |> forget_legacy_command([execution_id])
   end
+
+  defp release_held_slot(state, category, true),
+    do: %{state | category_counts: release_slot(state.category_counts, category)}
+
+  defp release_held_slot(state, _category, false), do: state
 
   defp forget_legacy_command(state, execution_ids) do
     if state.current_execution_id in execution_ids do

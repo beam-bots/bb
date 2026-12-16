@@ -86,6 +86,29 @@ defmodule BB.Safety.DisarmWhileExecutingTest.Blocks do
   def result(_state), do: {:ok, :done}
 end
 
+defmodule BB.Safety.DisarmWhileExecutingTest.HoldsOnStop do
+  @moduledoc """
+  Stands in for a motion command that sends its actuator a final command as
+  it stops, which it finishes doing only once the test lets it.
+  """
+  use BB.Command
+
+  @impl BB.Command
+  def handle_command(goal, _context, state), do: {:noreply, Map.put(state, :notify, goal.notify)}
+
+  @impl BB.Command
+  def result(_state), do: {:ok, :stopped}
+
+  @impl BB.Command
+  def terminate(_reason, state) do
+    send(state.notify, {:stopping, self()})
+
+    receive do
+      :finish -> :ok
+    end
+  end
+end
+
 defmodule BB.Safety.DisarmWhileExecutingTest.GatedDisarm do
   @moduledoc """
   Pre-disarm work that waits to be released before the hardware is disarmed.
@@ -275,6 +298,8 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
   import ExUnit.CaptureLog
 
+  alias BB.Command.Event
+  alias BB.Message
   alias BB.Robot.Runtime
   alias BB.Robot.State, as: RobotState
   alias BB.Safety.Controller
@@ -289,7 +314,14 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     use BB
     import BB.Unit
 
-    alias BB.Safety.DisarmWhileExecutingTest.{Blocks, CallsRuntime, IgnoresDisarm, Records, Waits}
+    alias BB.Safety.DisarmWhileExecutingTest.{
+      Blocks,
+      CallsRuntime,
+      HoldsOnStop,
+      IgnoresDisarm,
+      Records,
+      Waits
+    }
 
     states do
       state :recording
@@ -336,6 +368,11 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
       command :blocks do
         handler Blocks
+        category :background
+      end
+
+      command :holds do
+        handler HoldsOnStop
         category :background
       end
     end
@@ -717,6 +754,33 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       send(command, :release)
       assert_receive {:DOWN, _, :process, ^command, _}
     end
+
+    test "publishes :cancelled for a command it cancels once that command has stopped" do
+      BB.subscribe(Robot, [:command, :holds])
+      holds = start_command(Robot.holds(notify: self()))
+
+      assert_receive {:bb, [:command, :holds, execution_id],
+                      %Message{payload: %Event{status: :started}}}
+
+      assert_disarms_through_command(Robot)
+      assert_receive {:stopping, ^holds}
+      Runtime.category_availability(Robot)
+
+      refute_received {:bb, [:command, :holds, ^execution_id],
+                       %Message{payload: %Event{status: :cancelled}}}
+
+      send(holds, :finish)
+
+      assert_receive {:bb, [:command, :holds, ^execution_id],
+                      %Message{
+                        payload: %Event{
+                          status: :cancelled,
+                          data: %{reason: {:shutdown, :disarmed}}
+                        }
+                      }}
+
+      refute_received {:bb, [:command, :holds, ^execution_id], _message}
+    end
   end
 
   describe "BB.Safety.disarm/1, with a short cancel timeout" do
@@ -726,11 +790,15 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       :ok
     end
 
-    test "kills a cancelled command blocked in a callback" do
+    test "kills a cancelled command blocked in a callback, and publishes :cancelled for it" do
+      BB.subscribe(Robot, [:command, :blocks])
       command = start_command(Robot.blocks())
 
       assert_disarms_through_command(Robot)
       assert_receive {:DOWN, _, :process, ^command, :killed}, @disarm_timeout
+
+      assert_receive {:bb, [:command, :blocks, _execution_id],
+                      %Message{payload: %Event{status: :cancelled, data: %{reason: :killed}}}}
     end
   end
 

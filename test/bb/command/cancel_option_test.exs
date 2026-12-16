@@ -85,6 +85,8 @@ defmodule BB.Command.CancelOptionTest do
   """
   use ExUnit.Case, async: false
 
+  alias BB.Command.Event
+  alias BB.Message
   alias BB.Robot.Runtime
   alias BB.Safety.Controller
 
@@ -191,6 +193,27 @@ defmodule BB.Command.CancelOptionTest do
       assert_receive {:started, ^redirect}
     end
 
+    test "publishes :cancelled for the command it cancels once that command has stopped" do
+      BB.subscribe(Robot, [:command, :moving])
+      {:ok, moving} = Robot.moving()
+
+      assert_receive {:bb, [:command, :moving, execution_id],
+                      %Message{payload: %Event{status: :started}}}
+
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, ^moving, _running}
+      send(moving, :finish)
+      assert {:ok, _redirect} = Task.await(redirecting)
+
+      assert_receive {:bb, [:command, :moving, ^execution_id],
+                      %Message{
+                        payload: %Event{
+                          status: :cancelled,
+                          data: %{reason: {:shutdown, :cancelled}}
+                        }
+                      }}
+    end
+
     test "is refused if the robot is disarmed while it waits" do
       {:ok, _moving} = Robot.moving()
       redirecting = Task.async(fn -> Robot.redirect() end)
@@ -210,6 +233,7 @@ defmodule BB.Command.CancelOptionTest do
     end
 
     test "starts once a cancelled command blocked in a callback has been killed" do
+      BB.subscribe(Robot, [:command, :blocked])
       {:ok, blocked} = Robot.blocked()
       ref = Process.monitor(blocked)
       assert_receive {:blocking, ^blocked}
@@ -217,6 +241,9 @@ defmodule BB.Command.CancelOptionTest do
       assert {:ok, redirect} = Robot.redirect()
       assert_receive {:DOWN, ^ref, :process, ^blocked, :killed}
       assert_receive {:started, ^redirect}
+
+      assert_receive {:bb, [:command, :blocked, _execution_id],
+                      %Message{payload: %Event{status: :cancelled, data: %{reason: :killed}}}}
     end
 
     test "starts once a cancelled command that calls the runtime as it stops has been killed" do
