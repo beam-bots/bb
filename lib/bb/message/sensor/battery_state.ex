@@ -62,7 +62,7 @@ defmodule BB.Message.Sensor.BatteryState do
   use BB.Message,
     schema: [
       voltage: [type: :float, required: true, doc: "Voltage in Volts"],
-      current: [type: :float, default: 0.0, doc: "Current in Amperes"],
+      current: [type: :float, default: 0.0, doc: "Current in Amperes, negative when discharging"],
       charge: [type: :float, default: 0.0, doc: "Charge in Ampere-hours"],
       capacity: [type: :float, default: 0.0, doc: "Capacity in Ampere-hours"],
       percentage: [

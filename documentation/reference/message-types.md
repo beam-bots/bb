@@ -102,7 +102,7 @@ Battery status information.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `voltage` | `float` | Yes | Voltage in volts |
-| `current` | `float` | No | Current in amperes. `0.0` when not measured. |
+| `current` | `float` | No | Current in amperes, negative when discharging. `0.0` when not measured. |
 | `charge` | `float` | No | Charge in ampere-hours. `0.0` when not measured. |
 | `capacity` | `float` | No | Capacity in ampere-hours. `0.0` when not measured. |
 | `percentage` | `float \| nil` | No | State of charge as a fraction, `0.0` to `1.0`. `nil` when unknown. |
