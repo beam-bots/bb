@@ -78,8 +78,10 @@ defmodule BB.Parameter do
   A value that passes the parameter's declared schema may still be one a
   component can't use - a resolution a camera can't produce, a gain a servo's
   register won't hold. A component that takes the parameter through
-  `param/1` refuses it by returning `{:error, reason}` from `handle_options/2`.
-  It keeps running on the options it had, and its server:
+  `param/1` refuses it by returning `{:error, reason}` from `handle_options/2`,
+  and a value that fails the component's own `options_schema/0` is refused
+  the same way, with the `Spark.Options.ValidationError` as the reason. The
+  component keeps running on the options it had, and its server:
 
   - logs a warning carrying a `BB.Error.Invalid.Parameter.Rejected`;
   - emits `[:bb, :parameter, :rejected]` telemetry;

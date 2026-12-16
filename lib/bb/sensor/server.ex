@@ -263,9 +263,6 @@ defmodule BB.Sensor.Server do
       {:stop, reason} ->
         {:stop, reason, state}
 
-      {:error, %Spark.Options.ValidationError{} = error} ->
-        {:stop, error, state}
-
       {:error, reason} ->
         ParamResolution.reject(
           state.bb.robot,

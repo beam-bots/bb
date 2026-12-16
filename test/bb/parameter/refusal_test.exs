@@ -222,6 +222,31 @@ defmodule BB.Parameter.RefusalTest do
     end
   end
 
+  describe "a value that fails the component's options schema" do
+    test "is refused rather than stopping the component" do
+      pid = BB.Process.whereis(Robot, :refusing_sensor)
+      ref = Process.monitor(pid)
+
+      :ok = Parameter.set(Robot, @gain, -1)
+
+      assert_receive {:bb, [:param_rejected | @gain],
+                      %Message{
+                        payload: %Rejected{
+                          value: -1,
+                          error: %RejectedError{reason: %Spark.Options.ValidationError{}}
+                        }
+                      }}
+
+      assert_receive {:bb, [:param | @gain],
+                      %Message{payload: %Changed{source: :rejected, new_value: 1}}}
+
+      state = :sys.get_state(pid)
+      refute_received {:DOWN, ^ref, _, _, _}
+      assert state.user_state.gain == 1
+      assert Keyword.fetch!(state.resolved_opts, :gain) == 1
+    end
+  end
+
   describe "{:stop, reason}" do
     test "still stops the component" do
       pid = BB.Process.whereis(Robot, :refusing_sensor)
