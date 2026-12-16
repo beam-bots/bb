@@ -15,6 +15,7 @@ defmodule BB.Parameter.StartRefusalTest do
   alias BB.Parameter.Rejected
   alias BB.Robot.Runtime
   alias BB.Server.ParamResolution
+  alias Spark.Options.ValidationError
 
   @speed [:tuning, :speed]
   @gain [:tuning, :gain]
@@ -159,7 +160,7 @@ defmodule BB.Parameter.StartRefusalTest do
     end
   end
 
-  describe "ParamResolution.init_with_fallback/4" do
+  describe "ParamResolution.init_with_fallback/5" do
     setup do
       start_supervised!(ParameterOnlyRobot)
       BB.subscribe(ParameterOnlyRobot, [:param_rejected])
@@ -236,18 +237,77 @@ defmodule BB.Parameter.StartRefusalTest do
       assert_receive {:rejected, %{path: @undefaulted}}
     end
 
+    test "puts back only the parameter behind an option that fails the schema" do
+      :ok = Parameter.set(ParameterOnlyRobot, @speed, 13)
+      :ok = Parameter.set(ParameterOnlyRobot, @gain, 5)
+      values = %{@speed => 13, @gain => 5}
+
+      assert {:ok, :started} =
+               start(values, fn
+                 %{@speed => 13} -> {:error, invalid(:speed)}
+                 _defaults -> {:ok, :started}
+               end)
+
+      assert_received {:attempt, ^values}
+      assert_received {:attempt, %{@speed => 1, @gain => 5}}
+
+      assert_receive {:bb, [:param | @speed],
+                      %Message{payload: %Changed{new_value: 1, source: :rejected}}}
+
+      assert_received {:bb, [:param_rejected | @speed], %Message{payload: %Rejected{value: 13}}}
+      refute_received {:bb, [:param_rejected | @gain], _}
+      assert Parameter.get(ParameterOnlyRobot, @gain) == {:ok, 5}
+    end
+
+    test "takes a nested option's failure as its top-level option's" do
+      :ok = Parameter.set(ParameterOnlyRobot, @speed, 13)
+
+      assert {:ok, :started} =
+               start(%{@speed => 13, @gain => 1}, fn
+                 %{@speed => 13} -> {:error, invalid(:inner, [:speed])}
+                 _defaults -> {:ok, :started}
+               end)
+
+      assert_receive {:bb, [:param_rejected | @speed], %Message{payload: %Rejected{value: 13}}}
+      assert Parameter.get(ParameterOnlyRobot, @speed) == {:ok, 1}
+    end
+
+    test "stops on an option no parameter sets, leaving every parameter alone" do
+      :ok = Parameter.set(ParameterOnlyRobot, @speed, 13)
+      error = invalid(:static)
+
+      assert {:stop, ^error} = start(%{@speed => 13}, fn _values -> {:error, error} end)
+
+      assert_received {:attempt, _}
+      refute_received {:attempt, _}
+      refute_received {:rejected, _}
+      assert Parameter.get(ParameterOnlyRobot, @speed) == {:ok, 13}
+    end
+
     test "stops with the reason when the component takes no parameters" do
       assert {:stop, :unsupported} = start(%{}, fn _values -> {:error, :unsupported} end)
       refute_received {:rejected, _}
     end
   end
 
+  # Each parameter sets the option named after the last element of its path.
   defp start(values, attempt) do
     test_pid = self()
+    subscriptions = Map.new(values, fn {path, _value} -> {path, List.last(path)} end)
 
-    ParamResolution.init_with_fallback(ParameterOnlyRobot, [:base, :fake], values, fn values ->
-      send(test_pid, {:attempt, values})
-      attempt.(values)
-    end)
+    ParamResolution.init_with_fallback(
+      ParameterOnlyRobot,
+      [:base, :fake],
+      subscriptions,
+      values,
+      fn values ->
+        send(test_pid, {:attempt, values})
+        attempt.(values)
+      end
+    )
+  end
+
+  defp invalid(key, keys_path \\ []) do
+    %ValidationError{key: key, keys_path: keys_path, message: "invalid #{inspect(key)}"}
   end
 end

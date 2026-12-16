@@ -32,7 +32,13 @@ defmodule BB.Server.ParamResolution do
 
       # `start/2` substitutes the values into the options, validates them and
       # calls the component's `init/1`, returning `{:error, reason}` on a refusal
-      ParamResolution.init_with_fallback(robot_module, path, param_values, &start(base, &1))
+      ParamResolution.init_with_fallback(
+        robot_module,
+        path,
+        param_subscriptions,
+        param_values,
+        &start(base, &1)
+      )
 
   In `handle_info/2` for parameter changes:
 
@@ -58,6 +64,7 @@ defmodule BB.Server.ParamResolution do
   alias BB.PubSub
   alias BB.Robot.Runtime
   alias BB.Robot.State, as: RobotState
+  alias Spark.Options.ValidationError
 
   @type subscriptions :: %{[atom()] => atom()}
   @type values :: %{[atom()] => term()}
@@ -178,23 +185,32 @@ defmodule BB.Server.ParamResolution do
   its `init/1` returned `{:error, reason}`, or the options failed its
   `options_schema/0`.
 
-  On a refusal every parameter in `values` is reported, and each one whose
-  declared default differs from its value is put back to that default.
-  `attempt` is then called once more with the defaults. If no parameter could
-  be put back, or the defaults are refused too, the server stops with the
-  reason.
+  The refused parameters are reported, and each one whose declared default
+  differs from its value is put back to that default. `attempt` is then
+  called once more with those defaults. If no parameter could be put back, or
+  the defaults are refused too, the server stops with the reason.
+
+  When `init/1` refuses, every parameter in `values` is taken to be refused.
+  When `options_schema/0` fails, only the parameter behind the option it
+  failed on is; a failure on an option no parameter sets is a configuration
+  error, so the server stops with it straight away and leaves every
+  parameter's value alone.
   """
   @spec init_with_fallback(
           module() | RobotState.t(),
           [atom()] | module(),
+          subscriptions(),
           values(),
           (values() -> result)
         ) :: result | {:stop, term()}
         when result: term()
-  def init_with_fallback(robot_module_or_state, component, values, attempt) do
+  def init_with_fallback(robot_module_or_state, component, subscriptions, values, attempt) do
     case attempt.(values) do
-      {:error, reason} -> fall_back(robot_module_or_state, component, values, reason, attempt)
-      result -> result
+      {:error, reason} ->
+        fall_back(robot_module_or_state, component, subscriptions, values, reason, attempt)
+
+      result ->
+        result
     end
   end
 
@@ -231,21 +247,37 @@ defmodule BB.Server.ParamResolution do
     report(robot_module_or_state, component, changed.path, value, revert(changed, kept), reason)
   end
 
-  defp fall_back(robot_module_or_state, component, values, reason, attempt) do
+  defp fall_back(robot_module_or_state, component, subscriptions, values, reason, attempt) do
     {_robot_module, robot_state} = normalise_robot_arg(robot_module_or_state)
+    refused = refused_values(reason, subscriptions, values)
 
     defaults =
-      Map.new(values, fn {param_path, value} ->
+      Map.new(refused, fn {param_path, value} ->
         {param_path, default_or(robot_state, param_path, value)}
       end)
 
-    for {param_path, value} <- values do
+    for {param_path, value} <- refused do
       revert = revert_to_default(value, Map.fetch!(defaults, param_path))
       report(robot_module_or_state, component, param_path, value, revert, reason)
     end
 
-    retry(robot_module_or_state, component, values, defaults, reason, attempt)
+    retry(
+      robot_module_or_state,
+      component,
+      subscriptions,
+      values,
+      Map.merge(values, defaults),
+      reason,
+      attempt
+    )
   end
+
+  defp refused_values(%ValidationError{} = error, subscriptions, values) do
+    option = hd(error.keys_path ++ [error.key])
+    Map.filter(values, fn {param_path, _value} -> subscriptions[param_path] == option end)
+  end
+
+  defp refused_values(_reason, _subscriptions, values), do: values
 
   defp default_or(robot_state, param_path, value) do
     case RobotState.get_parameter_default(robot_state, param_path) do
@@ -257,13 +289,21 @@ defmodule BB.Server.ParamResolution do
   defp revert_to_default(value, value), do: :keep
   defp revert_to_default(_value, default), do: {:revert, default}
 
-  defp retry(_robot_module_or_state, _component, values, values, reason, _attempt),
-    do: {:stop, reason}
+  defp retry(
+         _robot_module_or_state,
+         _component,
+         _subscriptions,
+         values,
+         values,
+         reason,
+         _attempt
+       ),
+       do: {:stop, reason}
 
-  defp retry(robot_module_or_state, component, _values, defaults, _reason, attempt) do
+  defp retry(robot_module_or_state, component, subscriptions, _values, defaults, _reason, attempt) do
     case attempt.(defaults) do
       {:error, reason} ->
-        for {param_path, value} <- defaults do
+        for {param_path, value} <- refused_values(reason, subscriptions, defaults) do
           report(robot_module_or_state, component, param_path, value, :keep, reason)
         end
 

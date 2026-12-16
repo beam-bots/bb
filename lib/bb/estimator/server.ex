@@ -253,7 +253,13 @@ defmodule BB.Estimator.Server do
           deferred_request: nil
         }
 
-        ParamResolution.init_with_fallback(bb.robot, bb.path, param_values, &start(base, &1))
+        ParamResolution.init_with_fallback(
+          bb.robot,
+          bb.path,
+          param_subscriptions,
+          param_values,
+          &start(base, &1)
+        )
 
       {:error, error} ->
         {:stop, error}

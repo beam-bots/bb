@@ -110,6 +110,7 @@ defmodule BB.Command.Server do
     ParamResolution.init_with_fallback(
       context.robot_state,
       callback_module,
+      param_subscriptions,
       param_values,
       &start(base, &1)
     )
