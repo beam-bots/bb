@@ -242,6 +242,27 @@ defmodule Mix.Tasks.Bb.UpgradeTest do
       assert upgrade(%{"lib/test/not_a_robot.ex" => source}).warnings == []
     end
 
+    test "ignores files outside config, lib and test that another task has loaded" do
+      source =
+        robot("""
+          topology do
+            link :base do
+              collision do
+                box do
+                end
+              end
+            end
+          end
+        """)
+
+      igniter =
+        test_project(files: %{"scripts/robot.exs" => source})
+        |> Igniter.include_glob("scripts/*.exs")
+        |> Igniter.compose_task("bb.upgrade", ["0.38.1", "0.39.0"])
+
+      assert igniter.warnings == []
+    end
+
     test "flags each cancel_timeout that isn't a literal integer from 1 to 4000" do
       config = """
       import Config

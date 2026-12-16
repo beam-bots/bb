@@ -17,7 +17,8 @@ if Code.ensure_loaded?(Igniter) do
     `config/`, `lib/` and `test/`, warns about each place that needs a
     decision, and points at the upgrade guide, "How to Upgrade BB", for the
     changes that can't be found in source. A project with no robots gets the
-    pointer and nothing else.
+    pointer and nothing else. Only those directories at the project root are
+    read: an umbrella's apps under `apps/` aren't.
 
     ## 0.39.0
 
@@ -56,12 +57,15 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp report_0_39_0(igniter, _opts) do
-      igniter = Igniter.include_glob(igniter, @sources)
+      sources = GlobEx.compile!(@sources)
+      igniter = Igniter.include_glob(igniter, sources)
 
+      # Under `mix igniter.upgrade` other packages' upgrade tasks share this
+      # igniter, so it can hold sources they loaded from anywhere.
       findings =
         igniter.rewrite
         |> Rewrite.sources()
-        |> Enum.filter(&(Path.extname(&1.path) in [".ex", ".exs"]))
+        |> Enum.filter(&GlobEx.match?(sources, &1.path))
         |> Enum.sort_by(& &1.path)
         |> Enum.flat_map(&findings_in/1)
 
