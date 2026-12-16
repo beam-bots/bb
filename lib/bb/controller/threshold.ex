@@ -15,7 +15,8 @@ defmodule BB.Controller.Threshold do
   - `:message_types` - Payload modules to receive (default: `[]`, every message
     under the topic)
   - `:field` - Field path to extract from message payload (required)
-  - `:min` - Minimum acceptable value (at least one of min/max required)
+  - `:min` - Minimum acceptable value (at least one of min/max required; no
+    greater than `:max`)
   - `:max` - Maximum acceptable value (at least one of min/max required)
   - `:allow_nil?` - Ignore a `nil` reading (default: `false`)
   - `:action` - Action to trigger when threshold exceeded (required)
@@ -60,6 +61,19 @@ defmodule BB.Controller.Threshold do
   - a one-off non-numeric reading costs a restart, and is otherwise lost;
   - readings that keep arriving non-numeric crash it again and again, until
     the restarts escalate through supervision and the robot latches `:error`.
+
+  ## Parameters
+
+  `:min`, `:max`, `:allow_nil?`, `:field`, `:cooldown_ms` and `:action` follow a
+  parameter they reference: the next reading after a change is checked against
+  the new values. A `:min` or `:max` parameter must be a `:float`. `:topic` and
+  `:message_types` are fixed when the controller starts.
+
+  A change that leaves `:min` above `:max` stops the controller with a
+  `Spark.Options.ValidationError`, as does such a band at start. Its restarts
+  fail on the same stored value, so the failure escalates until the robot
+  latches `:error`. Fix the parameter, then `BB.Safety.force_disarm/1`.
+  Giving the two parameters `min`/`max` ranges that don't overlap rules it out.
   """
 
   use BB.Controller,
@@ -75,7 +89,7 @@ defmodule BB.Controller.Threshold do
         required: true,
         doc: "Field path to extract from message payload"
       ],
-      min: [type: :float, doc: "Minimum acceptable value"],
+      min: [type: :float, doc: "Minimum acceptable value; no greater than `max`"],
       max: [type: :float, doc: "Maximum acceptable value"],
       allow_nil?: [
         type: :boolean,
@@ -93,22 +107,59 @@ defmodule BB.Controller.Threshold do
 
   alias BB.Controller.PatternMatch
   alias BB.Error.Invalid
+  alias Spark.Options.ValidationError
 
   @impl BB.Controller
   def init(opts) do
-    min = opts[:min]
-    max = opts[:max]
-
-    unless min || max do
-      raise ArgumentError, "BB.Controller.Threshold requires at least one of :min or :max"
+    case pattern_match_opts(opts) do
+      {:ok, pattern_opts} -> PatternMatch.init(pattern_opts)
+      {:error, error} -> {:stop, error}
     end
+  end
 
-    pattern_opts = Keyword.put(opts, :match, build_match_fn(opts))
-
-    PatternMatch.init(pattern_opts)
+  @impl BB.Controller
+  def handle_options(opts, state) do
+    case pattern_match_opts(opts) do
+      {:ok, pattern_opts} -> PatternMatch.handle_options(pattern_opts, state)
+      {:error, error} -> {:stop, error}
+    end
   end
 
   defdelegate handle_info(msg, state), to: PatternMatch
+
+  @spec pattern_match_opts(keyword()) :: {:ok, keyword()} | {:error, ValidationError.t()}
+  defp pattern_match_opts(opts) do
+    with :ok <- validate_bounds(opts[:min], opts[:max]) do
+      {:ok, Keyword.put(opts, :match, build_match_fn(opts))}
+    end
+  end
+
+  # Spark validates each key on its own, so these cross-key rules are checked
+  # here - as a `Spark.Options.ValidationError`, so a caller sees one kind of
+  # option failure rather than two. `init/1` holds the same rules as
+  # `handle_options/2`, so a restart can't accept a value the running controller
+  # refused.
+  defp validate_bounds(nil, nil) do
+    {:error,
+     ValidationError.exception(
+       key: :min,
+       value: nil,
+       message: "BB.Controller.Threshold requires at least one of :min or :max"
+     )}
+  end
+
+  defp validate_bounds(min, max) when is_number(min) and is_number(max) and min > max do
+    {:error,
+     ValidationError.exception(
+       key: :min,
+       value: min,
+       message:
+         "invalid value for :min option: #{inspect(min)} is above :max (#{inspect(max)}), " <>
+           "so every reading would be out of range"
+     )}
+  end
+
+  defp validate_bounds(_min, _max), do: :ok
 
   defp build_match_fn(opts) do
     controller = List.last(opts[:bb].path)

@@ -32,6 +32,13 @@ defmodule BB.Controller.PatternMatch do
   such as a servo's `JointState` and status message at the same joint path, and
   a predicate that reads a field one of them lacks raises and crashes the
   controller.
+
+  ## Parameters
+
+  `:action` and `:cooldown_ms` follow a parameter they reference. A change to
+  `:cooldown_ms` counts from the last trigger, not from the change. `:topic`,
+  `:message_types` and `:match` are fixed when the controller starts: no
+  parameter type can hold a list or a function.
   """
 
   use BB.Controller,
@@ -85,6 +92,9 @@ defmodule BB.Controller.PatternMatch do
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
+
+  @impl BB.Controller
+  def handle_options(new_opts, state), do: {:ok, %{state | opts: new_opts}}
 
   defp cooldown_elapsed?(%{last_triggered: :never}), do: true
 

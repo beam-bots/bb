@@ -43,6 +43,7 @@ defmodule BB.Controller.ThresholdTest do
   alias BB.Controller.Threshold
   alias BB.Controller.ThresholdTest.{Notify, OtherReading, Reading, Unrelated}
   alias BB.Error.Invalid
+  alias Spark.Options.ValidationError
 
   defmodule Robot do
     @moduledoc false
@@ -126,6 +127,56 @@ defmodule BB.Controller.ThresholdTest do
                   max: 13.0,
                   cooldown_ms: 0,
                   action: handle_event(&Notify.triggered/2)}
+
+      controller :exact,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :exact],
+                  field: [:supply, :voltage],
+                  min: 12.0,
+                  max: 12.0,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+    end
+
+    topology do
+      link :base do
+      end
+    end
+  end
+
+  defmodule ParamRobot do
+    @moduledoc false
+    use BB
+
+    alias BB.Controller.ThresholdTest.Notify
+
+    parameters do
+      group :limits do
+        param :min, type: :float, default: 11.0
+        param :max, type: :float, default: 13.0
+        param :allow_nil?, type: :boolean, default: false
+        param :cooldown_ms, type: :integer, default: :timer.minutes(1)
+      end
+    end
+
+    controllers do
+      controller :param_band,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :param_band],
+                  field: [:supply, :voltage],
+                  min: param([:limits, :min]),
+                  max: param([:limits, :max]),
+                  allow_nil?: param([:limits, :allow_nil?]),
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :param_slow,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :param_slow],
+                  field: [:supply, :voltage],
+                  max: 13.0,
+                  cooldown_ms: param([:limits, :cooldown_ms]),
+                  action: handle_event(&Notify.triggered/2)}
     end
 
     topology do
@@ -135,20 +186,30 @@ defmodule BB.Controller.ThresholdTest do
   end
 
   describe "init/1 validation" do
-    test "raises when neither min nor max is provided" do
-      opts = [
-        bb: %{robot: Robot, path: [:controller, :test]},
-        topic: [:sensor, :test],
-        field: :value,
-        action: Action.command(:disarm),
-        cooldown_ms: 1000
-      ]
+    test "stops when neither min nor max is provided" do
+      assert {:stop, %ValidationError{key: :min, value: nil} = error} =
+               Threshold.init(init_opts([]))
 
-      assert_raise ArgumentError,
-                   "BB.Controller.Threshold requires at least one of :min or :max",
-                   fn ->
-                     Threshold.init(opts)
-                   end
+      assert Exception.message(error) =~ "at least one of :min or :max"
+    end
+
+    test "stops when min is above max" do
+      assert {:stop, %ValidationError{key: :min, value: 300.0} = error} =
+               Threshold.init(init_opts(min: 300.0, max: 200.0))
+
+      assert Exception.message(error) =~ "above :max"
+    end
+  end
+
+  describe "a zero-width band" do
+    setup :start_robot
+
+    test "starts, and trips on any reading but its one value" do
+      publish(:exact, %Reading{supply: %{voltage: 12.5}})
+      assert_receive {:triggered, :exact, %Reading{supply: %{voltage: 12.5}}}
+
+      publish(:exact, %Reading{supply: %{voltage: 12.0}})
+      refute_triggered(:exact)
     end
   end
 
@@ -315,6 +376,88 @@ defmodule BB.Controller.ThresholdTest do
     end
   end
 
+  describe "parameter-backed options" do
+    setup :start_param_robot
+
+    test "follow a change to max" do
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: 12.5}})
+      refute_triggered(ParamRobot, :param_band)
+
+      set_param(:param_band, :max, 12.0)
+
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: 12.5}})
+      assert_receive {:triggered, :param_band, %Reading{supply: %{voltage: 12.5}}}
+
+      set_param(:param_band, :max, 14.0)
+
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: 13.5}})
+      refute_triggered(ParamRobot, :param_band)
+    end
+
+    test "follow a change to min" do
+      set_param(:param_band, :min, 12.0)
+
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: 11.5}})
+      assert_receive {:triggered, :param_band, %Reading{supply: %{voltage: 11.5}}}
+    end
+
+    test "follow a change to allow_nil?" do
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: nil}})
+      assert_receive {:triggered, :param_band, %Reading{supply: %{voltage: nil}}}
+
+      set_param(:param_band, :allow_nil?, true)
+
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: nil}})
+      refute_triggered(ParamRobot, :param_band)
+    end
+
+    test "follow a change to cooldown_ms" do
+      publish(ParamRobot, :param_slow, %Reading{supply: %{voltage: 14.0}})
+      assert_receive {:triggered, :param_slow, %Reading{supply: %{voltage: 14.0}}}
+
+      publish(ParamRobot, :param_slow, %Reading{supply: %{voltage: 14.0}})
+      refute_triggered(ParamRobot, :param_slow)
+
+      set_param(:param_slow, :cooldown_ms, 0)
+
+      publish(ParamRobot, :param_slow, %Reading{supply: %{voltage: 14.0}})
+      assert_receive {:triggered, :param_slow, %Reading{supply: %{voltage: 14.0}}}
+    end
+
+    test "stop the controller when min is raised above max" do
+      pid = BB.Process.whereis(ParamRobot, :param_band)
+      ref = Process.monitor(pid)
+
+      :ok = BB.Parameter.set(ParamRobot, [:limits, :min], 14.0)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, %ValidationError{key: :min, value: 14.0}},
+                     1_000
+    end
+  end
+
+  defp init_opts(bounds) do
+    [
+      bb: %{robot: Robot, path: [:test]},
+      topic: [:sensor, :test],
+      field: :value,
+      allow_nil?: false,
+      action: Action.command(:disarm),
+      cooldown_ms: 1000
+    ] ++ bounds
+  end
+
+  defp start_param_robot(_context) do
+    :persistent_term.put({Notify, ParamRobot}, self())
+    on_exit(fn -> :persistent_term.erase({Notify, ParamRobot}) end)
+    start_supervised!(ParamRobot)
+    :ok
+  end
+
+  defp set_param(controller, name, value) do
+    :ok = BB.Parameter.set(ParamRobot, [:limits, name], value)
+    :sys.get_state(BB.Process.whereis(ParamRobot, controller))
+  end
+
   defp start_robot(_context) do
     :persistent_term.put({Notify, Robot}, self())
     on_exit(fn -> :persistent_term.erase({Notify, Robot}) end)
@@ -322,11 +465,11 @@ defmodule BB.Controller.ThresholdTest do
     :ok
   end
 
-  defp publish(controller, payload) do
+  defp publish(robot \\ Robot, controller, payload) do
     message =
       BB.Message.new!(payload.__struct__, controller, Map.to_list(Map.from_struct(payload)))
 
-    BB.publish(Robot, [:sensor, controller], message)
+    BB.publish(robot, [:sensor, controller], message)
   end
 
   defp assert_crashes_on(controller, payload) do
@@ -335,13 +478,15 @@ defmodule BB.Controller.ThresholdTest do
 
     publish(controller, payload)
 
-    assert_receive {:DOWN, ^ref, :process, ^pid, {%Invalid.Reading{} = error, _stacktrace}}
+    assert_receive {:DOWN, ^ref, :process, ^pid, {%Invalid.Reading{} = error, _stacktrace}},
+                   1_000
+
     refute_received {:triggered, ^controller, _}
     error
   end
 
-  defp refute_triggered(controller) do
-    :sys.get_state(BB.Process.whereis(Robot, controller))
+  defp refute_triggered(robot \\ Robot, controller) do
+    :sys.get_state(BB.Process.whereis(robot, controller))
     refute_received {:triggered, ^controller, _}
   end
 end
