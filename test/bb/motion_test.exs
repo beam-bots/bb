@@ -8,6 +8,7 @@ defmodule BB.MotionTest do
   import ExUnit.CaptureLog
 
   alias BB.Command.Context
+  alias BB.Error.Hardware.DeviceError
   alias BB.Error.Kinematics.MultiFailed
   alias BB.Error.Kinematics.Unreachable
   alias BB.Error.State.ActuatorNotRunning
@@ -36,6 +37,51 @@ defmodule BB.MotionTest do
 
     @impl BB.Actuator
     def handle_command(_message, _state), do: raise("servo bus fault")
+  end
+
+  defmodule RefusingActuator do
+    @moduledoc false
+    use BB.Actuator, options_schema: []
+
+    alias BB.Error.Hardware.DeviceError
+
+    @impl BB.Actuator
+    def disarm(_opts), do: :ok
+
+    @impl BB.Actuator
+    def capabilities(_opts), do: [:position_feedback]
+
+    @impl BB.Actuator
+    def init(opts) do
+      bb = Keyword.fetch!(opts, :bb)
+      BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+      {:ok, %{}}
+    end
+
+    @impl BB.Actuator
+    def handle_command(_message, state),
+      do: {:reply, {:error, DeviceError.exception(device: :servo, error_code: 3)}, state}
+  end
+
+  defmodule RefusingMotionRobot do
+    @moduledoc false
+    use BB
+
+    topology do
+      link :base_link do
+        joint :refusing_joint do
+          type(:revolute)
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(90 degree_per_second))
+          end
+
+          actuator :refusing_servo, BB.MotionTest.RefusingActuator
+          link(:refusing_arm)
+        end
+      end
+    end
   end
 
   defmodule SlowMotionRobot do
@@ -625,6 +671,22 @@ defmodule BB.MotionTest do
                )
 
       release(LateAndMissingMotionRobot, :late_servo)
+    end
+
+    test "passes reply_on_reject? on, so a driver's refusal reaches a :direct caller" do
+      start_supervised!(RefusingMotionRobot)
+      :ok = BB.Safety.arm(RefusingMotionRobot)
+      command_id = make_ref()
+
+      assert :ok =
+               Motion.send_positions(RefusingMotionRobot, %{refusing_joint: 0.7},
+                 delivery: :direct,
+                 command_id: command_id,
+                 reply_on_reject?: true
+               )
+
+      assert_receive {:bb, :command_rejected, :refusing_servo, ^command_id, %DeviceError{}},
+                     500
     end
 
     test "an actuator crashing mid-command exits the caller in a way it can catch" do
