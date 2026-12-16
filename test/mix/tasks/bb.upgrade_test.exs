@@ -242,6 +242,28 @@ defmodule Mix.Tasks.Bb.UpgradeTest do
       assert upgrade(%{"lib/test/not_a_robot.ex" => source}).warnings == []
     end
 
+    test "flags each call to `BB.Command.cancel`, aliased or not" do
+      source = """
+      defmodule Test.Stopper do
+        alias BB.Command
+
+        def stop(pid), do: BB.Command.cancel(pid)
+        def stop(robot, id), do: Command.cancel(robot, id)
+        def stop_soon(pid), do: BB.Command.cancel(pid, 10_000)
+        def other(pid), do: GenServer.stop(pid)
+      end
+      """
+
+      igniter = upgrade(%{"lib/test/stopper.ex" => source})
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "`terminate/2`")
+      assert warning =~ "lib/test/stopper.ex:4\n"
+      assert warning =~ "lib/test/stopper.ex:5\n"
+      assert warning =~ "lib/test/stopper.ex:6\n"
+      refute warning =~ "lib/test/stopper.ex:7\n"
+    end
+
     test "ignores files outside config, lib and test that another task has loaded" do
       source =
         robot("""

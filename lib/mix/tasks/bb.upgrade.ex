@@ -34,7 +34,10 @@ if Code.ensure_loaded?(Igniter) do
 
     In every file, it warns about each `cancel_timeout:` that isn't a literal
     integer from 1 to 4000, which a robot now refuses to start with, and each
-    other mention of `:cancel_timeout`, whose value it can't check.
+    other mention of `:cancel_timeout`, whose value it can't check. It also
+    warns about each call to `BB.Command.cancel`, written in full or as
+    `Command.cancel`, since a cancelled command that doesn't stop in time is
+    now killed without running its `terminate/2`.
     """
 
     use Igniter.Mix.Task
@@ -88,6 +91,7 @@ if Code.ensure_loaded?(Igniter) do
       ast
       |> robot_findings()
       |> Enum.concat(cancel_timeout_findings(ast))
+      |> Enum.concat(cancel_call_findings(ast))
       |> Enum.map(&put_elem(&1, 1, "#{source.path}:#{elem(&1, 1)}"))
     end
 
@@ -195,6 +199,22 @@ if Code.ensure_loaded?(Igniter) do
       Enum.reverse(findings)
     end
 
+    # `Command.cancel` is taken to be `BB.Command` aliased: a warning only names
+    # a place to look.
+    defp cancel_call_findings(ast) do
+      {_ast, findings} =
+        Macro.prewalk(ast, [], fn
+          {{:., _, [{:__aliases__, _, aliases}, :cancel]}, meta, _args} = node, findings
+          when aliases in [[:BB, :Command], [:Command]] ->
+            {node, [{:command_cancel, meta[:line]} | findings]}
+
+          node, findings ->
+            {node, findings}
+        end)
+
+      Enum.reverse(findings)
+    end
+
     defp cancel_timeout_finding(meta, value, findings) do
       case literal(value) do
         {:ok, timeout} when is_integer(timeout) and timeout in 1..@max_cancel_timeout ->
@@ -251,6 +271,19 @@ if Code.ensure_loaded?(Igniter) do
       they are full side lengths. If you halved them to make up for the old
       behaviour, double them, and use the collision checks' `margin:` option for
       a deliberate buffer:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:command_cancel, locations) do
+      """
+      bb 0.39.0 kills a command that hasn't stopped within 3000 milliseconds of
+      `BB.Command.cancel/1`, or of `cancel/2`'s timeout, where it used to wait
+      for as long as the command took. A killed command's `terminate/2` and
+      `result/1` don't run, so a command that makes its hardware safe in
+      `terminate/2`, and takes longer than that, now skips it. Check the
+      commands each of these cancels:
 
       #{list(locations)}
       """
