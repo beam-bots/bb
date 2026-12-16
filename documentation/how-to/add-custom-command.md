@@ -75,17 +75,17 @@ defmodule MyRobot.MoveToCommand do
       PubSub.subscribe(context.robot_module, [:sensor, joint_name])
     end
 
-    # Send commands to actuators
-    for {joint_name, position} <- target do
-      BB.Actuator.set_position(context.robot_module, joint_name, position)
-    end
+    case BB.Motion.send_positions(context, target) do
+      :ok ->
+        {:noreply, Map.merge(state, %{
+          target: target,
+          velocity: velocity,
+          positions: %{}
+        })}
 
-    # Store target and wait for completion
-    {:noreply, Map.merge(state, %{
-      target: target,
-      velocity: velocity,
-      positions: %{}
-    })}
+      {:error, error} ->
+        {:stop, :normal, %{state | result: {:error, error}}}
+    end
   end
 
   @impl BB.Command

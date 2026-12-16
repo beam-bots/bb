@@ -284,13 +284,13 @@ A command handler might publish a target position:
 def handle_command(goal, context, state) do
   target = Map.fetch!(goal, :position)
 
-  # Send the target to the actuator to follow
-  BB.Actuator.set_position(context.robot_module, :shoulder_servo, target)
-
   # Subscribe to sensor feedback
   PubSub.subscribe(context.robot_module, [:sensor, :shoulder])
 
-  {:noreply, %{state | target: target}}
+  case BB.Actuator.set_position(context.robot_module, :shoulder_servo, target) do
+    :ok -> {:noreply, %{state | target: target}}
+    {:error, error} -> {:stop, :normal, %{state | result: {:error, error}}}
+  end
 end
 
 @impl BB.Command
