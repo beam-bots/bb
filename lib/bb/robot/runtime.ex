@@ -56,6 +56,7 @@ defmodule BB.Robot.Runtime do
   alias BB.{Message, PubSub}
   alias BB.Message.Sensor.JointState
   alias BB.Parameter.Changed, as: ParameterChanged
+  alias BB.Parameter.Rejected, as: ParameterRejected
   alias BB.Parameter.Schema, as: ParameterSchema
   alias BB.Parameter.Type, as: ParameterType
   alias BB.Robot.ParamResolver
@@ -281,6 +282,19 @@ defmodule BB.Robot.Runtime do
   @spec get_robot(module()) :: BB.Robot.t()
   def get_robot(robot_module) do
     GenServer.call(via(robot_module), :get_robot)
+  end
+
+  @doc false
+  # Reports a value a component refused. The runtime publishes `rejected` on
+  # `[:param_rejected | path]` and, given `{:revert, value}`, puts the parameter
+  # back to `value` only while it still holds the refused value, so a newer
+  # `BB.Parameter.set/3` is never overwritten.
+  #
+  # A cast rather than a call: a command server can't block on the runtime,
+  # which starts and stops commands synchronously.
+  @spec reject_parameter(module(), ParameterRejected.t(), :keep | {:revert, term()}) :: :ok
+  def reject_parameter(robot_module, %ParameterRejected{} = rejected, revert) do
+    GenServer.cast(via(robot_module), {:reject_parameter, rejected, revert})
   end
 
   @doc """
@@ -607,6 +621,17 @@ defmodule BB.Robot.Runtime do
       # Stale completion - ignore
       {:noreply, state}
     end
+  end
+
+  def handle_cast({:reject_parameter, %ParameterRejected{} = rejected, revert}, state) do
+    PubSub.publish(
+      state.robot_module,
+      [:param_rejected | rejected.path],
+      Message.new!(ParameterRejected, :parameter, Map.to_list(Map.from_struct(rejected)))
+    )
+
+    revert_rejected_parameter(state, rejected, revert)
+    {:noreply, state}
   end
 
   def handle_cast({:command_crashed, execution_id, error}, state) do
@@ -1375,6 +1400,23 @@ defmodule BB.Robot.Runtime do
           :ok
       end
     end)
+  end
+
+  defp revert_rejected_parameter(_state, _rejected, :keep), do: :ok
+
+  defp revert_rejected_parameter(state, %ParameterRejected{path: path, value: refused}, {
+         :revert,
+         value
+       }) do
+    case RobotState.get_parameter(state.robot_state, path) do
+      {:ok, ^refused} ->
+        RobotState.set_parameter(state.robot_state, path, value)
+        save_to_store(state, path, value)
+        publish_parameter_change(state.robot_module, path, refused, value, :rejected)
+
+      _ ->
+        :ok
+    end
   end
 
   defp publish_parameter_change(robot_module, path, old_value, new_value, source) do
