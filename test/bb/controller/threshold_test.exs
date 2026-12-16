@@ -156,6 +156,7 @@ defmodule BB.Controller.ThresholdTest do
         param :max, type: :float, default: 13.0
         param :allow_nil?, type: :boolean, default: false
         param :cooldown_ms, type: :integer, default: :timer.minutes(1)
+        param :field, type: :atom, default: :temperature
       end
     end
 
@@ -176,6 +177,14 @@ defmodule BB.Controller.ThresholdTest do
                   field: [:supply, :voltage],
                   max: 13.0,
                   cooldown_ms: param([:limits, :cooldown_ms]),
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :param_field,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :param_field],
+                  field: param([:limits, :field]),
+                  max: 13.0,
+                  cooldown_ms: 0,
                   action: handle_event(&Notify.triggered/2)}
     end
 
@@ -429,6 +438,16 @@ defmodule BB.Controller.ThresholdTest do
 
       publish(ParamRobot, :param_slow, %Reading{supply: %{voltage: 14.0}})
       assert_receive {:triggered, :param_slow, %Reading{supply: %{voltage: 14.0}}}
+    end
+
+    test "follow a change to field" do
+      publish(ParamRobot, :param_field, %Reading{temperature: 12.0, supply: 14.0})
+      refute_triggered(ParamRobot, :param_field)
+
+      set_param(:param_field, :field, :supply)
+
+      publish(ParamRobot, :param_field, %Reading{temperature: 12.0, supply: 14.0})
+      assert_receive {:triggered, :param_field, %Reading{supply: 14.0}}
     end
 
     test "stop the controller when min is raised above max" do
