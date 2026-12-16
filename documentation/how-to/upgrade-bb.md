@@ -54,7 +54,14 @@ Collision meshes changed too:
 
 - A mesh is checked as the axis-aligned box of its vertices in its own frame,
   scaled and turned with the link. It used to be its bounding sphere, which is
-  looser for most meshes. A negative `scale` mirrors the mesh, as in URDF.
+  looser for most meshes. A negative `scale` inverts the mesh through its
+  origin, on all three axes; BB has no per-axis mirror. A `scale` of zero
+  fails the compile.
+- `mix bb.from_urdf` warns about a mesh whose URDF `scale` differs between
+  axes, because it imports only the X value. It used to drop the others
+  silently, so a mesh mirrored with a scale such as `1 -1 1` was imported
+  unmirrored, with its collision bounds on the wrong side of the link. Check
+  every mesh you imported from URDF with a mirroring scale.
 - A mesh that can't be loaded, or whose geometry is malformed, raises
   `BB.Error.Invalid.CollisionMesh` from the collision check. It used to become
   a 1 m sphere without a word. Code that assumed collision checks never raise,
@@ -102,6 +109,11 @@ and never tripped a `min`. Now:
   0.7.0 onwards, so an over-temperature threshold now trips on a failing
   sensor instead of staying silent. A message without the field at all is
   still ignored.
+- A nested `field` whose path runs through anything other than a map or
+  `nil`, such as `supply: :error` for `field: [:supply, :voltage]`, is a
+  non-numeric reading and runs the action as above. It used to be ignored
+  as a message without the field, so a failed read reported at the parent
+  level silently disabled the limit.
 - Publish `nil` for a failed read rather than an atom or a string. Point a
   `field` at a number. Use `message_types` to pick the payload when several
   share a path.
@@ -117,10 +129,14 @@ Some configurations no longer start:
 - A Threshold whose literal `min` is above its `max`. Correct the bounds.
 - A Threshold with neither `min` nor `max`. It now stops with a
   `Spark.Options.ValidationError` rather than raising `ArgumentError`.
+- A Threshold whose `field` is `nil` or an empty path, which made the whole
+  payload the reading and tripped on every message. It now stops with a
+  `Spark.Options.ValidationError`.
 - An `action` that isn't built with `command/1,2` or `handle_event/1`. It
   could never have run.
 
-A parameter change that would leave `min` above `max` is refused, and the
+A parameter change that would leave `min` above `max`, or `field` `nil` or
+empty, is refused, and the
 controller keeps its old limits (see the parameter section below). Each
 change is checked on its own, so widen a band before narrowing it: to move it
 up, raise `max` before `min`; to move it down, lower `min` before `max`.
@@ -144,6 +160,7 @@ robot that built without warnings can still fail here:
   `acceleration` limit (never checked before);
 - a `box`, `sphere`, `cylinder` or `capsule` with a negative dimension, in
   `collision` or `visual` geometry (never checked before);
+- a `mesh` with `scale(0)` (never checked before);
 - an invalid estimator: bad inputs, a cycle, or an `on_degraded`, `on_lost` or
   `on_recovered` that names a command the robot doesn't have.
 
@@ -178,9 +195,10 @@ and every call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`.
 - **Cancelled commands are killed if they don't stop in time.** A command
   stopped with `BB.Command.cancel/1`, or `cancel/2` by execution id, is
   killed after 3000 milliseconds; `cancel/2` with a pid takes its own
-  timeout. These used to wait for as long as the command took. A command
-  dropped by a disarm, or by another command's `cancel`, is killed after the
-  robot's `:cancel_timeout`. A killed command's `terminate/2` and `result/1`
+  timeout. A command stopped with `BB.Robot.Runtime.cancel/1`, dropped by a
+  disarm, or dropped by another command's `cancel`, is killed after the
+  robot's `:cancel_timeout`. These used to wait for as long as the command
+  took. A killed command's `terminate/2` and `result/1`
   don't run, and awaiting callers get `{:error, {:command_failed, :killed}}`.
   Keep `terminate/2` fast, and don't rely on it for a safe stop that takes
   longer than that.
@@ -207,7 +225,8 @@ and every call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`.
   with status `:cancelled` once its process has gone, with the exit reason in
   `data.reason`. It can arrive after the replacing command's `:started`. Code
   that matches every status needs a clause for it. A command stopped with
-  `BB.Command.cancel/1,2` still ends with `:succeeded` or `:failed`.
+  `BB.Command.cancel/1,2` or `BB.Robot.Runtime.cancel/1` still ends with
+  `:succeeded` or `:failed`.
 - **Waiting starts can be refused.** A command waiting to start, behind a
   `cancel` or as pre-disarm work, is refused with `BB.Error.State.Preempted`
   if a disarm arrives or another command cancels its category, and with
@@ -240,9 +259,13 @@ it had:
   component. Now that parameter is put back to its declared default, the
   default is written to the store, and the component starts on it.
   `init/1` may also return `{:error, reason}` to refuse its stored values;
-  then every parameter the component takes goes back to its default, and
-  `init/1` is called once more. If the defaults are refused too, the
-  component stops as before.
+  then every parameter behind its options goes back to its default, and
+  `init/1` is called once more. Parameters behind a joint's transmission
+  are reported but never put back. If the defaults are refused too, or
+  nothing had a different default to go back to, the component stops as
+  before. This happens on every start, not only the robot's: a component
+  its supervisor restarts, which can happen while the robot is armed, falls
+  back in the same way.
 - The server logs a warning, emits `[:bb, :parameter, :rejected]` telemetry,
   and the runtime publishes `BB.Parameter.Rejected` on
   `[:param_rejected | path]`, then puts the parameter back to the value the
@@ -256,10 +279,14 @@ it had:
 Never refuse a value that makes the hardware safer, such as a lower speed or
 effort limit: refusing keeps the old, less safe value in force. Stop instead.
 
-Going back to the defaults at start-up can loosen a limit. If an operator
+Going back to the defaults at start-up isn't local to the component. The
+store holds one value per parameter, so every other component that takes a
+parameter put back is changed to the default too, through its
+`handle_options/2`, armed or not. And it can loosen a limit: if an operator
 stored a speed or effort limit below its default, and the component's
-`init/1` refuses some other stored value, it starts on the higher default and the store is
-changed to say so. Check that every parameter which limits the hardware has a
+`init/1` refuses some other stored value, it starts on the higher default,
+the store is changed to say so, and so is every component sharing that
+limit. Check that every parameter which limits the hardware has a
 conservative default.
 
 ### Smaller changes
