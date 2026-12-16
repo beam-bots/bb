@@ -45,12 +45,15 @@ defmodule BB.Controller.Threshold do
   message, and is ignored. `:message_types` makes that explicit.
 
   For a nested `:field`, a `nil` anywhere along the path counts as a `nil`
-  reading, and a map that lacks the next key is ignored.
+  reading, and a map that lacks the next key is ignored. Anything else along
+  the path that isn't a map is a non-numeric reading.
 
   ## Non-numeric readings
 
   A field that holds anything other than a number or `nil` - `:error`, a
-  string, a list, a map - can't be checked against a limit. Either the publisher
+  string, a list, a map - can't be checked against a limit, and nor can a
+  nested `:field` whose path runs through something other than a map or `nil`,
+  such as `supply: :error` for `field: [:supply, :voltage]`. Either the publisher
   reports a failed read as something other than `nil`, or `:field` points at the
   wrong part of the message, such as `JointState`'s `:positions` list. Rather
   than compare it by term order, under which every non-number is above every
@@ -225,6 +228,7 @@ defmodule BB.Controller.Threshold do
       {:ok, nil} -> nil
       {:ok, value} when is_number(value) -> {:number, value}
       {:ok, value} -> {:not_a_number, value}
+      {:not_traversable, value} -> {:not_a_number, value}
     end
   end
 
@@ -235,7 +239,7 @@ defmodule BB.Controller.Threshold do
     with {:ok, value} <- Map.fetch(map, key), do: fetch_field(value, rest)
   end
 
-  defp fetch_field(_value, _path), do: :error
+  defp fetch_field(value, [_ | _]), do: {:not_traversable, value}
 
   defp threshold_exceeded?(value, min, max) do
     below_min? = if min, do: value < min, else: false

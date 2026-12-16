@@ -357,6 +357,16 @@ defmodule BB.Controller.ThresholdTest do
                assert_trips_then_crashes_on(:whole_supply, %Reading{supply: %{voltage: 12.0}})
     end
 
+    test "trips and crashes when a nested path runs through an atom" do
+      assert %Invalid.Reading{field: [:supply, :voltage], value: :error} =
+               assert_trips_then_crashes_on(:supply, %Reading{supply: :error})
+    end
+
+    test "trips and crashes when a nested path runs through a number" do
+      assert %Invalid.Reading{field: [:supply, :voltage], value: 99.0} =
+               assert_trips_then_crashes_on(:supply, %Reading{supply: 99.0})
+    end
+
     test "trips and crashes with allow_nil?: true, which only covers nil" do
       assert %Invalid.Reading{value: :error} =
                assert_trips_then_crashes_on(:lenient_supply, %Reading{supply: %{voltage: :error}})
@@ -512,11 +522,6 @@ defmodule BB.Controller.ThresholdTest do
 
     test "is ignored when a nested field is missing" do
       publish(:supply, %Reading{supply: %{current: 1.0}})
-      refute_triggered(:supply)
-    end
-
-    test "is ignored when a nested path runs through something other than a map" do
-      publish(:supply, %Reading{supply: 12})
       refute_triggered(:supply)
     end
   end

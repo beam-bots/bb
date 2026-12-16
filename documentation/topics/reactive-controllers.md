@@ -166,7 +166,8 @@ triggers for as long as the battery publishes.
 
 A message without the field at all is a different kind of message, and is
 ignored. For a nested `:field`, a `nil` anywhere along the path counts as a
-`nil` reading, and a map that lacks the next key is ignored.
+`nil` reading, and a map that lacks the next key is ignored. Anything else
+along the path that isn't a map is a non-numeric reading.
 
 ### Non-numeric Readings
 
@@ -174,7 +175,10 @@ A field that holds anything other than a number or `nil` - `:error`, a
 string, a list, a map - can't be checked against a limit. It means either the
 publisher reports a failed read as something other than `nil`, or `:field`
 points at the wrong part of the message: `field: :positions` on a `JointState`
-finds a list of positions, not one reading.
+finds a list of positions, not one reading. The same goes for a nested
+`:field` whose path runs through something other than a map or `nil`: with
+`field: [:battery, :voltage]`, a payload holding `battery: :error` has no
+voltage to check.
 
 A Threshold doesn't compare such a value. Under Elixir's term ordering every
 atom, string, list and map sorts above every number, so the comparison would

@@ -377,7 +377,8 @@ Invalid parameter value.
 ### Reading
 
 A reading a `BB.Controller.Threshold` limit can't be checked against: the
-monitored field holds something other than a number or `nil`. The controller
+monitored field holds something other than a number or `nil`, or a nested
+field's path runs through something other than a map or `nil`. The controller
 fires its action, as for a trip, then raises this and crashes.
 
 **Module:** `BB.Error.Invalid.Reading`
@@ -388,7 +389,7 @@ fires its action, as for a trip, then raises this and crashes.
 |-------|------|-------------|
 | `controller` | `atom` | The controller's DSL name |
 | `field` | `atom \| [atom]` | The controller's `:field` option |
-| `value` | `term` | The reading found there |
+| `value` | `term` | What was found in place of a number, or of a map along a nested path |
 
 **Severity:** `:error`
 
