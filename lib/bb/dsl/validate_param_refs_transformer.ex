@@ -151,7 +151,7 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
   defp collect_from_limit(nil, _path), do: []
 
   defp collect_from_limit(%Limit{} = limit, path) do
-    [:lower, :upper, :effort, :velocity]
+    [:lower, :upper, :effort, :velocity, :acceleration]
     |> Enum.flat_map(fn field ->
       case Map.get(limit, field) do
         %ParamRef{} = ref -> [{ref, path ++ [field]}]

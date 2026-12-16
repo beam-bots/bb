@@ -109,6 +109,20 @@ defmodule BB.Dsl.ParamRefTest do
       assert error.path == [:link, :base, :joint, :shoulder, :limit, :effort]
     end
 
+    test "rejects an acceleration reference to a parameter that doesn't exist" do
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_robot("BB.Dsl.ParamRefTest.MissingAcceleration", @parameters, """
+          effort(param([:motion, :max_effort]))
+          velocity(param([:motion, :max_velocity]))
+          acceleration(param([:motion, :missing]))
+          """)
+        end
+
+      assert error.message =~ "Parameter reference param([:motion, :missing]) does not exist"
+      assert error.path == [:link, :base, :joint, :shoulder, :limit, :acceleration]
+    end
+
     test "rejects a reference when no parameters are defined" do
       assert_raise Spark.Error.DslError, ~r/Available parameters: \(none defined\)/, fn ->
         compile_robot("BB.Dsl.ParamRefTest.NoParameters", "", """
