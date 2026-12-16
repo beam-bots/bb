@@ -16,6 +16,7 @@ defmodule BB.Parameter.RefusalTest do
   alias BB.Parameter.Rejected
   alias BB.Robot.Runtime
   alias BB.Robot.State, as: RobotState
+  alias BB.Server.ParamResolution
 
   @speed [:tuning, :speed]
   @gain [:tuning, :gain]
@@ -170,13 +171,34 @@ defmodule BB.Parameter.RefusalTest do
     end
 
     test "gives every other component the value back" do
+      refusing = BB.Process.whereis(Robot, :refusing_sensor)
+      accepting = BB.Process.whereis(Robot, :accepting_sensor)
+
+      # Held back until the other sensor has taken the value, which it would
+      # otherwise never see if the revert landed first.
+      :ok = :sys.suspend(refusing)
       :ok = Parameter.set(Robot, @speed, 13)
+      assert :sys.get_state(accepting).user_state.speeds == [13, 1]
+      :ok = :sys.resume(refusing)
 
       assert_receive {:bb, [:param | @speed],
                       %Message{payload: %Changed{source: :rejected, new_value: 1}}}
 
-      state = :sys.get_state(BB.Process.whereis(Robot, :accepting_sensor))
-      assert state.user_state.speeds == [1, 13, 1]
+      assert :sys.get_state(accepting).user_state.speeds == [1, 13, 1]
+    end
+
+    test "doesn't take a refused value still in the store when another parameter changes" do
+      robot_state = Runtime.get_robot_state(Robot)
+      :ok = RobotState.set_parameter(robot_state, @speed, 13)
+      :ok = RobotState.set_parameter(robot_state, @gain, 5)
+
+      assert {:changed, %{@speed => 1, @gain => 5}} =
+               ParamResolution.handle_change(
+                 @gain,
+                 %{@speed => :speed, @gain => :gain},
+                 %{@speed => 1, @gain => 1},
+                 robot_state
+               )
     end
 
     test "doesn't hold back a change to another parameter made in the same batch" do
