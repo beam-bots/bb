@@ -12,8 +12,10 @@ defmodule BB.Parameter.QueuedRefusalTest do
 
   alias BB.Message
   alias BB.Parameter
+  alias BB.Parameter.Changed
   alias BB.Parameter.Rejected
   alias BB.Robot.Runtime
+  alias BB.Robot.State, as: RobotState
 
   defmodule Robot do
     @moduledoc false
@@ -107,6 +109,50 @@ defmodule BB.Parameter.QueuedRefusalTest do
       assert after_revert.param_values == before.param_values
       assert after_revert.transmission.reduction == 50.0
       assert after_revert.user_state.speed == 50
+    end
+
+    test "#{name} refusing a #{kind} change has the value it accepted put back, not the one the change replaced" do
+      path = unquote(path)
+      accepted = unquote(accepted)
+      [middle, refused] = unquote(queued)
+      pid = BB.Process.whereis(Robot, unquote(name))
+      BB.subscribe(Robot, [:param | path])
+
+      # A refused revert is never put back again, so the store keeps a value
+      # the component refused, and the next change replaces that one.
+      :ok = RobotState.set_parameter(Runtime.get_robot_state(Robot), path, refused)
+
+      BB.publish(
+        Robot,
+        [:param | path],
+        Message.new!(Changed, :parameter,
+          path: path,
+          old_value: accepted,
+          new_value: refused,
+          source: :rejected
+        )
+      )
+
+      assert_receive {:bb, [:param_rejected | ^path],
+                      %Message{payload: %Rejected{value: ^refused}}}
+
+      :ok = Parameter.set(Robot, path, middle)
+
+      assert_receive {:bb, [:param_rejected | ^path],
+                      %Message{payload: %Rejected{value: ^middle}}}
+
+      assert_receive {:bb, [:param | ^path],
+                      %Message{
+                        payload: %Changed{
+                          source: :rejected,
+                          old_value: ^middle,
+                          new_value: put_back
+                        }
+                      }}
+
+      assert put_back == accepted
+      assert Parameter.get(Robot, path) == {:ok, accepted}
+      assert :sys.get_state(pid).user_state.speed == 50
     end
   end
 end
