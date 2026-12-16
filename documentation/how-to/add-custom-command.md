@@ -63,7 +63,6 @@ Create a module using `BB.Command`:
 defmodule MyRobot.MoveToCommand do
   use BB.Command
 
-  alias BB.Message.Sensor.JointCommand
   alias BB.PubSub
 
   @impl BB.Command
@@ -78,8 +77,7 @@ defmodule MyRobot.MoveToCommand do
 
     # Send commands to actuators
     for {joint_name, position} <- target do
-      command = JointCommand.new!(name: joint_name, target: position)
-      PubSub.publish(context.robot_module, [:actuator, joint_name], command)
+      BB.Actuator.set_position(context.robot_module, joint_name, position)
     end
 
     # Store target and wait for completion

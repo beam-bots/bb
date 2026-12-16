@@ -200,8 +200,8 @@ BB uses consistent paths for standard message types:
 
 | Path Pattern | Purpose |
 |--------------|---------|
-| `[:sensor, name]` | Sensor readings |
-| `[:actuator, name]` | Actuator commands |
+| `[:sensor \| path]` | Sensor readings, under the sensor's DSL path |
+| `[:actuator \| path]` | Actuator commands and motion events, under the actuator's DSL path |
 | `[:controller, name]` | Controller events |
 | `[:state_machine]` | State transitions |
 | `[:safety]` | Safety events |
@@ -211,13 +211,14 @@ BB uses consistent paths for standard message types:
 
 ## Message Types
 
-BB provides typed message payloads. Key types:
+BB provides typed message payloads. Key types are below; the
+[message types reference](../reference/message-types.md) lists them all.
 
 ### Sensor Messages
 
 ```elixir
 %BB.Message.Sensor.JointState{
-  name: :shoulder,
+  names: [:shoulder],
   positions: [0.5],
   velocities: [0.1],
   efforts: [0.0]
@@ -227,16 +228,21 @@ BB provides typed message payloads. Key types:
 ### Actuator Messages
 
 ```elixir
-%BB.Message.Sensor.JointCommand{
-  name: :shoulder,
-  target: 0.5
+%BB.Message.Actuator.Command.Position{
+  position: 0.5,
+  velocity: nil,
+  duration: nil,
+  command_id: nil
 }
 
 %BB.Message.Actuator.BeginMotion{
-  name: :shoulder,
-  initial: 0.0,
-  target: 0.5,
-  velocity: 1.0
+  initial_position: 0.0,
+  target_position: 0.5,
+  expected_arrival: 1_234_567,
+  command_id: nil,
+  command_type: :position,
+  acceleration: nil,
+  peak_velocity: nil
 }
 ```
 

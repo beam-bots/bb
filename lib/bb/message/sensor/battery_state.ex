@@ -12,7 +12,7 @@ defmodule BB.Message.Sensor.BatteryState do
   - `current` - Current in Amperes (negative when discharging)
   - `charge` - Charge in Ampere-hours (0 if not measured)
   - `capacity` - Capacity in Ampere-hours (full charge, 0 if not measured)
-  - `percentage` - Charge percentage (0.0 to 1.0, or nil if not measured)
+  - `percentage` - State of charge as a fraction (0.0 to 1.0, or nil if not measured)
   - `power_supply_status` - Status of the power supply
   - `power_supply_health` - Health of the power supply
   - `present` - Whether battery is present
@@ -68,7 +68,7 @@ defmodule BB.Message.Sensor.BatteryState do
       percentage: [
         type: {:or, [:float, {:literal, nil}]},
         default: nil,
-        doc: "Charge percentage (0.0 to 1.0)"
+        doc: "State of charge as a fraction (0.0 to 1.0)"
       ],
       power_supply_status: [
         type: {:in, [:unknown, :charging, :discharging, :not_charging, :full]},
