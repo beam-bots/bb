@@ -51,6 +51,9 @@ defmodule BB.Controller.ThresholdTest do
   @exit_timeout 5_000
   @disarm_timeout 5_000
 
+  # `BB.Robot.Runtime.execute/3` uses `GenServer.call/2`'s default timeout.
+  @runtime_call_timeout 5_000
+
   defmodule Robot do
     @moduledoc false
     use BB
@@ -458,8 +461,8 @@ defmodule BB.Controller.ThresholdTest do
                      @disarm_timeout
     end
 
-    # The runtime's calls time out after five seconds, and the disarm then falls
-    # back to the safety controller.
+    # The disarm only falls back to the safety controller once the call to the
+    # runtime has timed out.
     test "disarms while the runtime is unresponsive" do
       BB.subscribe(DisarmRobot, [:state_machine])
       runtime = BB.Process.whereis(DisarmRobot, BB.Robot.Runtime)
@@ -468,7 +471,7 @@ defmodule BB.Controller.ThresholdTest do
       publish(DisarmRobot, :over_current, %Reading{supply: %{current: 5.0}})
 
       assert_receive {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :disarmed}}},
-                     @disarm_timeout + 5_000
+                     @runtime_call_timeout + @disarm_timeout
 
       :sys.resume(runtime)
     end
