@@ -5,6 +5,8 @@
 defmodule BB.SensorTest do
   use ExUnit.Case, async: true
   alias BB.Dsl.{Info, Link, Sensor}
+  alias BB.Robot.Builder
+  alias BB.Sensor.SensorProfile
 
   describe "robot-level sensor" do
     defmodule RobotLevelSensorRobot do
@@ -26,6 +28,11 @@ defmodule BB.SensorTest do
       sensor = Enum.find(sensors, &is_struct(&1, Sensor))
       assert sensor.name == :camera
       assert sensor.child_spec == MySensor
+    end
+
+    test "robot-level sensor is in the robot struct, attached to the robot" do
+      assert %{name: :camera, attached_to: :robot, transmission: nil} =
+               RobotLevelSensorRobot.robot().sensors[:camera]
     end
   end
 
@@ -188,6 +195,60 @@ defmodule BB.SensorTest do
       [joint] = link.joints
       assert length(joint.sensors) == 1
       assert hd(joint.sensors).name == :joint_sensor
+    end
+
+    test "the robot struct holds sensors at every level" do
+      assert %{
+               robot_sensor: %{name: :robot_sensor, attached_to: :robot, transmission: nil},
+               link_sensor: %{name: :link_sensor, attached_to: {:link, :base_link}},
+               joint_sensor: %{name: :joint_sensor, attached_to: {:joint, :shoulder}}
+             } = MixedSensorsRobot.robot().sensors
+
+      assert map_size(MixedSensorsRobot.robot().sensors) == 3
+    end
+
+    test "building from the module agrees with the compiled robot" do
+      assert Builder.build(MixedSensorsRobot) == MixedSensorsRobot.robot()
+    end
+  end
+
+  describe "sensor profile of a robot-level sensor" do
+    defmodule ProfileReportingSensor do
+      @moduledoc false
+      use BB.Sensor
+
+      @impl BB.Sensor
+      def init(opts) do
+        bb = Keyword.fetch!(opts, :bb)
+        send(:persistent_term.get({__MODULE__, bb.robot}), {:profile, opts[:sensor_profile]})
+        {:ok, %{bb: bb}}
+      end
+    end
+
+    defmodule ProfileReportingRobot do
+      @moduledoc false
+      use BB
+
+      sensors do
+        sensor :overhead, ProfileReportingSensor
+      end
+
+      topology do
+        link :base_link
+      end
+    end
+
+    setup do
+      :persistent_term.put({ProfileReportingSensor, ProfileReportingRobot}, self())
+      on_exit(fn -> :persistent_term.erase({ProfileReportingSensor, ProfileReportingRobot}) end)
+    end
+
+    test "has no joint and no transmission" do
+      assert %{attached_to: :robot} = ProfileReportingRobot.robot().sensors[:overhead]
+
+      start_supervised!(ProfileReportingRobot)
+
+      assert_receive {:profile, %SensorProfile{joint_name: nil, transmission: nil}}
     end
   end
 end
