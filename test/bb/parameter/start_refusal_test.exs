@@ -126,6 +126,17 @@ defmodule BB.Parameter.StartRefusalTest do
       end
     end
 
+    test "subscribes an actuator started on the defaults to its commands once" do
+      start_supervised!({Robot, params: [tuning: [speed: 14]]})
+
+      assert_receive {:rejected, %{component: [_, _, :refusing_actuator]}}
+
+      pid = BB.Process.whereis(Robot, :refusing_actuator)
+      state = :sys.get_state(pid)
+
+      assert [{^pid, _message_types}] = BB.PubSub.subscribers(Robot, state.command_topic)
+    end
+
     test "starts a command on the declared defaults" do
       start_supervised!(Robot)
       BB.subscribe(Robot, [:param_rejected])

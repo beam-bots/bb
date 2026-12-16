@@ -13,6 +13,9 @@ defmodule BB.Test.Refusing do
   #   * `refuse` - `speed` values `handle_options/2` and `init/1` refuse
   #   * `stop_on` - `speed` values `handle_options/2` stops on, as
   #     `bb_sensor_bmi323` does to restart with new options
+  #   * `refuse_profile_change` - whether `handle_options/2` refuses a change
+  #     to the `:sensor_profile` or `:motor_profile` it is running on, which
+  #     follows the joint's transmission
   #
   # The state records every `speed` the double has run on, newest first, in
   # `speeds`.
@@ -21,7 +24,8 @@ defmodule BB.Test.Refusing do
     speed: [type: :integer, required: true],
     gain: [type: :pos_integer, default: 1],
     refuse: [type: {:list, :integer}, default: []],
-    stop_on: [type: {:list, :integer}, default: []]
+    stop_on: [type: {:list, :integer}, default: []],
+    refuse_profile_change: [type: :boolean, default: false]
   ]
 
   def schema, do: @schema
@@ -36,6 +40,7 @@ defmodule BB.Test.Refusing do
        %{
          speed: speed,
          gain: Keyword.fetch!(opts, :gain),
+         profile: profile(opts),
          speeds: [speed]
        }}
     end
@@ -51,16 +56,22 @@ defmodule BB.Test.Refusing do
       speed in Keyword.fetch!(opts, :refuse) ->
         {:error, :unsupported}
 
+      Keyword.fetch!(opts, :refuse_profile_change) and profile(opts) != state.profile ->
+        {:error, :unsupported}
+
       true ->
         {:ok,
          %{
            state
            | speed: speed,
              gain: Keyword.fetch!(opts, :gain),
+             profile: profile(opts),
              speeds: [speed | state.speeds]
          }}
     end
   end
+
+  defp profile(opts), do: opts[:sensor_profile] || opts[:motor_profile]
 end
 
 defmodule BB.Test.Refusing.Sensor do
