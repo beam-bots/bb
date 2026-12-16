@@ -102,6 +102,7 @@ spark_locals_without_parens = [
   parameter_store: 1,
   path: 1,
   pitch: 1,
+  pre_disarm_state: 1,
   radius: 1,
   recover_after: 1,
   red: 1,

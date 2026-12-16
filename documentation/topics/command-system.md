@@ -125,7 +125,7 @@ commands do
 end
 ```
 
-The built-in states (`:idle`, `:disarmed`) are always available. Your custom states extend what's possible. See the [Custom States and Categories](../tutorials/11-custom-states.md) tutorial for comprehensive coverage.
+The built-in states (`:idle`, `:disarmed`) are always available. Your custom states extend what's possible. There is also the robot's pre-disarm state, `:preparing_to_disarm` unless you name it with `pre_disarm_state`: the robot is in it only while its disarm command runs, and only commands that list it in `allowed_states` can run then. See [Understanding Safety](understanding-safety.md). See the [Custom States and Categories](../tutorials/11-custom-states.md) tutorial for comprehensive coverage.
 
 ## Command Lifecycle
 

@@ -36,9 +36,14 @@ defmodule BB.Command.Disarm do
   pre-disarm work (e.g. moving to a home position) without losing the
   safety-API routing, write a custom handler that calls
   `BB.Safety.Controller.disarm/2` directly and flag it with
-  `disarm true`. If the custom handler returns an error before reaching
-  the controller, the safety system runs the disarm callbacks and parks the
-  robot in `:error` — `force_disarm/1` is required to recover.
+  `disarm true`. While it runs, the robot is in its pre-disarm state
+  (`:preparing_to_disarm` by default), so the commands its pre-disarm work
+  runs must list that state in `allowed_states`. The disarm command takes a
+  slot in its own category, so while that category allows one command at a
+  time, they must belong to another. If the custom
+  handler ends before reaching the controller - with an error, cancelled,
+  killed, or claiming success - the safety system runs the disarm callbacks
+  and parks the robot in `:error` — `force_disarm/1` is required to recover.
 
   """
   use BB.Command

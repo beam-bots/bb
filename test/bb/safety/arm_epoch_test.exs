@@ -8,6 +8,8 @@ defmodule BB.Safety.ArmEpochTest do
   """
   use ExUnit.Case, async: true
 
+  alias BB.Safety.Controller
+
   defmodule Robot do
     @moduledoc false
     use BB
@@ -166,6 +168,30 @@ defmodule BB.Safety.ArmEpochTest do
 
       assert BB.Safety.state(RobotWithFailingActuator) == :disarmed
       assert :error = BB.Safety.epoch(RobotWithFailingActuator)
+    end
+  end
+
+  describe "BB.Safety.Controller.transition_to_error/2" do
+    test "latches a robot still armed under the epoch in :error" do
+      start_supervised!(Robot)
+
+      :ok = BB.Safety.arm(Robot)
+      {:ok, epoch} = BB.Safety.epoch(Robot)
+
+      assert :ok = Controller.transition_to_error(Robot, epoch)
+      assert BB.Safety.state(Robot) == :error
+    end
+
+    test "leaves a robot armed again since alone" do
+      start_supervised!(Robot)
+
+      :ok = BB.Safety.arm(Robot)
+      {:ok, stale} = BB.Safety.epoch(Robot)
+      :ok = BB.Safety.disarm(Robot)
+      :ok = BB.Safety.arm(Robot)
+
+      assert {:error, :arming_ended} = Controller.transition_to_error(Robot, stale)
+      assert BB.Safety.state(Robot) == :armed
     end
   end
 
