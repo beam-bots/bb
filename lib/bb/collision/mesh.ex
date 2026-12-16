@@ -45,7 +45,8 @@ defmodule BB.Collision.Mesh do
 
   Mesh bounds are cached in an ETS table, owned by `BB.Collision.Mesh.Cache`
   under the `:bb` application, to avoid repeated file parsing. The cache key
-  includes the file path and modification time. The priv directory
+  includes the file path, modification time, size and inode, so a rewritten
+  file is loaded again. The priv directory
   `resolve_path!/2` resolves against is cached per robot module and looked
   up again when the robot's application version changes, as it does in a
   hot upgrade.
@@ -403,9 +404,11 @@ defmodule BB.Collision.Mesh do
   # ============================================================================
 
   defp get_cache_key(path) do
-    case File.stat(path) do
-      {:ok, %{mtime: mtime}} ->
-        {:ok, {path, mtime}}
+    # The modification time only has one-second resolution, so a file
+    # rewritten within the same second is told apart by its size or inode.
+    case File.stat(path, time: :posix) do
+      {:ok, %{mtime: mtime, size: size, inode: inode}} ->
+        {:ok, {path, mtime, size, inode}}
 
       {:error, reason} ->
         {:error, {:file_stat_error, reason}}

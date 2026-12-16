@@ -56,6 +56,20 @@ defmodule BB.Collision.MeshTest do
     test "returns error for non-existent file" do
       assert {:error, {:file_stat_error, :enoent}} = Mesh.load_bounds("/nonexistent/file.stl")
     end
+
+    @tag :tmp_dir
+    test "loads a file rewritten within the same second again", %{tmp_dir: tmp_dir} do
+      path = write_ascii_stl(tmp_dir, [{0, 0, 0}, {1, 0, 0}, {0, 1, 0}], "small")
+      mtime = File.stat!(path, time: :posix).mtime
+      assert {:ok, %{aabb: {_min_pt, small_max}}} = Mesh.load_bounds(path)
+
+      larger = write_ascii_stl(tmp_dir, [{0, 0, 0}, {10, 0, 0}, {0, 10, 0}], "large")
+      File.write!(path, File.read!(larger))
+      File.touch!(path, mtime)
+
+      assert {:ok, %{aabb: {_min_pt, large_max}}} = Mesh.load_bounds(path)
+      assert {Vec3.x(small_max), Vec3.x(large_max)} == {1.0, 10.0}
+    end
   end
 
   describe "load_bounds!/1" do
