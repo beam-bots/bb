@@ -14,7 +14,8 @@ defmodule BB.Controller.Threshold do
   - `:topic` - PubSub topic path to subscribe to (required)
   - `:message_types` - Payload modules to receive (default: `[]`, every message
     under the topic)
-  - `:field` - Field path to extract from message payload (required)
+  - `:field` - Field path to extract from message payload (required; not `nil`
+    or empty)
   - `:min` - Minimum acceptable value (at least one of min/max required; no
     greater than `:max`)
   - `:max` - Maximum acceptable value (at least one of min/max required)
@@ -99,7 +100,7 @@ defmodule BB.Controller.Threshold do
       field: [
         type: {:or, [:atom, {:list, :atom}]},
         required: true,
-        doc: "Field path to extract from message payload"
+        doc: "Field path to extract from message payload; not `nil` or empty"
       ],
       min: [type: :float, doc: "Minimum acceptable value; no greater than `max`"],
       max: [type: :float, doc: "Maximum acceptable value"],
@@ -157,10 +158,27 @@ defmodule BB.Controller.Threshold do
 
   @spec pattern_match_opts(keyword()) :: {:ok, keyword()} | {:error, ValidationError.t()}
   defp pattern_match_opts(opts) do
-    with :ok <- validate_bounds(opts[:min], opts[:max]) do
+    with :ok <- validate_field(opts[:field]),
+         :ok <- validate_bounds(opts[:min], opts[:max]) do
       {:ok, Keyword.put(opts, :match, build_match_fn(opts))}
     end
   end
+
+  # The schema's `:atom` admits `nil`, and its list admits `[]`. Either would
+  # make the whole payload the reading, which trips and crashes on every
+  # message.
+  defp validate_field(field) when field in [nil, []] do
+    {:error,
+     ValidationError.exception(
+       key: :field,
+       value: field,
+       message:
+         "invalid value for :field option: expected a field name or a non-empty path, " <>
+           "got: #{inspect(field)}"
+     )}
+  end
+
+  defp validate_field(_field), do: :ok
 
   # Spark validates each key on its own, so these cross-key rules are checked
   # here - as a `Spark.Options.ValidationError`, so a caller sees one kind of

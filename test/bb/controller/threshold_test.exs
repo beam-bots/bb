@@ -266,6 +266,15 @@ defmodule BB.Controller.ThresholdTest do
       assert Exception.message(error) =~ "above :max"
     end
 
+    test "stops when field is nil or an empty path" do
+      for field <- [nil, []] do
+        assert {:stop, %ValidationError{key: :field, value: ^field} = error} =
+                 Threshold.init(Keyword.put(init_opts(max: 200.0), :field, field))
+
+        assert Exception.message(error) =~ "non-empty path"
+      end
+    end
+
     test "rejects an action that is neither a command nor a callback" do
       opts = Keyword.put(init_opts(max: 200.0), :action, :disarm)
 

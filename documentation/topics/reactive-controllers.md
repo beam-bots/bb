@@ -92,7 +92,7 @@ which the DSL turns into a function on the robot module.
 |--------|------|----------|-------------|
 | `:topic` | `[atom]` | Yes | PubSub topic path to subscribe to |
 | `:message_types` | `[module]` | No | Payload modules to receive (default: `[]`, every message under the topic) |
-| `:field` | atom or `[atom]` | Yes | Field path to extract from message payload |
+| `:field` | atom or `[atom]` | Yes | Field path to extract from message payload; not `nil` or empty |
 | `:min` | float | One required | Minimum acceptable value |
 | `:max` | float | One required | Maximum acceptable value |
 | `:allow_nil?` | boolean | No | Ignore a `nil` reading (default: `false`) |
