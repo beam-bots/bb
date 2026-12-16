@@ -374,6 +374,23 @@ Invalid parameter value.
 
 **Severity:** `:error`
 
+### Parameter.Rejected
+
+A component refused a parameter value that passed the parameter's declared schema - its `handle_options/2` or `init/1` returned `{:error, reason}`, or the value failed its `options_schema/0`. The component keeps running on the value it had. Carried by `BB.Parameter.Rejected`; see "Refusing a value" in `BB.Parameter`.
+
+**Module:** `BB.Error.Invalid.Parameter.Rejected`
+
+**Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `param_path` | `[atom]` | The parameter whose value was refused |
+| `value` | `term` | The refused value |
+| `component` | `[atom] \| module` | The refusing component's path, or its handler module for a command |
+| `reason` | `term` | The reason the component gave |
+
+**Severity:** `:warning`
+
 ### Topology
 
 Invalid topology definition.

@@ -151,7 +151,7 @@ Key things to notice:
 - `motor_profile` arrives in `opts` already. The wrapper has applied the joint's transmission to the joint's limits and given you motor-space values directly. Don't fetch the joint or call `BB.Transmission` yourself.
 - Position commands arriving in your `handle_*` callbacks are already in motor-space. The wrapper handles the inbound conversion.
 - Outgoing `BeginMotion` is published with motor-space values; `publish_begin_motion/3` converts to joint-space.
-- `handle_options/2` is called whenever a transmission parameter changes, so the motor profile stays current.
+- `handle_options/2` is called whenever a transmission parameter changes, so the motor profile stays current. It can return `{:error, reason}` to refuse new options the servo can't use, before writing anything to it: the driver keeps running on the options it had and the parameter is put back. Never refuse a lower limit - stop with `{:stop, reason}` instead. See "Refusing a value" in `BB.Parameter`.
 
 ## Step 3: (Optional) Implement the controller
 

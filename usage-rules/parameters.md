@@ -61,6 +61,24 @@ A change is more than a stored value — it propagates two ways:
   def handle_options(new_opts, state), do: {:ok, reconfigure(state, new_opts)}
   ```
 
+- **A component can refuse a value it can't use.** `handle_options/2` returns
+  `{:error, reason}` - before touching the hardware - and the component keeps
+  running on the options it had. A value failing the component's
+  `options_schema/0` is refused the same way. The runtime publishes
+  `BB.Parameter.Rejected` on `[:param_rejected | path]` and puts the parameter
+  back to the value the component kept; `set/3` has already returned `:ok` by
+  then. `init/1` can refuse the values it starts with too, and starts again on
+  the parameters' declared defaults. Never refuse a change that makes the
+  hardware safer (a lower limit) - stop with `{:stop, reason}` instead.
+
+  ```elixir
+  def handle_options(new_opts, state) do
+    if supported_width?(new_opts[:width]),
+      do: {:ok, reconfigure(state, new_opts)},
+      else: {:error, :unsupported_width}
+  end
+  ```
+
 - **Every change is published on `[:param | path]`.** Any process can
   `BB.PubSub.subscribe(MyRobot.Robot, [:param])` (or a narrower path) to receive
   change notifications directly — this is how bridges mirror parameters to

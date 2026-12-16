@@ -214,7 +214,7 @@ def handle_options(new_opts, state) do
 end
 ```
 
-`handle_options/2` is called when a transmission parameter changes at runtime, so the profile stays current without the sensor having to subscribe to anything itself.
+`handle_options/2` is called when a transmission parameter changes at runtime, so the profile stays current without the sensor having to subscribe to anything itself. Return `{:error, reason}` from it to refuse new options the device can't use, before touching the device: the sensor keeps running on the options it had and the parameter is put back. See "Refusing a value" in `BB.Parameter`.
 
 ### Publishing joint state
 

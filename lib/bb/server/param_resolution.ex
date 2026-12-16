@@ -30,6 +30,10 @@ defmodule BB.Server.ParamResolution do
 
       param_values = ParamResolution.values(param_subscriptions, resolved_opts)
 
+      # `start/2` substitutes the values into the options, validates them and
+      # calls the component's `init/1`, returning `{:error, reason}` on a refusal
+      ParamResolution.init_with_fallback(robot_module, path, param_values, &start(base, &1))
+
   In `handle_info/2` for parameter changes:
 
       def handle_info({:bb, [:param | path], %{payload: %ParameterChanged{} = changed}}, state) do

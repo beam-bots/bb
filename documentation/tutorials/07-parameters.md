@@ -285,6 +285,65 @@ BB.PubSub.subscribe(MyRobot.Robot, [:param, :motion])
 BB.PubSub.subscribe(MyRobot.Robot, [:param, :motion, :max_linear_speed])
 ```
 
+## When a Component Refuses a Change
+
+A component that takes an option from a parameter with `param([...])` gets the
+new value through its `handle_options/2` callback. The declared schema knows
+the parameter's type and bounds, but only the driver knows whether *this*
+hardware can use the value, so `handle_options/2` can refuse it by returning
+`{:error, reason}`:
+
+```elixir
+sensor :camera, {MyCamera, width: param([:camera, :width])}
+
+# in MyCamera:
+def handle_options(new_opts, state) do
+  if supported_width?(new_opts[:width]),
+    do: {:ok, reconfigure(state, new_opts)},
+    else: {:error, :unsupported_width}
+end
+```
+
+The camera keeps capturing at the width it had. `set/3` has already returned
+`:ok` - changes are applied after they are stored - so the refusal is
+published instead, and the runtime puts the parameter back to the value the
+camera kept:
+
+```elixir
+iex> BB.PubSub.subscribe(MyRobot.Robot, [:param_rejected])
+{:ok, #PID<0.234.0>}
+
+iex> BB.Parameter.set(MyRobot.Robot, [:camera, :width], 3840)
+:ok
+
+iex> flush()
+{:bb, [:param_rejected, :camera, :width], %BB.Message{
+  payload: %BB.Parameter.Rejected{
+    path: [:camera, :width],
+    value: 3840,
+    component: [:base_link, :camera],
+    error: %BB.Error.Invalid.Parameter.Rejected{reason: :unsupported_width}
+  }
+}}
+
+iex> BB.Parameter.get(MyRobot.Robot, [:camera, :width])
+{:ok, 1280}
+```
+
+The value going back is published on `[:param, :camera, :width]` like any
+other change, with `source: :rejected`, and persisted if the robot has a
+parameter store. A value that fails the component's own `options_schema/0` is
+refused the same way.
+
+A component started on a value it can't use - a stored one, say, written for
+different hardware - refuses it from `init/1` with `{:error, reason}`. Its
+parameters go back to their declared defaults and it starts on those. If it
+refuses the defaults too, it stops, as any component failing to start does.
+
+Refusing keeps the old value in force, so a driver should never refuse a
+change that makes the hardware safer, such as a lower speed or effort limit.
+It should return `{:stop, reason}` instead.
+
 ## Parameters in Components
 
 Controllers, sensors, and actuators can define inline parameters:
