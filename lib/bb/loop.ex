@@ -251,10 +251,15 @@ defmodule BB.Loop do
   Call this at the top of your `:tick` handler. The next deadline is absolute,
   so arming before doing the tick's work is correct - the work's duration
   doesn't move the schedule, and an overrun is reported by the following tick.
+
+  On a loop that was never armed, or was reset and not armed again, the tick
+  starts a new run as `arm/1` would: the next tick is scheduled one period
+  later, with nothing skipped and a `deadline_error` of `0`.
   """
   @spec tick(t()) :: {float() | nil, non_neg_integer(), t()}
   def tick(%__MODULE__{clock: {:rate, _}} = loop) do
     now = System.monotonic_time(:nanosecond)
+    loop = start_from(loop, now)
     dt = elapsed(loop.last_ns, now)
     deadline_error = now - loop.deadline_ns
 

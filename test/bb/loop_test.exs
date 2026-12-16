@@ -171,6 +171,25 @@ defmodule BB.LoopTest do
 
       assert loop.ticks == 3
     end
+
+    test "starts a run on a loop that was never armed" do
+      ticked_at = System.monotonic_time(:nanosecond)
+
+      assert {nil, 0, loop} = Loop.tick(rate_loop(1))
+      Loop.cancel(loop)
+
+      assert loop.deadline_ns >= ticked_at + loop.period_ns
+    end
+
+    test "starts a run on a loop that was reset and not re-armed" do
+      loop = rate_loop(1) |> Loop.arm() |> Loop.cancel() |> Loop.reset()
+      ticked_at = System.monotonic_time(:nanosecond)
+
+      assert {nil, 0, loop} = Loop.tick(loop)
+      Loop.cancel(loop)
+
+      assert loop.deadline_ns >= ticked_at + loop.period_ns
+    end
   end
 
   describe "tick/1 when the handler overruns" do
