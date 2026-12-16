@@ -215,6 +215,10 @@ defmodule BB.Robot.Runtime do
 
   @doc """
   Check if a specific category has commands executing.
+
+  Like `executing?/1`, it doesn't count cancelled commands that are still
+  stopping or commands waiting for them to start, though their slots count
+  against the category in `category_availability/1`.
   """
   @spec executing?(module(), atom()) :: boolean()
   def executing?(robot_module, category) do
@@ -528,8 +532,10 @@ defmodule BB.Robot.Runtime do
   end
 
   def handle_call({:category_executing?, category}, _from, state) do
-    count = Map.get(state.category_counts, category, 0)
-    {:reply, count > 0, state}
+    executing? =
+      Enum.any?(state.executing_commands, fn {_id, info} -> info.category == category end)
+
+    {:reply, executing?, state}
   end
 
   def handle_call(:category_availability, _from, state) do

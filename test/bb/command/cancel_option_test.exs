@@ -183,6 +183,8 @@ defmodule BB.Command.CancelOptionTest do
       refute :redirect in running
 
       assert %{default: {2, 1}} = Runtime.category_availability(Robot)
+      refute Runtime.executing?(Robot)
+      refute Runtime.executing?(Robot, :default)
       refute_received {:started, _redirect}
       send(moving, :finish)
 
