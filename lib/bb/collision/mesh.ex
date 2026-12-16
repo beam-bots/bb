@@ -16,9 +16,11 @@ defmodule BB.Collision.Mesh do
   - ASCII STL files
 
   A malformed file is rejected rather than read in part, since a vertex left
-  out could shrink the bounds: every ASCII vertex must parse to three finite
-  numbers, every facet must have three vertices and the file must reach
-  `endsolid`, and a binary file must be exactly as long as its triangle
+  out could shrink the bounds. An ASCII file is read as whitespace-separated
+  tokens with keywords in any case, so a facet may share a line with others:
+  every token must be where the STL grammar puts it, every facet must have
+  three vertices that each parse to three finite numbers, and the file must
+  reach `endsolid`. A binary file must be exactly as long as its triangle
   count says.
 
   `load_bounds/1` returns an error tuple when a file can't be loaded;
@@ -204,17 +206,15 @@ defmodule BB.Collision.Mesh do
     end
   end
 
-  defp parse_stl(<<"solid ", rest::binary>>) do
-    # Could be ASCII STL, but binary STL can also start with "solid"
-    # Check if it looks like ASCII by finding "facet" keyword
-    if String.contains?(rest, "facet") do
-      parse_ascii_stl(<<"solid ", rest::binary>>)
+  # A binary STL's header can also start with "solid", so an ASCII file is
+  # told apart by holding a keyword that follows it.
+  defp parse_stl(data) do
+    if Regex.match?(~r/\Asolid\s/i, data) and Regex.match?(~r/facet|endsolid/i, data) do
+      parse_ascii_stl(data)
     else
-      parse_binary_stl(<<"solid ", rest::binary>>)
+      parse_binary_stl(data)
     end
   end
-
-  defp parse_stl(data), do: parse_binary_stl(data)
 
   defp parse_binary_stl(data) when byte_size(data) < 84 do
     {:error, :invalid_stl}
@@ -256,52 +256,99 @@ defmodule BB.Collision.Mesh do
   # STL can fail to match above.
   defp parse_binary_triangles(_data, _remaining, _acc), do: {:error, :invalid_stl}
 
+  # ASCII STL is whitespace-separated, so a facet may span any number of lines
+  # or share one. The file is read as a stream of tokens and every token must
+  # sit where the grammar puts it: one that doesn't is an error rather than
+  # being skipped, since skipping could drop a whole facet.
   defp parse_ascii_stl(data) do
+    data
+    |> ascii_tokens()
+    |> parse_solids([])
+  end
+
+  defp ascii_tokens(data) do
     data
     |> String.split("\n")
     |> Enum.with_index(1)
-    |> Enum.reduce_while(%{vertices: [], facets: 0, ended?: false}, &parse_ascii_line/2)
-    |> validate_ascii_stl()
+    |> Enum.flat_map(fn {line, line_number} ->
+      for token <- String.split(line), do: {String.downcase(token), line_number}
+    end)
   end
 
-  defp parse_ascii_line({line, line_number}, acc) do
-    case String.split(line) do
-      ["vertex" | coordinates] ->
-        case parse_vertex(coordinates) do
-          {:ok, vertex} -> {:cont, %{acc | vertices: [vertex | acc.vertices]}}
-          :error -> {:halt, {:error, {:malformed_vertex, line_number}}}
-        end
+  defp parse_solids([], []), do: {:error, :no_vertices_found}
+  defp parse_solids([], vertices), do: {:ok, Enum.uniq(vertices)}
 
-      ["facet" | _] ->
-        {:cont, %{acc | facets: acc.facets + 1}}
-
-      ["endsolid" | _] ->
-        {:cont, %{acc | ended?: true}}
-
-      _ ->
-        {:cont, acc}
+  defp parse_solids([{"solid", line_number} | tokens], vertices) do
+    with {:ok, tokens} <- skip_name(tokens, line_number) do
+      parse_facets(tokens, vertices)
     end
   end
 
-  defp validate_ascii_stl({:error, reason}), do: {:error, reason}
-  defp validate_ascii_stl(%{vertices: []}), do: {:error, :no_vertices_found}
-  defp validate_ascii_stl(%{ended?: false}), do: {:error, :truncated_stl}
+  defp parse_solids(tokens, _vertices), do: unexpected(tokens)
 
-  defp validate_ascii_stl(%{vertices: vertices, facets: facets})
-       when length(vertices) != facets * 3,
-       do: {:error, :malformed_facets}
+  defp parse_facets([{"facet", _line_number} | tokens], vertices) do
+    with {:ok, facet_vertices, tokens} <- parse_facet(tokens) do
+      parse_facets(tokens, facet_vertices ++ vertices)
+    end
+  end
 
-  defp validate_ascii_stl(%{vertices: vertices}), do: {:ok, Enum.uniq(vertices)}
+  defp parse_facets([{"endsolid", line_number} | tokens], vertices) do
+    with {:ok, tokens} <- skip_name(tokens, line_number) do
+      parse_solids(tokens, vertices)
+    end
+  end
 
-  defp parse_vertex([x, y, z]) do
+  defp parse_facets(tokens, _vertices), do: unexpected(tokens)
+
+  defp parse_facet(tokens) do
+    with {:ok, tokens} <- expect(tokens, "normal"),
+         {:ok, tokens} <- skip_normal(tokens),
+         {:ok, tokens} <- expect(tokens, "outer"),
+         {:ok, tokens} <- expect(tokens, "loop"),
+         {:ok, v1, tokens} <- parse_vertex(tokens),
+         {:ok, v2, tokens} <- parse_vertex(tokens),
+         {:ok, v3, tokens} <- parse_vertex(tokens),
+         {:ok, tokens} <- expect(tokens, "endloop"),
+         {:ok, tokens} <- expect(tokens, "endfacet") do
+      {:ok, [v1, v2, v3], tokens}
+    end
+  end
+
+  # A solid's name runs to the end of its `solid` or `endsolid` line. A name
+  # holding `facet` or `vertex` is refused, since it is more likely geometry
+  # written on the same line than a name, and skipping it would drop it.
+  defp skip_name(tokens, line_number) do
+    {name, tokens} = Enum.split_while(tokens, fn {_token, line} -> line == line_number end)
+
+    case Enum.find(name, fn {token, _line} -> token in ["facet", "vertex"] end) do
+      nil -> {:ok, tokens}
+      geometry -> unexpected([geometry])
+    end
+  end
+
+  defp skip_normal([_nx, _ny, _nz | tokens]), do: {:ok, tokens}
+  defp skip_normal(_tokens), do: {:error, :truncated_stl}
+
+  defp parse_vertex([{"vertex", line_number}, {x, _}, {y, _}, {z, _} | tokens]) do
     with {:ok, x} <- parse_coordinate(x),
          {:ok, y} <- parse_coordinate(y),
          {:ok, z} <- parse_coordinate(z) do
-      {:ok, {x, y, z}}
+      {:ok, {x, y, z}, tokens}
+    else
+      :error -> {:error, {:malformed_vertex, line_number}}
     end
   end
 
-  defp parse_vertex(_coordinates), do: :error
+  defp parse_vertex([{"vertex", _line_number} | _short]), do: {:error, :truncated_stl}
+  defp parse_vertex(tokens), do: unexpected(tokens)
+
+  defp expect([{keyword, _line_number} | tokens], keyword), do: {:ok, tokens}
+  defp expect(tokens, _keyword), do: unexpected(tokens)
+
+  defp unexpected([]), do: {:error, :truncated_stl}
+
+  defp unexpected([{token, line_number} | _tokens]),
+    do: {:error, {:unexpected_token, token, line_number}}
 
   defp parse_coordinate(string) do
     case Float.parse(string) do

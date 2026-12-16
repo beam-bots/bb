@@ -201,7 +201,6 @@ defmodule BB.Collision.MeshTest do
             "vertex 5,0,0",
             "vertex 5 0",
             "vertex - 0 0",
-            "vertex 5 0 0 0",
             "vertex nan 0 0",
             "vertex 5x 0 0"
           ] do
@@ -223,20 +222,113 @@ defmodule BB.Collision.MeshTest do
       end
     end
 
-    test "rejects a facet without three vertices", %{tmp_dir: tmp_dir} do
+    test "reads a facet written on one line", %{tmp_dir: tmp_dir} do
       path =
         write_stl(tmp_dir, """
-        solid broken
+        solid x
           facet normal 0 0 1
             outer loop
               vertex 0 0 0
               vertex 1 0 0
+              vertex 0 1 0
             endloop
+          endfacet facet normal 0 0 1 outer loop vertex 100 100 100 vertex 101 100 100 vertex 100 101 100 endloop
           endfacet
-        endsolid broken
+        endsolid x
         """)
 
-      assert {:error, :malformed_facets} = Mesh.load_bounds(path)
+      assert {:ok, %{aabb: {min_pt, max_pt}}} = Mesh.load_bounds(path)
+      assert {Vec3.x(min_pt), Vec3.y(min_pt), Vec3.z(min_pt)} == {0.0, 0.0, 0.0}
+      assert {Vec3.x(max_pt), Vec3.y(max_pt), Vec3.z(max_pt)} == {101.0, 101.0, 100.0}
+    end
+
+    test "reads keywords in any case", %{tmp_dir: tmp_dir} do
+      path =
+        write_stl(tmp_dir, """
+        SOLID x
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+              vertex 1 0 0
+              vertex 0 1 0
+            endloop
+          endfacet
+          FACET NORMAL 0 0 1
+            OUTER LOOP
+              VERTEX 50 50 50
+              Vertex 51 50 50
+              vertex 50 51 50
+            ENDLOOP
+          ENDFACET
+        ENDSOLID x
+        """)
+
+      assert {:ok, %{aabb: {_min_pt, max_pt}}} = Mesh.load_bounds(path)
+      assert {Vec3.x(max_pt), Vec3.y(max_pt), Vec3.z(max_pt)} == {51.0, 51.0, 50.0}
+    end
+
+    test "reads every solid in the file", %{tmp_dir: tmp_dir} do
+      path =
+        write_stl(tmp_dir, """
+        solid first
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+              vertex 1 0 0
+              vertex 0 1 0
+            endloop
+          endfacet
+        endsolid first
+        solid second
+          facet normal 0 0 1
+            outer loop
+              vertex 7 0 0
+              vertex 8 0 0
+              vertex 7 9 0
+            endloop
+          endfacet
+        endsolid second
+        """)
+
+      assert {:ok, %{aabb: {_min_pt, max_pt}}} = Mesh.load_bounds(path)
+      assert {Vec3.x(max_pt), Vec3.y(max_pt)} == {8.0, 9.0}
+    end
+
+    test "rejects geometry on a `solid` or `endsolid` line", %{tmp_dir: tmp_dir} do
+      facet =
+        "facet normal 0 0 1 outer loop vertex 5 5 5 vertex 6 5 5 vertex 5 6 5 endloop endfacet"
+
+      for {stl, line} <- [
+            {"solid x #{facet}\n#{facet}\nendsolid x\n", 1},
+            {"solid x\n#{facet}\nendsolid x #{facet}\n", 3}
+          ] do
+        path = write_stl(tmp_dir, stl)
+
+        assert {:error, {:unexpected_token, "facet", ^line}} = Mesh.load_bounds(path)
+      end
+    end
+
+    test "rejects anything outside the facet structure", %{tmp_dir: tmp_dir} do
+      for {body, reason} <- [
+            {"vertex 0 0 0\nvertex 1 0 0\nendloop", {:unexpected_token, "endloop", 6}},
+            {"vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nvertex 9 9 9\nendloop",
+             {:unexpected_token, "vertex", 7}},
+            {"vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0 0\nendloop", {:unexpected_token, "0", 6}},
+            {"vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\ncolour 1 0 0\nendloop",
+             {:unexpected_token, "colour", 7}}
+          ] do
+        path =
+          write_stl(tmp_dir, """
+          solid broken
+            facet normal 0 0 1
+              outer loop
+          #{body}
+            endfacet
+          endsolid broken
+          """)
+
+        assert {^body, {:error, ^reason}} = {body, Mesh.load_bounds(path)}
+      end
     end
 
     test "rejects a file that ends before `endsolid`", %{tmp_dir: tmp_dir} do

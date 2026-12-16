@@ -326,7 +326,7 @@ defmodule BB.Collision.BroadPhaseTest do
     @tag :tmp_dir
     test "mesh whose ASCII STL has no vertices raises", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "empty.stl")
-      File.write!(path, "solid empty\n  facet normal 0 0 1\n  endfacet\nendsolid empty\n")
+      File.write!(path, "solid empty\nendsolid empty\n")
       geometry = {:mesh, %{filename: path, scale: 1.0}}
 
       error =
