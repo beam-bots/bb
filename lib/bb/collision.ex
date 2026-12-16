@@ -41,6 +41,9 @@ defmodule BB.Collision do
     with `obstacle/3` and `obstacle/4` take half-extents instead.
   - `cylinder` - the capsule that encloses it, which is longer than the
     cylinder by its radius at each end.
+  - `mesh` - the axis-aligned box of its vertices in the mesh's own frame,
+    scaled, and oriented with the link, so it rotates as the link does.
+    Triangle-level checks are not supported.
 
   ## Performance
 
@@ -418,26 +421,16 @@ defmodule BB.Collision do
 
   defp geometry_to_primitive({:mesh, %{filename: filename, scale: scale}}, transform) do
     case Mesh.load_bounds(filename) do
-      {:ok, bounds} ->
-        {local_centre, radius} = bounds.bounding_sphere
-        centre = Transform.get_translation(transform)
-        orientation = Transform.get_quaternion(transform)
-
-        scaled_local = Vec3.scale(local_centre, scale)
-        world_centre = Vec3.add(centre, Quaternion.rotate_vector(orientation, scaled_local))
-
-        {:sphere, world_centre, radius * scale}
+      {:ok, %{aabb: {local_min, local_max}}} ->
+        local_centre = local_min |> Vec3.lerp(local_max, 0.5) |> Vec3.scale(scale)
+        half_extents = local_max |> Vec3.subtract(local_min) |> Vec3.scale(scale / 2)
+        oriented_box(local_centre, half_extents, transform)
 
       {:error, _} ->
         # Fallback: unit sphere at transform origin
         centre = Transform.get_translation(transform)
         {:sphere, centre, 1.0}
     end
-  end
-
-  defp geometry_to_primitive({:mesh, _}, transform) do
-    centre = Transform.get_translation(transform)
-    {:sphere, centre, 1.0}
   end
 
   defp oriented_box(local_centre, half_extents, transform) do

@@ -49,6 +49,9 @@ defmodule BB.Collision.BroadPhase do
   - `{:cylinder, %{radius: float(), height: float()}}` - Cylinder (treated as capsule)
   - `{:box, %{x: float(), y: float(), z: float()}}` - Box, with `x`, `y` and `z`
     the full side lengths (not half-extents), as declared in the DSL
+  - `{:mesh, %{filename: String.t(), scale: float()}}` - Mesh, bounded by the
+    axis-aligned box of its vertices in its own frame, scaled and then
+    transformed with it
 
   ## Examples
 
@@ -123,13 +126,6 @@ defmodule BB.Collision.BroadPhase do
         offset = Vec3.new(1.0, 1.0, 1.0)
         {Vec3.subtract(centre, offset), Vec3.add(centre, offset)}
     end
-  end
-
-  def compute_aabb({:mesh, _mesh_data}, transform) do
-    # Mesh without filename - use placeholder
-    centre = Transform.get_translation(transform)
-    offset = Vec3.new(1.0, 1.0, 1.0)
-    {Vec3.subtract(centre, offset), Vec3.add(centre, offset)}
   end
 
   defp transform_local_aabb({local_min, local_max}, transform) do

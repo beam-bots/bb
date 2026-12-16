@@ -101,6 +101,52 @@ defmodule BB.ExampleRobots do
     end
   end
 
+  defmodule CollisionMeshRobot do
+    @moduledoc """
+    Two links whose collision geometry is the 0..1 m cube in
+    `test/fixtures/cube.stl`.
+
+    Structure:
+    - cube (mesh at the link origin)
+      - mount (fixed, 5 m along X)
+        - turned_cube (mesh turned 90 degrees about Z)
+    """
+    use BB
+    import BB.Unit
+
+    @cube_stl Path.expand("../fixtures/cube.stl", __DIR__)
+
+    topology do
+      link :cube do
+        collision do
+          mesh do
+            filename(@cube_stl)
+          end
+        end
+
+        joint :mount do
+          type(:fixed)
+
+          origin do
+            x(~u(5 meter))
+          end
+
+          link :turned_cube do
+            collision do
+              origin do
+                yaw(~u(90 degree))
+              end
+
+              mesh do
+                filename(@cube_stl)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   defmodule DifferentialDriveRobot do
     @moduledoc """
     A simple two-wheeled differential drive robot with a caster.

@@ -286,17 +286,19 @@ defmodule BB.Collision.BroadPhaseTest do
       assert_in_delta Vec3.x(max_pt), 6.0, 0.001
     end
 
-    test "mesh without filename returns placeholder AABB" do
-      geometry = {:mesh, %{other_data: "something"}}
+    test "mesh rotated 90 degrees around Z keeps its box in the mesh's own frame" do
+      path = Path.join(@fixtures_dir, "cube.stl")
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+      rotation = Quaternion.from_axis_angle(Vec3.unit_z(), :math.pi() / 2)
 
-      transform =
-        Transform.from_position_quaternion(Vec3.new(5.0, 0.0, 0.0), Quaternion.identity())
+      {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, Transform.from_quaternion(rotation))
 
-      {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
-
-      # Placeholder is a unit sphere around the translation
-      assert_in_delta Vec3.x(min_pt), 4.0, 0.001
-      assert_in_delta Vec3.x(max_pt), 6.0, 0.001
+      assert_in_delta Vec3.x(min_pt), -1.0, 0.001
+      assert_in_delta Vec3.y(min_pt), 0.0, 0.001
+      assert_in_delta Vec3.z(min_pt), 0.0, 0.001
+      assert_in_delta Vec3.x(max_pt), 0.0, 0.001
+      assert_in_delta Vec3.y(max_pt), 1.0, 0.001
+      assert_in_delta Vec3.z(max_pt), 1.0, 0.001
     end
   end
 

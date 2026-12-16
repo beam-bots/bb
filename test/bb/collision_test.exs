@@ -6,7 +6,7 @@ defmodule BB.CollisionTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision
-  alias BB.ExampleRobots.CollisionTestArm
+  alias BB.ExampleRobots.{CollisionMeshRobot, CollisionTestArm}
   alias BB.Math.{Quaternion, Vec3}
 
   describe "build_adjacency_set/1" do
@@ -245,6 +245,37 @@ defmodule BB.CollisionTest do
 
       assert [] = Collision.detect_collisions(robot, positions, clear_of_base)
       assert [%{link_a: :base}] = Collision.detect_collisions(robot, positions, touching_base)
+    end
+  end
+
+  describe "mesh collision geometry" do
+    setup do
+      %{robot: CollisionMeshRobot.robot(), positions: %{}}
+    end
+
+    test "is bounded by the mesh's box, not its bounding sphere", %{
+      robot: robot,
+      positions: positions
+    } do
+      # Inside the cube's bounding sphere (centre 0.5, 0.5, 0.5, radius 0.866)
+      # but 0.15 m above the cube's top face.
+      above_cube = [Collision.obstacle(:sphere, Vec3.new(0.5, 0.5, 1.2), 0.05)]
+      inside_cube = [Collision.obstacle(:sphere, Vec3.new(0.9, 0.9, 0.9), 0.05)]
+
+      assert [] = Collision.detect_collisions(robot, positions, above_cube)
+      assert [%{link_a: :cube}] = Collision.detect_collisions(robot, positions, inside_cube)
+    end
+
+    test "rotates the box with the collision origin", %{robot: robot, positions: positions} do
+      # turned_cube sits at x = 5 and is turned 90 degrees about Z, so the cube
+      # occupies x 4..5 rather than 5..6.
+      turned_into = [Collision.obstacle(:sphere, Vec3.new(4.5, 0.5, 0.5), 0.05)]
+      turned_away_from = [Collision.obstacle(:sphere, Vec3.new(5.5, 0.5, 0.5), 0.05)]
+
+      assert [%{link_a: :turned_cube}] =
+               Collision.detect_collisions(robot, positions, turned_into)
+
+      assert [] = Collision.detect_collisions(robot, positions, turned_away_from)
     end
   end
 end
