@@ -415,7 +415,7 @@ force-disarmed meanwhile, however long stopping other commands, starting
 its process or its own `init/1` takes. If the change comes while its
 `init/1` runs, it has already been started, so `execute/3` returns its pid
 and `BB.Command.await/2` returns `{:error, :safety_state_changed}`;
-`handle_command/3` never runs. A disarm command refused this way through
+`handle_command/3` never runs. A disarm command refused either way through
 `BB.Safety.disarm/2` is followed by a direct disarm, as for any disarm
 command that can't start.
 

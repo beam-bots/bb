@@ -77,7 +77,8 @@ short-lived processes; call the generated function to start one, then
   `:error`, or armed and disarmed again - so it never runs under an arming
   or safety state it wasn't requested in. A change during the command's own
   `init/1` comes from `BB.Command.await/2` instead, and `handle_command/3`
-  never runs.
+  never runs. `BB.Safety.disarm/2` disarms directly in place of a disarm
+  command refused either way.
 - A command the runtime drops - for another command's `cancel` option, or a
   disarm - publishes a final `BB.Command.Event` with status `:cancelled` on
   `[:command, name, execution_id]` once its process has gone, with the exit
