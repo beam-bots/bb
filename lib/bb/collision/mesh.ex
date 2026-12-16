@@ -36,7 +36,8 @@ defmodule BB.Collision.Mesh do
   ## Caching
 
   Mesh bounds are cached in an ETS table to avoid repeated file parsing.
-  The cache key includes the file path and modification time.
+  The cache key includes the file path and modification time. The priv
+  directory `resolve_path!/2` resolves against is cached per robot module.
   """
 
   alias BB.Error.Invalid.CollisionMesh
@@ -100,8 +101,17 @@ defmodule BB.Collision.Mesh do
     end
   end
 
+  # Looking up a module's application scans every loaded application and
+  # `:code.priv_dir/1` calls the code server, so the answer is cached per
+  # robot module rather than recomputed on every collision check.
   defp priv_dir!(filename, robot_module) do
-    case robot_module |> Application.get_application() |> priv_dir() do
+    cache_key = {:priv_dir, robot_module}
+
+    with :miss <- get_cached(cache_key),
+         {:ok, dir} <- robot_module |> Application.get_application() |> priv_dir() do
+      put_cached(cache_key, dir)
+      dir
+    else
       {:ok, dir} -> dir
       :error -> raise CollisionMesh, filename: filename, reason: {:no_application, robot_module}
     end
