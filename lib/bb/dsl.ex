@@ -672,7 +672,7 @@ defmodule BB.Dsl do
       ],
       scale: [
         type: :number,
-        doc: "A scale factor for the mesh",
+        doc: "A scale factor for the mesh. A negative scale mirrors it through its origin",
         required: false,
         default: 1
       ]

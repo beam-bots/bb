@@ -42,7 +42,8 @@ defmodule BB.Collision do
   - `cylinder` - the capsule that encloses it, which is longer than the
     cylinder by its radius at each end.
   - `mesh` - the axis-aligned box of its vertices in the mesh's own frame,
-    scaled, and oriented with the link, so it rotates as the link does.
+    scaled (a negative scale mirrors it), and oriented with the link, so it
+    rotates as the link does.
     Only STL files (binary or ASCII) are read, and triangle-level checks
     are not supported. A relative `filename` is resolved against the priv
     directory (`:code.priv_dir/1`) of the application that defines the
@@ -441,9 +442,9 @@ defmodule BB.Collision do
   end
 
   defp geometry_to_primitive({:mesh, %{filename: filename, scale: scale}}, transform) do
-    {local_min, local_max} = Mesh.load_bounds!(filename).aabb
-    local_centre = local_min |> Vec3.lerp(local_max, 0.5) |> Vec3.scale(scale)
-    half_extents = local_max |> Vec3.subtract(local_min) |> Vec3.scale(scale / 2)
+    {local_min, local_max} = Mesh.load_bounds!(filename).aabb |> Mesh.scale_aabb(scale)
+    local_centre = Vec3.lerp(local_min, local_max, 0.5)
+    half_extents = local_max |> Vec3.subtract(local_min) |> Vec3.scale(0.5)
     oriented_box(local_centre, half_extents, transform)
   end
 

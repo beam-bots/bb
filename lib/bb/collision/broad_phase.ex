@@ -50,8 +50,8 @@ defmodule BB.Collision.BroadPhase do
   - `{:box, %{x: float(), y: float(), z: float()}}` - Box, with `x`, `y` and `z`
     the full side lengths (not half-extents), as declared in the DSL
   - `{:mesh, %{filename: String.t(), scale: float()}}` - Mesh, bounded by the
-    axis-aligned box of its vertices in its own frame, scaled and then
-    transformed with it
+    axis-aligned box of its vertices in its own frame, scaled (a negative
+    scale mirrors it) and then transformed with it
 
   A mesh's `filename` is loaded as given, so a relative one is read from the
   working directory; `BB.Collision` resolves a robot's relative mesh
@@ -118,8 +118,9 @@ defmodule BB.Collision.BroadPhase do
   end
 
   def compute_aabb({:mesh, %{filename: filename, scale: scale}}, transform) do
-    {local_min, local_max} = Mesh.load_bounds!(filename).aabb
-    transform_local_aabb({Vec3.scale(local_min, scale), Vec3.scale(local_max, scale)}, transform)
+    Mesh.load_bounds!(filename).aabb
+    |> Mesh.scale_aabb(scale)
+    |> transform_local_aabb(transform)
   end
 
   defp transform_local_aabb({local_min, local_max}, transform) do

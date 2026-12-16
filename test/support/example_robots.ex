@@ -103,13 +103,15 @@ defmodule BB.ExampleRobots do
 
   defmodule CollisionMeshRobot do
     @moduledoc """
-    Two links whose collision geometry is the 0..1 m cube in
+    Three links whose collision geometry is the 0..1 m cube in
     `test/fixtures/cube.stl`.
 
     Structure:
     - cube (mesh at the link origin, by a path relative to `bb`'s priv directory)
       - mount (fixed, 5 m along X)
         - turned_cube (mesh turned 90 degrees about Z, by an absolute path)
+      - mirror_mount (fixed, 10 m along Y)
+        - mirrored_cube (mesh scaled by -1, so it occupies -1..0 on each axis)
     """
     use BB
     import BB.Unit
@@ -148,6 +150,23 @@ defmodule BB.ExampleRobots do
 
               mesh do
                 filename(@cube_stl)
+              end
+            end
+          end
+        end
+
+        joint :mirror_mount do
+          type(:fixed)
+
+          origin do
+            y(~u(10 meter))
+          end
+
+          link :mirrored_cube do
+            collision do
+              mesh do
+                filename(@cube_stl)
+                scale(-1)
               end
             end
           end

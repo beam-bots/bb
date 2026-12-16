@@ -300,6 +300,18 @@ defmodule BB.CollisionTest do
       assert [] = Collision.detect_collisions(robot, positions, turned_away_from)
     end
 
+    test "mirrors the box with a negative scale", %{robot: robot, positions: positions} do
+      # mirrored_cube sits at y = 10 with scale -1, so the cube occupies
+      # x -1..0, y 9..10 and z -1..0.
+      inside_mirrored = [Collision.obstacle(:sphere, Vec3.new(-0.5, 9.5, -0.5), 0.05)]
+      where_unmirrored = [Collision.obstacle(:sphere, Vec3.new(0.5, 10.5, 0.5), 0.05)]
+
+      assert [%{link_a: :mirrored_cube}] =
+               Collision.detect_collisions(robot, positions, inside_mirrored)
+
+      assert [] = Collision.detect_collisions(robot, positions, where_unmirrored)
+    end
+
     test "raises from every check when the mesh file can't be loaded" do
       robot = MissingCollisionMeshRobot.robot()
       obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, 0.0), 0.1)]

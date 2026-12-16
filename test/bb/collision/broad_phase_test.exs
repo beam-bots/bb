@@ -261,6 +261,15 @@ defmodule BB.Collision.BroadPhaseTest do
       assert_in_delta Vec3.z(max_pt), 2.0, 0.001
     end
 
+    test "mesh with a negative scale is mirrored" do
+      path = Path.join(@fixtures_dir, "cube.stl")
+      geometry = {:mesh, %{filename: path, scale: -2.0}}
+
+      assert {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, Transform.identity())
+      assert {Vec3.x(min_pt), Vec3.y(min_pt), Vec3.z(min_pt)} == {-2.0, -2.0, -2.0}
+      assert {Vec3.x(max_pt), Vec3.y(max_pt), Vec3.z(max_pt)} == {0.0, 0.0, 0.0}
+    end
+
     test "mesh with translation" do
       path = Path.join(@fixtures_dir, "cube.stl")
       geometry = {:mesh, %{filename: path, scale: 1.0}}

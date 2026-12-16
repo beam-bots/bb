@@ -149,6 +149,22 @@ defmodule BB.Collision.Mesh do
   end
 
   @doc """
+  Scale a mesh's axis-aligned box about the mesh's origin.
+
+  A negative scale mirrors the mesh through its origin, as URDF does, so the
+  box's corners are swapped back into order and its extents stay
+  non-negative.
+  """
+  @spec scale_aabb({Vec3.t(), Vec3.t()}, number()) :: {Vec3.t(), Vec3.t()}
+  def scale_aabb({min_pt, max_pt}, scale) when scale < 0 do
+    {Vec3.scale(max_pt, scale), Vec3.scale(min_pt, scale)}
+  end
+
+  def scale_aabb({min_pt, max_pt}, scale) do
+    {Vec3.scale(min_pt, scale), Vec3.scale(max_pt, scale)}
+  end
+
+  @doc """
   Clear the mesh bounds cache.
   """
   @spec clear_cache() :: :ok
