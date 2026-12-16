@@ -141,10 +141,16 @@ defmodule BB.Collision.Mesh do
 
   defp priv_dir_entry(nil), do: :error
 
+  # The version is read before the directory so that an upgrade landing
+  # between the two caches the new directory against the old version, which
+  # the next check looks up again, rather than the old directory against the
+  # new version, which it would keep.
   defp priv_dir_entry(app) do
+    vsn = Application.spec(app, :vsn)
+
     case :code.priv_dir(app) do
       {:error, :bad_name} -> :error
-      dir -> {:ok, {app, Application.spec(app, :vsn), List.to_string(dir)}}
+      dir -> {:ok, {app, vsn, List.to_string(dir)}}
     end
   end
 
