@@ -18,6 +18,10 @@ if Code.ensure_loaded?(Sourceror) do
     warning rather than failing the import — see `BB.Urdf.Parser` for the
     warnings collected during parsing. The importer adds its own warnings for
     topology issues (cycles, missing parent/child links, multiple roots).
+
+    Mesh filenames are passed through verbatim. BB's collision checks resolve
+    a relative one against the robot application's priv directory, so a
+    collision mesh imported by a relative filename must live there.
     """
 
     alias BB.Urdf.Parser

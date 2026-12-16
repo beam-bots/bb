@@ -356,7 +356,7 @@ resolved against. Raised by `BB.Collision` checks and
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `filename` | `String.t` | Resolved path that was loaded |
+| `filename` | `String.t` | Resolved path that was loaded, or the declared filename when the reason is `{:no_application, _}` |
 | `reason` | `term` | Error from `BB.Collision.Mesh.load_bounds/1`, or `{:no_application, robot_module}` |
 
 **Severity:** `:error`
