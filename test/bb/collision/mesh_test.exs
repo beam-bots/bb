@@ -186,7 +186,121 @@ defmodule BB.Collision.MeshTest do
     end
   end
 
+  describe "ASCII STL parsing" do
+    @describetag :tmp_dir
+
+    test "loads an STL whose name contains the word vertex", %{tmp_dir: tmp_dir} do
+      path = write_ascii_stl(tmp_dir, [{0, 0, 0}, {1, 0, 0}, {0, 2, 0}], "vertex_model")
+
+      assert {:ok, %{aabb: {_min_pt, max_pt}}} = Mesh.load_bounds(path)
+      assert Vec3.y(max_pt) == 2.0
+    end
+
+    test "rejects a vertex it can't parse rather than dropping it", %{tmp_dir: tmp_dir} do
+      for bad_vertex <- [
+            "vertex 5,0,0",
+            "vertex 5 0",
+            "vertex - 0 0",
+            "vertex 5 0 0 0",
+            "vertex nan 0 0",
+            "vertex 5x 0 0"
+          ] do
+        path =
+          write_stl(tmp_dir, """
+          solid broken
+            facet normal 0 0 1
+              outer loop
+                vertex 0 0 0
+                vertex 1 0 0
+                #{bad_vertex}
+              endloop
+            endfacet
+          endsolid broken
+          """)
+
+        assert {^bad_vertex, {:error, {:malformed_vertex, 6}}} =
+                 {bad_vertex, Mesh.load_bounds(path)}
+      end
+    end
+
+    test "rejects a facet without three vertices", %{tmp_dir: tmp_dir} do
+      path =
+        write_stl(tmp_dir, """
+        solid broken
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+              vertex 1 0 0
+            endloop
+          endfacet
+        endsolid broken
+        """)
+
+      assert {:error, :malformed_facets} = Mesh.load_bounds(path)
+    end
+
+    test "rejects a file that ends before `endsolid`", %{tmp_dir: tmp_dir} do
+      path =
+        write_stl(tmp_dir, """
+        solid broken
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+              vertex 1 0 0
+              vertex 0 1 0
+            endloop
+          endfacet
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+        """)
+
+      assert {:error, :truncated_stl} = Mesh.load_bounds(path)
+    end
+
+    test "load_bounds!/1 raises for malformed geometry", %{tmp_dir: tmp_dir} do
+      path =
+        write_stl(tmp_dir, """
+        solid broken
+          facet normal 0 0 1
+            outer loop
+              vertex 0 0 0
+              vertex 1 0 0
+              vertex 9 x 0
+            endloop
+          endfacet
+        endsolid broken
+        """)
+
+      assert %BB.Error.Invalid.CollisionMesh{reason: {:malformed_vertex, 6}} =
+               assert_raise(BB.Error.Invalid.CollisionMesh, fn -> Mesh.load_bounds!(path) end)
+    end
+  end
+
   describe "binary STL parsing" do
+    @tag :tmp_dir
+    test "rejects a file with more triangles than its header declares", %{tmp_dir: tmp_dir} do
+      triangle = fn {x, y, z} ->
+        normal = <<0.0::little-float-32, 0.0::little-float-32, 1.0::little-float-32>>
+
+        vertices =
+          for vertex <- [{0.0, 0.0, 0.0}, {x, 0.0, 0.0}, {0.0, y, z}], into: <<>> do
+            {vx, vy, vz} = vertex
+            <<vx::little-float-32, vy::little-float-32, vz::little-float-32>>
+          end
+
+        normal <> vertices <> <<0::16>>
+      end
+
+      data =
+        String.duplicate(<<0>>, 80) <>
+          <<1::little-unsigned-32>> <> triangle.({1.0, 1.0, 0.0}) <> triangle.({5.0, 5.0, 5.0})
+
+      path = write_stl(tmp_dir, data)
+
+      assert {:error, :oversized_stl} = Mesh.load_bounds(path)
+    end
+
     test "parses binary STL" do
       # Create a minimal binary STL in memory with one triangle
       header = String.duplicate(<<0>>, 80)
@@ -225,5 +339,26 @@ defmodule BB.Collision.MeshTest do
         File.rm(path)
       end
     end
+  end
+
+  defp write_ascii_stl(dir, [v1, v2, v3], name) do
+    vertex_lines =
+      Enum.map_join([v1, v2, v3], "\n", fn {x, y, z} -> "      vertex #{x} #{y} #{z}" end)
+
+    write_stl(dir, """
+    solid #{name}
+      facet normal 0 0 1
+        outer loop
+    #{vertex_lines}
+        endloop
+      endfacet
+    endsolid #{name}
+    """)
+  end
+
+  defp write_stl(dir, data) do
+    path = Path.join(dir, "mesh_#{:erlang.unique_integer([:positive])}.stl")
+    File.write!(path, data)
+    path
   end
 end

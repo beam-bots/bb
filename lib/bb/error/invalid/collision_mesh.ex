@@ -7,9 +7,11 @@ defmodule BB.Error.Invalid.CollisionMesh do
   A collision mesh could not be loaded.
 
   Raised by collision checking when a `mesh` collision geometry's file is
-  missing, unreadable, not an STL, or has no vertices. `filename` is the
-  resolved path that was loaded and `reason` is the error
-  `BB.Collision.Mesh.load_bounds/1` returned.
+  missing, unreadable, not an STL, malformed, or has no vertices. A
+  malformed mesh is rejected rather than read in part, since any vertex left
+  out could shrink its bounds. `filename` is the resolved path that was
+  loaded and `reason` is the error `BB.Collision.Mesh.load_bounds/1`
+  returned.
 
   `reason` is `{:no_application, robot_module}` when the filename is relative
   but the robot module doesn't belong to a loaded application, so there is

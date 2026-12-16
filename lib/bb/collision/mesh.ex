@@ -15,6 +15,12 @@ defmodule BB.Collision.Mesh do
   - Binary STL files
   - ASCII STL files
 
+  A malformed file is rejected rather than read in part, since a vertex left
+  out could shrink the bounds: every ASCII vertex must parse to three finite
+  numbers, every facet must have three vertices and the file must reach
+  `endsolid`, and a binary file must be exactly as long as its triangle
+  count says.
+
   `load_bounds/1` returns an error tuple when a file can't be loaded;
   `load_bounds!/1`, which collision checking uses, raises
   `BB.Error.Invalid.CollisionMesh`. Both take the path as given, so a
@@ -217,12 +223,12 @@ defmodule BB.Collision.Mesh do
   defp parse_binary_stl(
          <<_header::binary-size(80), num_triangles::little-unsigned-32, rest::binary>>
        ) do
-    expected_size = num_triangles * 50
-
-    if byte_size(rest) >= expected_size do
-      parse_binary_triangles(rest, num_triangles, [])
-    else
-      {:error, :truncated_stl}
+    case byte_size(rest) - num_triangles * 50 do
+      0 -> parse_binary_triangles(rest, num_triangles, [])
+      shortfall when shortfall < 0 -> {:error, :truncated_stl}
+      # Triangles past the declared count would otherwise be ignored and the
+      # bounds come out too small.
+      _excess -> {:error, :oversized_stl}
     end
   end
 
@@ -251,36 +257,56 @@ defmodule BB.Collision.Mesh do
   defp parse_binary_triangles(_data, _remaining, _acc), do: {:error, :invalid_stl}
 
   defp parse_ascii_stl(data) do
-    # Extract all vertex lines
-    vertices =
-      data
-      |> String.split("\n")
-      |> Enum.filter(&String.contains?(&1, "vertex"))
-      |> Enum.map(&parse_vertex_line/1)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-
-    if Enum.empty?(vertices) do
-      {:error, :no_vertices_found}
-    else
-      {:ok, vertices}
-    end
+    data
+    |> String.split("\n")
+    |> Enum.with_index(1)
+    |> Enum.reduce_while(%{vertices: [], facets: 0, ended?: false}, &parse_ascii_line/2)
+    |> validate_ascii_stl()
   end
 
-  defp parse_vertex_line(line) do
-    case Regex.run(~r/vertex\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)/, line) do
-      [_, x, y, z] ->
-        {parse_float(x), parse_float(y), parse_float(z)}
+  defp parse_ascii_line({line, line_number}, acc) do
+    case String.split(line) do
+      ["vertex" | coordinates] ->
+        case parse_vertex(coordinates) do
+          {:ok, vertex} -> {:cont, %{acc | vertices: [vertex | acc.vertices]}}
+          :error -> {:halt, {:error, {:malformed_vertex, line_number}}}
+        end
+
+      ["facet" | _] ->
+        {:cont, %{acc | facets: acc.facets + 1}}
+
+      ["endsolid" | _] ->
+        {:cont, %{acc | ended?: true}}
 
       _ ->
-        nil
+        {:cont, acc}
     end
   end
 
-  defp parse_float(str) do
-    case Float.parse(str) do
-      {f, _} -> f
-      :error -> 0.0
+  defp validate_ascii_stl({:error, reason}), do: {:error, reason}
+  defp validate_ascii_stl(%{vertices: []}), do: {:error, :no_vertices_found}
+  defp validate_ascii_stl(%{ended?: false}), do: {:error, :truncated_stl}
+
+  defp validate_ascii_stl(%{vertices: vertices, facets: facets})
+       when length(vertices) != facets * 3,
+       do: {:error, :malformed_facets}
+
+  defp validate_ascii_stl(%{vertices: vertices}), do: {:ok, Enum.uniq(vertices)}
+
+  defp parse_vertex([x, y, z]) do
+    with {:ok, x} <- parse_coordinate(x),
+         {:ok, y} <- parse_coordinate(y),
+         {:ok, z} <- parse_coordinate(z) do
+      {:ok, {x, y, z}}
+    end
+  end
+
+  defp parse_vertex(_coordinates), do: :error
+
+  defp parse_coordinate(string) do
+    case Float.parse(string) do
+      {coordinate, ""} -> {:ok, coordinate}
+      _ -> :error
     end
   end
 
