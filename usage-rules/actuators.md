@@ -57,13 +57,17 @@ numbers in SI base units (radians here).
 - The defaults differ, and are the behaviour each command already had:
   `set_position/4` defaults to `:pubsub`, the other five to `:broadcast`.
 - `:broadcast` and `:direct` **always return `:ok`** — a refusal then reaches
-  the log and telemetry only, so don't write an error branch that can never
-  run. Pass `delivery: :pubsub` where the outcome matters.
+  the log and telemetry (or, for the driver's own refusal, whatever the
+  driver logs) only, so don't write an error branch that can never run. Pass
+  `delivery: :pubsub` where the outcome matters.
 - Under `:direct`, `reply_on_reject?: true` has the actuator send
   `{:bb, :command_rejected, actuator_name, command_id, error}` to the calling
-  process on a refusal — the way to hear about one without waiting. Set
-  `:command_id` if you need to tell replies apart. It is `:direct`-only and
-  raises anywhere else.
+  process on a refusal — the way to hear about one without waiting. It covers
+  the framework's refusals and the driver's `{:error, reason}` reply alike;
+  `error` is then the driver's `reason` as given, so don't assume it is an
+  exception. A failure the driver notices after accepting the command, or a
+  driver crash, is not reported. Set `:command_id` if you need to tell
+  replies apart. It is `:direct`-only and raises anywhere else.
 - Options are validated against a `Spark.Options` schema, so a misspelled key
   raises rather than being quietly ignored.
 - Positions are in **radians**, velocities in rad/s — SI base units, the same
@@ -97,7 +101,11 @@ def disarm(opts), do: cut_power(opts)   # must work without GenServer state
 
 Return `{:reply, reply, state}` to answer a caller that is waiting —
 `set_position/4`, `set_velocity_sync/5` and friends; `{:noreply, state}`
-replies `{:ok, :accepted}` for you. The reply is discarded for cast delivery.
+replies `{:ok, :accepted}` for you. Under cast delivery the reply is
+discarded, except that an `{:error, reason}` reply reaches a caller that asked
+for `reply_on_reject?`. So when a hardware write fails, reply
+`{:error, %BB.Error.Hardware.DeviceError{...}}` (or another `BB.Error`) rather
+than `{:noreply, state}` — it is the only way the caller hears about it.
 
 If your driver reads position back from the hardware — a smart servo answering
 position queries on its bus — say so, and publish what you read as
