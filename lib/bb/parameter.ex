@@ -130,6 +130,12 @@ defmodule BB.Parameter do
   failed `options_schema/0` covers only the parameter behind the option it
   failed on, and a failure on an option no parameter sets stops the component
   straight away, leaving every parameter's value as it was.
+
+  Going back to the defaults can loosen a limit. If an operator stored a
+  speed or effort limit below its declared default, and `init/1` refuses
+  because of some other parameter, the component starts on the higher
+  default and the store is changed to say so. Declare a parameter that limits
+  the hardware with a conservative default.
   """
 
   alias BB.Robot.Runtime

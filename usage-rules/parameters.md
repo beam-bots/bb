@@ -68,7 +68,8 @@ A change is more than a stored value — it propagates two ways:
   `BB.Parameter.Rejected` on `[:param_rejected | path]` and puts the parameter
   back to the value the component kept; `set/3` has already returned `:ok` by
   then. `init/1` can refuse the values it starts with too, and starts again on
-  the parameters' declared defaults. Never refuse a change that makes the
+  the parameters' declared defaults, so give a parameter that limits the
+  hardware a conservative default. Never refuse a change that makes the
   hardware safer (a lower limit) - stop with `{:stop, reason}` instead.
 
   ```elixir

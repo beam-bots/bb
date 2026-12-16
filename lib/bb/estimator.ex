@@ -158,6 +158,10 @@ defmodule BB.Estimator do
   none of its parameters had a different default to go back to. Return
   `{:stop, reason}` for anything else, such as hardware that can't be
   reached. See "Refusing a value" in `BB.Parameter`.
+
+  The defaults may be less conservative than the refused values - a higher
+  speed or effort limit than the one stored - so give a parameter that limits
+  the hardware a conservative default.
   """
   @callback init(opts :: keyword()) ::
               {:ok, state :: term()}
