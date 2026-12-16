@@ -6,6 +6,7 @@ defmodule BB.Collision.MeshTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision.Mesh
+  alias BB.Collision.Mesh.Cache
   alias BB.Math.Vec3
 
   @fixtures_dir Path.join([__DIR__, "..", "..", "fixtures"])
@@ -95,6 +96,14 @@ defmodule BB.Collision.MeshTest do
         end
 
       assert %{filename: "meshes/arm.stl", reason: {:no_application, __MODULE__}} = error
+    end
+
+    test "looks the priv directory up again when the application's version has changed" do
+      stale_dir = "/srv/releases/bb-0.0.0/priv"
+      Cache.put({:priv_dir, Mesh}, {:bb, ~c"0.0.0", stale_dir})
+
+      assert Mesh.resolve_path!("meshes/arm.stl", Mesh) ==
+               Path.join(to_string(:code.priv_dir(:bb)), "meshes/arm.stl")
     end
 
     test "returns an absolute filename unchanged when the robot module belongs to no application" do

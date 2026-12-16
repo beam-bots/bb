@@ -38,7 +38,9 @@ defmodule BB.Collision.Mesh do
   Mesh bounds are cached in an ETS table, owned by `BB.Collision.Mesh.Cache`
   under the `:bb` application, to avoid repeated file parsing. The cache key
   includes the file path and modification time. The priv directory
-  `resolve_path!/2` resolves against is cached per robot module.
+  `resolve_path!/2` resolves against is cached per robot module and looked
+  up again when the robot's application version changes, as it does in a
+  hot upgrade.
   """
 
   alias BB.Collision.Mesh.Cache
@@ -103,13 +105,16 @@ defmodule BB.Collision.Mesh do
 
   # Looking up a module's application scans every loaded application and
   # `:code.priv_dir/1` calls the code server, so the answer is cached per
-  # robot module rather than recomputed on every collision check.
+  # robot module rather than recomputed on every collision check. The
+  # application's version is cached with it so that a hot upgrade, which
+  # moves the priv directory, isn't served the old version's meshes.
   defp priv_dir!(filename, robot_module) do
     cache_key = {:priv_dir, robot_module}
 
-    with :miss <- Cache.fetch(cache_key),
-         {:ok, dir} <- robot_module |> Application.get_application() |> priv_dir() do
-      Cache.put(cache_key, dir)
+    with :miss <- cached_priv_dir(cache_key),
+         {:ok, {_app, _vsn, dir} = entry} <-
+           robot_module |> Application.get_application() |> priv_dir_entry() do
+      Cache.put(cache_key, entry)
       dir
     else
       {:ok, dir} -> dir
@@ -117,12 +122,21 @@ defmodule BB.Collision.Mesh do
     end
   end
 
-  defp priv_dir(nil), do: :error
+  defp cached_priv_dir(cache_key) do
+    with {:ok, {app, vsn, dir}} <- Cache.fetch(cache_key),
+         ^vsn <- Application.spec(app, :vsn) do
+      {:ok, dir}
+    else
+      _stale_or_missing -> :miss
+    end
+  end
 
-  defp priv_dir(app) do
+  defp priv_dir_entry(nil), do: :error
+
+  defp priv_dir_entry(app) do
     case :code.priv_dir(app) do
       {:error, :bad_name} -> :error
-      dir -> {:ok, List.to_string(dir)}
+      dir -> {:ok, {app, Application.spec(app, :vsn), List.to_string(dir)}}
     end
   end
 
