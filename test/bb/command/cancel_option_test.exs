@@ -132,13 +132,22 @@ defmodule BB.Command.CancelOptionTest do
         concurrency_limit 2
       end
 
+      category :calibration
+
       command :arm do
         handler BB.Command.Arm
         allowed_states [:disarmed]
+        cancel [:calibration]
       end
 
       command :disarm do
         handler BB.Command.Disarm
+      end
+
+      command :calibrate do
+        handler HoldsOnStop
+        category :calibration
+        allowed_states [:disarmed]
       end
 
       command :moving do
@@ -569,6 +578,39 @@ defmodule BB.Command.CancelOptionTest do
       assert BB.Safety.state(Robot) == :armed
       assert Runtime.operational_state(Robot) == :idle
       assert BB.Command.list(Robot) == []
+    end
+  end
+
+  describe "an arm command waiting for the commands it cancels to stop" do
+    setup do
+      start_supervised!(Robot)
+      :ok
+    end
+
+    test "is refused in favour of a disarm requested while it waits" do
+      {:ok, calibrate} = Robot.calibrate()
+      arming = Task.async(fn -> BB.Safety.arm(Robot) end)
+      assert_receive {:stopping, ^calibrate, _running}
+
+      assert {:error, :already_disarmed} = BB.Safety.disarm(Robot)
+      send(calibrate, :finish)
+
+      assert {:error, %Preempted{preempted_operation: :arm, preempting_operation: :disarm}} =
+               Task.await(arming)
+
+      assert BB.Safety.state(Robot) == :disarmed
+    end
+
+    test "is refused if the robot is disarmed directly while it waits" do
+      {:ok, calibrate} = Robot.calibrate()
+      arming = Task.async(fn -> BB.Safety.arm(Robot) end)
+      assert_receive {:stopping, ^calibrate, _running}
+
+      assert {:error, :already_disarmed} = Controller.disarm(Robot, [])
+      send(calibrate, :finish)
+
+      assert {:error, :safety_state_changed} = Task.await(arming)
+      assert BB.Safety.state(Robot) == :disarmed
     end
   end
 

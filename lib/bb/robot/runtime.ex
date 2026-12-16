@@ -1045,17 +1045,19 @@ defmodule BB.Robot.Runtime do
 
   # A disarm must never wait: it refuses every command waiting to start, tells
   # every running command to stop, whatever its category, without waiting for
-  # them, and takes no notice of category limits.
+  # them, and takes no notice of category limits. A disarm command refused on a
+  # disarmed robot still refuses those waiting, since one may be an arm
+  # command.
   defp start_disarm(command, goal, execution_id, state) do
     goal = coerce_goal(goal, command.arguments)
     arming = SafetyController.arming(state.robot_module)
+    state = preempt_pending_starts(state, fn _pending -> true end, command)
 
     case check_state_allowed(command, state) do
       :ok ->
         resume_state = resume_state(state)
 
         state
-        |> preempt_pending_starts(fn _pending -> true end, command)
         |> drop_all_commands()
         |> start_disarm_command(command, goal, execution_id, {arming, resume_state})
 

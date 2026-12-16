@@ -111,6 +111,12 @@ defmodule BB.Safety.Controller do
   `arm/1` called from the command itself - as `BB.Command.Arm` does - but not
   from another process the command starts.
 
+  An arm command may not be running yet: it may be waiting for the commands
+  it cancels to stop. So a disarm request on a disarmed robot also gives its
+  safety state a new generation, without a transition, and the runtime
+  refuses every command requested before then with
+  `{:error, :safety_state_changed}`, as it does after any transition.
+
   ## Arm Epochs
 
   Each successful arm allocates an *arm epoch* — a fencing token identifying
@@ -145,8 +151,9 @@ defmodule BB.Safety.Controller do
 
   @typedoc """
   The robot's safety state together with a generation that changes on every
-  safety transition. Two equal values mean no transition at all came between
-  them, which the epoch can't say: every period of being `:disarmed` has none.
+  safety transition, and on every disarm request while disarmed. Two equal
+  values mean neither came between them, which the epoch can't say: every
+  period of being `:disarmed` has none.
   """
   @type arming :: {safety_state(), pos_integer() | nil}
 
@@ -504,7 +511,7 @@ defmodule BB.Safety.Controller do
   end
 
   def handle_call({:disarm, timeout}, _from, state) do
-    state = fence_running_commands(state)
+    state = fence_off_arming(state)
 
     reply =
       case lookup(state.robot) do
@@ -518,7 +525,7 @@ defmodule BB.Safety.Controller do
   end
 
   def handle_call(:fence_arming, _from, state) do
-    {:reply, :ok, fence_running_commands(state)}
+    {:reply, :ok, fence_off_arming(state)}
   end
 
   def handle_call(:hardware_stopping, _from, state) do
@@ -526,7 +533,7 @@ defmodule BB.Safety.Controller do
 
     Logger.info("Hardware for #{inspect(state.robot)} is stopping - disarming all handlers")
 
-    state = fence_running_commands(%{state | topology: nil})
+    state = fence_off_arming(%{state | topology: nil})
     disarm_for_stop(state)
 
     {:reply, :ok, %{state | disarmed_for_stop?: true}}
@@ -623,7 +630,7 @@ defmodule BB.Safety.Controller do
 
   @impl GenServer
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{topology: ref} = state) do
-    state = fence_running_commands(%{state | topology: nil})
+    state = fence_off_arming(%{state | topology: nil})
     force_disarm_for_topology_failure(state, reason)
     {:noreply, state}
   end
@@ -868,10 +875,15 @@ defmodule BB.Safety.Controller do
   defp terminate_log_level({:shutdown, _}), do: :warning
   defp terminate_log_level(_reason), do: :error
 
-  # Every command running now is refused if it later tries to arm. The
-  # registry is gone if the robot's supervisor was killed, and then so are
-  # its commands.
-  defp fence_running_commands(state) do
+  # Every command running now is refused if it later tries to arm. A command
+  # not yet running - an arm command waiting for the commands it cancels to
+  # stop, say - is one the runtime or `BB.Command.Server` hasn't yet checked
+  # the arming of, so a disarmed robot is given a new generation to fail that
+  # check. The registry is gone if the robot's supervisor was killed, and then
+  # so are its commands.
+  defp fence_off_arming(state) do
+    renew_disarmed_generation(state.robot)
+
     fenced =
       state.robot
       |> BB.Command.list()
@@ -882,6 +894,15 @@ defmodule BB.Safety.Controller do
     %{state | fenced: fenced}
   rescue
     ArgumentError -> state
+  end
+
+  # Without a transition: an armed robot's disarm makes its own, and nothing
+  # can arm a robot that is disarming or in `:error`.
+  defp renew_disarmed_generation(robot_module) do
+    case lookup(robot_module) do
+      {:disarmed, nil} -> put_state(robot_module, :disarmed)
+      _other -> :ok
+    end
   end
 
   # Runs in the caller of `force_disarm/1`, never in the controller:

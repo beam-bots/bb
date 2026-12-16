@@ -295,7 +295,9 @@ escalated to `:error` and requires `force_disarm/1` to recover.
 
 If a disarm is requested while an arm command like this one is still
 homing, the disarm wins: `Controller.arm/1` returns
-`{:error, :disarm_requested}` and the robot stays `:disarmed`. The command
+`{:error, :disarm_requested}` and the robot stays `:disarmed`. An arm command
+still waiting to start, for the commands it cancels to stop, is refused
+before it starts. The command
 is recognised by its process, so call `Controller.arm/1` from the command
 itself rather than from a process it starts.
 

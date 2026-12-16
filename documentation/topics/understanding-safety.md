@@ -408,7 +408,8 @@ re-armed, while the command waits, it is refused with
 The same goes for every command, the disarm command included: the runtime
 notes the robot's safety state when a command is requested, before it tells
 any other command to stop, and a command refuses to start if there has been
-any safety transition since, even one that ends in the same state. So a
+any safety transition since, even one that ends in the same state. A
+disarm requested while the robot is already disarmed counts as one. So a
 command never runs under an arming it wasn't requested in, or one allowed
 while disarmed on a robot that has been armed, latched in `:error` or
 force-disarmed meanwhile, however long stopping other commands, starting
@@ -487,8 +488,14 @@ generated `MyRobot.disarm()`, or a reactive controller's
   but `BB.Safety.Controller.arm/1` refuses any command that was already
   running when a disarm was requested, with `{:error, :disarm_requested}`.
   This holds whether or not the disarm went through a `disarm`-flagged
-  command, and whether or not that command was allowed to run. Commands
-  started after the disarm arm as normal. The command is identified by its
+  command, and whether or not that command was allowed to run. An arm
+  command that hadn't started yet, because it was waiting for the commands
+  it cancels to stop, is refused too: with `BB.Error.State.Preempted` when
+  the disarm goes through `BB.Safety.disarm/2` and the robot has a
+  `disarm`-flagged command, and otherwise with
+  `{:error, :safety_state_changed}`, since every disarm request on a
+  disarmed robot counts as a safety transition. Commands requested after the
+  disarm arm as normal. The command is identified by its
   process, so call `BB.Safety.Controller.arm/1` from the command itself, not
   from a process it starts.
 - **Disarm command can't start** — for example because the runtime has
