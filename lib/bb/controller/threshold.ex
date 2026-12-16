@@ -193,20 +193,22 @@ defmodule BB.Controller.Threshold do
     allow_nil? = opts[:allow_nil?]
 
     fn msg ->
-      case fetch_field(msg.payload, path) do
-        {:ok, nil} -> not allow_nil?
-        {:ok, value} when is_number(value) -> threshold_exceeded?(value, min, max)
-        {:ok, _not_a_number} -> true
-        :error -> false
+      case classify_reading(msg.payload, path) do
+        :missing -> false
+        nil -> not allow_nil?
+        {:number, value} -> threshold_exceeded?(value, min, max)
+        {:not_a_number, _value} -> true
       end
     end
   end
 
+  # The match function and this share `classify_reading/2` so the action and the
+  # crash can't disagree about which readings are non-numeric.
   defp raise_unless_checkable!(msg, opts) do
     field = opts[:field]
 
-    case fetch_field(msg.payload, List.wrap(field)) do
-      {:ok, value} when not is_nil(value) and not is_number(value) ->
+    case classify_reading(msg.payload, List.wrap(field)) do
+      {:not_a_number, value} ->
         raise Invalid.Reading,
           controller: List.last(opts[:bb].path),
           field: field,
@@ -214,6 +216,15 @@ defmodule BB.Controller.Threshold do
 
       _checkable_or_missing ->
         :ok
+    end
+  end
+
+  defp classify_reading(payload, path) do
+    case fetch_field(payload, path) do
+      :error -> :missing
+      {:ok, nil} -> nil
+      {:ok, value} when is_number(value) -> {:number, value}
+      {:ok, value} -> {:not_a_number, value}
     end
   end
 
