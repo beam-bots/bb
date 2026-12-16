@@ -75,6 +75,8 @@ defmodule BB.Parameter.StartRefusalTest do
     @moduledoc false
     use BB
 
+    alias BB.Parameter.StartRefusalTest
+
     parameters do
       group :tx do
         param :sensor_speed, type: :integer, default: 1
@@ -97,7 +99,7 @@ defmodule BB.Parameter.StartRefusalTest do
           sensor :encoder,
                  {BB.Test.Refusing.Sensor,
                   speed: param([:tx, :sensor_speed]),
-                  refuse_profile: &BB.Parameter.StartRefusalTest.large_reduction?/1} do
+                  refuse_profile: &StartRefusalTest.large_reduction?/1} do
             transmission do
               reduction(param([:tx, :sensor_reduction]))
             end
@@ -106,7 +108,7 @@ defmodule BB.Parameter.StartRefusalTest do
           actuator :motor,
                    {BB.Test.Refusing.Actuator,
                     speed: param([:tx, :actuator_speed]),
-                    refuse_profile: &BB.Parameter.StartRefusalTest.large_reduction?/1} do
+                    refuse_profile: &StartRefusalTest.large_reduction?/1} do
             transmission do
               reduction(param([:tx, :actuator_reduction]))
             end
