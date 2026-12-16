@@ -10,11 +10,6 @@ defmodule BB.Collision.MeshTest do
 
   @fixtures_dir Path.join([__DIR__, "..", "..", "fixtures"])
 
-  setup do
-    Mesh.clear_cache()
-    :ok
-  end
-
   describe "load_bounds/1" do
     test "loads ASCII STL file" do
       path = Path.join(@fixtures_dir, "cube.stl")

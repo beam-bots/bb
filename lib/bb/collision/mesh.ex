@@ -35,11 +35,13 @@ defmodule BB.Collision.Mesh do
 
   ## Caching
 
-  Mesh bounds are cached in an ETS table to avoid repeated file parsing.
-  The cache key includes the file path and modification time. The priv
-  directory `resolve_path!/2` resolves against is cached per robot module.
+  Mesh bounds are cached in an ETS table, owned by `BB.Collision.Mesh.Cache`
+  under the `:bb` application, to avoid repeated file parsing. The cache key
+  includes the file path and modification time. The priv directory
+  `resolve_path!/2` resolves against is cached per robot module.
   """
 
+  alias BB.Collision.Mesh.Cache
   alias BB.Error.Invalid.CollisionMesh
   alias BB.Math.Vec3
 
@@ -47,8 +49,6 @@ defmodule BB.Collision.Mesh do
           aabb: {Vec3.t(), Vec3.t()},
           bounding_sphere: {Vec3.t(), float()}
         }
-
-  @cache_table :bb_collision_mesh_cache
 
   @doc """
   Load mesh bounds from a file.
@@ -61,7 +61,7 @@ defmodule BB.Collision.Mesh do
   @spec load_bounds(String.t()) :: {:ok, bounds()} | {:error, term()}
   def load_bounds(path) do
     with {:ok, cache_key} <- get_cache_key(path) do
-      case get_cached(cache_key) do
+      case Cache.fetch(cache_key) do
         {:ok, bounds} ->
           {:ok, bounds}
 
@@ -107,9 +107,9 @@ defmodule BB.Collision.Mesh do
   defp priv_dir!(filename, robot_module) do
     cache_key = {:priv_dir, robot_module}
 
-    with :miss <- get_cached(cache_key),
+    with :miss <- Cache.fetch(cache_key),
          {:ok, dir} <- robot_module |> Application.get_application() |> priv_dir() do
-      put_cached(cache_key, dir)
+      Cache.put(cache_key, dir)
       dir
     else
       {:ok, dir} -> dir
@@ -129,7 +129,7 @@ defmodule BB.Collision.Mesh do
   defp load_and_cache_bounds(path, cache_key) do
     with {:ok, vertices} <- parse_mesh(path),
          {:ok, bounds} <- compute_bounds(vertices) do
-      put_cached(cache_key, bounds)
+      Cache.put(cache_key, bounds)
       {:ok, bounds}
     end
   end
@@ -138,11 +138,7 @@ defmodule BB.Collision.Mesh do
   Clear the mesh bounds cache.
   """
   @spec clear_cache() :: :ok
-  def clear_cache do
-    ensure_cache_table()
-    :ets.delete_all_objects(@cache_table)
-    :ok
-  end
+  defdelegate clear_cache, to: Cache, as: :clear
 
   @doc """
   Compute bounding geometry from a list of vertices.
@@ -304,28 +300,5 @@ defmodule BB.Collision.Mesh do
       {:error, reason} ->
         {:error, {:file_stat_error, reason}}
     end
-  end
-
-  defp ensure_cache_table do
-    if :ets.whereis(@cache_table) == :undefined do
-      :ets.new(@cache_table, [:named_table, :set, :public, read_concurrency: true])
-    end
-
-    :ok
-  end
-
-  defp get_cached(key) do
-    ensure_cache_table()
-
-    case :ets.lookup(@cache_table, key) do
-      [{^key, bounds}] -> {:ok, bounds}
-      [] -> :miss
-    end
-  end
-
-  defp put_cached(key, bounds) do
-    ensure_cache_table()
-    :ets.insert(@cache_table, {key, bounds})
-    :ok
   end
 end
