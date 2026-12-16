@@ -326,7 +326,7 @@ defmodule BB.Collision.Primitives do
     b = Vec3.dot(d1, d2)
     denom = a * e - b * b
 
-    s = compute_initial_s(denom, b, f, c, e)
+    s = compute_initial_s(denom, a, b, f, c, e)
     t = (b * s + f) / e
     {s, t} = clamp_segment_params(s, t, a, b, c)
 
@@ -335,8 +335,12 @@ defmodule BB.Collision.Primitives do
     {closest1, closest2, Vec3.distance(closest1, closest2)}
   end
 
-  defp compute_initial_s(denom, b, f, c, e) do
-    if abs(denom) < 1.0e-10 do
+  # `denom` is a * e * sin^2 of the angle between the segments, so it is
+  # compared relative to a * e: an absolute threshold treated every pair of
+  # segments a few millimetres long as parallel, and measured from the wrong
+  # point on the first.
+  defp compute_initial_s(denom, a, b, f, c, e) do
+    if abs(denom) <= 1.0e-10 * a * e do
       0.0
     else
       clamp((b * f - c * e) / denom, 0.0, 1.0)

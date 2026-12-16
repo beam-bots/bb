@@ -92,6 +92,15 @@ defmodule BB.Collision.PrimitivesTest do
       assert {:collision, penetration} = Primitives.capsule_capsule(cap1, cap2)
       assert_in_delta penetration, 0.2, 0.001
     end
+
+    test "detects crossing capsules with millimetre-long segments" do
+      # The segments cross at right angles 0.5 mm apart, at the middle of each.
+      cap1 = {:capsule, Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.002, 0.0, 0.0), 0.0003}
+      cap2 = {:capsule, Vec3.new(0.001, -0.001, 0.0005), Vec3.new(0.001, 0.001, 0.0005), 0.0003}
+
+      assert {:collision, penetration} = Primitives.capsule_capsule(cap1, cap2)
+      assert_in_delta penetration, 0.0001, 1.0e-12
+    end
   end
 
   describe "sphere_capsule/2" do
