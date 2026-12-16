@@ -91,10 +91,12 @@ and never tripped a `min`. Now:
 
 - A non-numeric reading runs the controller's action exactly as a trip would,
   cooldown included, then raises `BB.Error.Invalid.Reading`, naming the
-  controller, the field and the value. The controller restarts. A disarm
-  action has disarmed the robot before the controller goes down. Readings
-  that keep arriving non-numeric keep crashing it, and repeated crashes
-  escalate through its supervisor.
+  controller, the field and the value. The controller restarts. A
+  `command(:disarm)` action has started disarming the robot before the
+  controller goes down, in a task that carries on without it. The restarted
+  controller has forgotten its last trigger, so its cooldown starts again:
+  readings that keep arriving non-numeric run the action again after every
+  restart, and repeated crashes escalate through its supervisor.
 - A `nil` reading trips the controller unless it has `allow_nil?: true`. A
   failed read is `nil` in `bb_servo_feetech` 0.8.0 and `bb_servo_robotis`
   0.7.0 onwards, so an over-temperature threshold now trips on a failing
@@ -125,19 +127,23 @@ up, raise `max` before `min`; to move it down, lower `min` before `max`.
 
 ### DSL mistakes fail the compile
 
-Nothing to look for: the compiler finds these. A robot that built without DSL
-warnings is unaffected.
+Nothing to look for: the compiler finds these.
 
 Some DSL checks used to print a warning and compile the robot anyway. They now
-stop the compile with the same message:
+stop the compile with the same message. A few were never checked at all, so a
+robot that built without warnings can still fail here:
 
 - an `initial_state` that isn't declared, or names the pre-disarm state;
 - an `allowed_states` entry that isn't declared;
 - a `BB.Command.SetState` target that isn't declared or is the pre-disarm
-  state, and a bare `BB.Command.SetState` handler with no `to:`;
+  state, a bare `BB.Command.SetState` handler with no `to:`, and one that
+  gives `to:` more than once (never checked before);
 - a command `category`, or a category in `cancel`, that isn't declared;
 - a topology `param()` pointing at a parameter that doesn't exist, or a
-  non-unit parameter used where a unit is expected;
+  non-unit parameter used where a unit is expected, including in a joint's
+  `acceleration` limit (never checked before);
+- a `box`, `sphere`, `cylinder` or `capsule` with a negative dimension, in
+  `collision` or `visual` geometry (never checked before);
 - an invalid estimator: bad inputs, a cycle, or an `on_degraded`, `on_lost` or
   `on_recovered` that names a command the robot doesn't have.
 
@@ -163,8 +169,21 @@ The upgrader warns about every `transmission` inside a sensor that isn't in a
 
 ### Disarming and commands
 
-The upgrader warns about every `cancel_timeout:` it can't show is in range.
+The upgrader warns about every `cancel_timeout:` it can't show is in range,
+and every call to `BB.Command.cancel`.
 
+- **A disarm cancels every running command,** in every category, with
+  `{:shutdown, :disarmed}`. It used to be refused while another command was
+  running.
+- **Cancelled commands are killed if they don't stop in time.** A command
+  stopped with `BB.Command.cancel/1`, or `cancel/2` by execution id, is
+  killed after 3000 milliseconds; `cancel/2` with a pid takes its own
+  timeout. These used to wait for as long as the command took. A command
+  dropped by a disarm, or by another command's `cancel`, is killed after the
+  robot's `:cancel_timeout`. A killed command's `terminate/2` and `result/1`
+  don't run, and awaiting callers get `{:error, {:command_failed, :killed}}`.
+  Keep `terminate/2` fast, and don't rely on it for a safe stop that takes
+  longer than that.
 - **Pre-disarm state.** While a disarm command runs on an armed robot, the
   robot is in a pre-disarm state, `:preparing_to_disarm` unless the `states`
   section's `pre_disarm_state` renames it. Subscribers to `[:state_machine]`
@@ -179,10 +198,10 @@ The upgrader warns about every `cancel_timeout:` it can't show is in range.
   disarming, latches the robot in `:error`. Recover with
   `BB.Safety.force_disarm/1`.
 - **`:cancel_timeout`.** This robot start option, new in this release, bounds
-  how long a cancelled command has to stop before it is killed. It must be an
-  integer from 1 to 4000 milliseconds (default 3000); `:infinity` or anything
-  larger raises `ArgumentError` as the robot starts. If you have been tracking
-  `main`, check where you set it.
+  how long a command the runtime drops has to stop before it is killed. It
+  must be an integer from 1 to 4000 milliseconds (default 3000); `:infinity`
+  or anything larger raises `ArgumentError` as the robot starts. If you have
+  been tracking `main`, check where you set it.
 - **`:cancelled` events.** A command the runtime drops, because a disarm or
   another command's `cancel` replaced it, publishes a final `BB.Command.Event`
   with status `:cancelled` once its process has gone, with the exit reason in
@@ -205,19 +224,25 @@ The upgrader warns about every `cancel_timeout:` it can't show is in range.
 
 ### Components can refuse a parameter change
 
-Nothing in source shows this; review your drivers and anything that watches
-parameters.
+Nothing in source shows this; review your drivers, your parameter defaults
+and anything that watches parameters.
 
 A component can now refuse a value it can't use and keep running on the one
 it had:
 
 - `handle_options/2` may return `{:error, reason}`, before touching the
-  hardware. `init/1` may too, to refuse its stored values at start-up; the
-  refused parameters are put back to their declared defaults and `init/1` is
-  called once more with them.
+  hardware.
 - A new value that fails the component's `options_schema/0` is refused the
   same way. It used to stop the component. If you relied on that restart,
   return `{:stop, reason}` from `handle_options/2` yourself.
+- **Start-up changed without any code change.** A stored value that fails
+  the component's `options_schema/0` as it starts used to stop the
+  component. Now that parameter is put back to its declared default, the
+  default is written to the store, and the component starts on it.
+  `init/1` may also return `{:error, reason}` to refuse its stored values;
+  then every parameter the component takes goes back to its default, and
+  `init/1` is called once more. If the defaults are refused too, the
+  component stops as before.
 - The server logs a warning, emits `[:bb, :parameter, :rejected]` telemetry,
   and the runtime publishes `BB.Parameter.Rejected` on
   `[:param_rejected | path]`, then puts the parameter back to the value the
@@ -231,6 +256,12 @@ it had:
 Never refuse a value that makes the hardware safer, such as a lower speed or
 effort limit: refusing keeps the old, less safe value in force. Stop instead.
 
+Going back to the defaults at start-up can loosen a limit. If an operator
+stored a speed or effort limit below its default, and the component's
+`init/1` refuses some other stored value, it starts on the higher default and the store is
+changed to say so. Check that every parameter which limits the hardware has a
+conservative default.
+
 ### Smaller changes
 
 - **Driver refusals reach `reply_on_reject?` callers.** A `delivery: :direct`
@@ -243,7 +274,10 @@ effort limit: refusing keeps the old, less safe value in force. Stop instead.
   `new!/2`, which raises where `new/2` returns an error.
 - **`BB.Loop`.** `reset/1` starts a fresh run after `cancel/1`, so the next
   `arm/1` doesn't report the idle gap as one long `dt`: use
-  `cancel |> reset |> arm`. `new/2` takes an optional `:label`, and
+  `cancel |> reset |> arm`. On a rate clock, a new or reset loop's first tick
+  now comes a full period after `arm/1`, however long after `new/2` or
+  `reset/1` that is; it could come at once before. `tick/1` on a loop that
+  was never armed starts a run instead of raising. `new/2` takes an optional `:label`, and
   `[:bb, :loop, :tick]` metadata always carries a `label` key, so a handler
   that matches the metadata map exactly needs updating.
 - **`BB.Diagnostic` is deprecated.** It still works, and will be removed in a
