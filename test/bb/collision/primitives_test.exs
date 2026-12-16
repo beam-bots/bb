@@ -258,6 +258,23 @@ defmodule BB.Collision.PrimitivesTest do
                Primitives.capsule_box(put_elem(capsule, 3, 0.04), box)
     end
 
+    test "finds the closest point on a segment passing a box edge off-centre" do
+      # The segment crosses the box's x and y slabs at t = 0.25 and t = 0.8333
+      # and comes closest to the edge at (0.5, 0.5) at t = 0.511, away from
+      # the middle of that stretch.
+      closest_distance = 2.1 / :math.sqrt(7.24)
+      capsule = {:capsule, Vec3.new(0.0, 2.0, 0.0), Vec3.new(2.0, 0.2, 0.0), 0.782}
+
+      box =
+        {:box, Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.5, 0.5, 0.5),
+         {Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0), Vec3.new(0.0, 0.0, 1.0)}}
+
+      assert {:collision, penetration} = Primitives.capsule_box(capsule, box)
+      assert_in_delta penetration, 0.782 - closest_distance, 1.0e-9
+
+      assert :no_collision = Primitives.capsule_box(put_elem(capsule, 3, 0.78), box)
+    end
+
     test "detects a capsule crossing a rotated box between its ends" do
       rotation = Quaternion.from_axis_angle(Vec3.unit_z(), :math.pi() / 4)
 
