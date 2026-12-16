@@ -100,7 +100,8 @@ defmodule BB.Robot.Builder do
   end
 
   defp collect_sensors_off_joint(sensors, attached_to, acc) do
-    # Robot- and link-level sensors are not joint-attached; transmissions don't apply.
+    # `BB.Dsl.ValidateSensorTransmissionsTransformer` rejects a transmission on a
+    # sensor that isn't joint-attached, so there is never one to convert here.
     Enum.reduce(sensors, acc, fn %Dsl.Sensor{name: name}, acc ->
       put_in(acc.sensors[name], %{
         name: name,

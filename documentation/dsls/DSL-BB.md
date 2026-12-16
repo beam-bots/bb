@@ -695,6 +695,9 @@ A sensor attached to the robot, a link, or a joint.
 A mechanical transmission between this attachment (actuator or sensor)
 and its joint.
 
+Only joint-attached sensors may declare one: a `transmission` on a
+robot-level or link-level sensor fails the compile.
+
 Captures the relationship between joint-space and this attachment's
 own coordinate space: gear reduction, zero-offset, and polarity.
 Actuators with a non-identity transmission have URDF equivalents via
@@ -1140,6 +1143,9 @@ A sensor attached to the robot, a link, or a joint.
 A mechanical transmission between this attachment (actuator or sensor)
 and its joint.
 
+Only joint-attached sensors may declare one: a `transmission` on a
+robot-level or link-level sensor fails the compile.
+
 Captures the relationship between joint-space and this attachment's
 own coordinate space: gear reduction, zero-offset, and polarity.
 Actuators with a non-identity transmission have URDF equivalents via
@@ -1290,6 +1296,9 @@ An actuator attached to a joint.
 
 A mechanical transmission between this attachment (actuator or sensor)
 and its joint.
+
+Only joint-attached sensors may declare one: a `transmission` on a
+robot-level or link-level sensor fails the compile.
 
 Captures the relationship between joint-space and this attachment's
 own coordinate space: gear reduction, zero-offset, and polarity.
@@ -1478,6 +1487,9 @@ A sensor attached to the robot, a link, or a joint.
 
 A mechanical transmission between this attachment (actuator or sensor)
 and its joint.
+
+Only joint-attached sensors may declare one: a `transmission` on a
+robot-level or link-level sensor fails the compile.
 
 Captures the relationship between joint-space and this attachment's
 own coordinate space: gear reduction, zero-offset, and polarity.
