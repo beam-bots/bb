@@ -72,11 +72,12 @@ short-lived processes; call the generated function to start one, then
   cancelled command still running after the robot's `:cancel_timeout` (3
   seconds by default, at most 4) is killed without them.
 - Any command, the disarm command included, is refused with
-  `{:error, :safety_state_changed}` if the robot is disarmed or re-armed, or
-  latched in `:error`, between its request and its start, so it never runs
-  under an arming or safety state it wasn't requested in. A change during
-  the command's own `init/1` comes from `BB.Command.await/2` instead, and
-  `handle_command/3` never runs.
+  `{:error, :safety_state_changed}` if the robot's safety state changes at
+  all between its request and its start - disarmed, re-armed, latched in
+  `:error`, or armed and disarmed again - so it never runs under an arming
+  or safety state it wasn't requested in. A change during the command's own
+  `init/1` comes from `BB.Command.await/2` instead, and `handle_command/3`
+  never runs.
 - A command the runtime drops - for another command's `cancel` option, or a
   disarm - publishes a final `BB.Command.Event` with status `:cancelled` on
   `[:command, name, execution_id]` once its process has gone, with the exit

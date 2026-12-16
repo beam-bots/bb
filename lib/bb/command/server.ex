@@ -25,6 +25,7 @@ defmodule BB.Command.Server do
   alias BB.Error.State.CommandCrashed
   alias BB.Parameter.Changed, as: ParameterChanged
   alias BB.PubSub
+  alias BB.Safety.Controller, as: SafetyController
   alias BB.Server.ParamResolution
   alias BB.StateMachine.Transition
 
@@ -51,7 +52,7 @@ defmodule BB.Command.Server do
           goal: BB.Command.goal(),
           execution_id: reference(),
           runtime_pid: pid(),
-          arming: arming(),
+          arming: SafetyController.arming(),
           timeout_ref: reference() | nil,
           resolved_opts: keyword(),
           raw_opts: keyword(),
@@ -59,17 +60,6 @@ defmodule BB.Command.Server do
           awaiting: [GenServer.from()],
           user_state: term()
         }
-
-  @typedoc """
-  The robot's safety state and arm epoch together. The epoch alone can't tell
-  `:disarmed` from `:error`, as neither has one.
-  """
-  @type arming ::
-          {BB.Safety.Controller.safety_state(), {:ok, BB.Safety.Controller.epoch()} | :error}
-
-  @doc false
-  @spec arming(module()) :: arming()
-  def arming(robot_module), do: {BB.Safety.state(robot_module), BB.Safety.epoch(robot_module)}
 
   @doc false
   def start_link(init_arg) do
@@ -92,7 +82,7 @@ defmodule BB.Command.Server do
     # runs.
     PubSub.subscribe(context.robot_module, [:state_machine])
 
-    case arming(context.robot_module) do
+    case SafetyController.arming(context.robot_module) do
       ^arming -> init_subscribed(init_arg, context)
       _changed -> {:stop, :safety_state_changed}
     end
@@ -103,7 +93,7 @@ defmodule BB.Command.Server do
   # continue, so the arming is compared again before the command runs.
   @impl GenServer
   def handle_continue(:execute, %{arming: arming} = state) do
-    case arming(state.context.robot_module) do
+    case SafetyController.arming(state.context.robot_module) do
       ^arming -> execute(state)
       _changed -> {:stop, {:shutdown, :safety_state_changed}, state}
     end

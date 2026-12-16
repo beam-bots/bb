@@ -105,7 +105,7 @@ defmodule BB.Robot.Runtime do
            command: BB.Dsl.Command.t(),
            goal: map(),
            category: atom(),
-           arming: {:ok, SafetyController.epoch()} | :error,
+           arming: SafetyController.arming(),
            waiting_on: MapSet.t(reference())
          }
   @type t :: %__MODULE__{
@@ -385,9 +385,10 @@ defmodule BB.Robot.Runtime do
   - `{:error, %BB.Error.State.Preempted{}}` - The command was waiting for the
     commands it cancels to stop, and a disarm or another command cancelling
     its category took its place
-  - `{:error, :safety_state_changed}` - The robot was disarmed or re-armed,
-    or latched in `:error`, between the request and the command starting,
-    for example while it waited for the commands it cancels to stop. A
+  - `{:error, :safety_state_changed}` - The robot's safety state changed -
+    it was disarmed, re-armed, latched in `:error`, or armed and disarmed
+    again - between the request and the command starting, for example while
+    it waited for the commands it cancels to stop. A
     change while the command's own `init/1` runs is returned through
     `BB.Command.await/2` instead
   - Other errors are returned through `BB.Command.await/2`
@@ -918,7 +919,7 @@ defmodule BB.Robot.Runtime do
   # or latched in `:error`, meanwhile.
   defp handle_execute_command(command, goal, execution_id, from, state) do
     goal = coerce_goal(goal, command.arguments)
-    arming = Server.arming(state.robot_module)
+    arming = SafetyController.arming(state.robot_module)
 
     case check_state_allowed(command, state) do
       :ok ->
@@ -1047,7 +1048,7 @@ defmodule BB.Robot.Runtime do
   # them, and takes no notice of category limits.
   defp start_disarm(command, goal, execution_id, state) do
     goal = coerce_goal(goal, command.arguments)
-    arming = Server.arming(state.robot_module)
+    arming = SafetyController.arming(state.robot_module)
 
     case check_state_allowed(command, state) do
       :ok ->
@@ -1067,7 +1068,9 @@ defmodule BB.Robot.Runtime do
   # disarmed directly, and even re-armed, meanwhile. A disarm requested under
   # the old arming has nothing left to end, and must not end a new one.
   defp start_disarm_command(state, command, goal, execution_id, {arming, resume_state}) do
-    {_safety_state, epoch} = arming
+    # Read before the arming is compared again, so an unchanged arming vouches
+    # for the epoch being the one the disarm was requested under.
+    epoch = BB.Safety.epoch(state.robot_module)
 
     case check_arming_unchanged(arming, state) do
       :ok ->
@@ -1249,7 +1252,7 @@ defmodule BB.Robot.Runtime do
   end
 
   defp check_arming_unchanged(arming, state) do
-    case Server.arming(state.robot_module) do
+    case SafetyController.arming(state.robot_module) do
       ^arming -> :ok
       _ -> {:error, :safety_state_changed}
     end

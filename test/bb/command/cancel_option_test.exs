@@ -166,6 +166,11 @@ defmodule BB.Command.CancelOptionTest do
         handler GatedInit
       end
 
+      command :gated_init_disarmed do
+        handler GatedInit
+        allowed_states [:disarmed]
+      end
+
       command :redirect do
         handler ReportsStart
         cancel [:default]
@@ -448,20 +453,13 @@ defmodule BB.Command.CancelOptionTest do
     end
 
     test "is refused if the robot is disarmed and re-armed while it starts" do
-      runtime = BB.Process.whereis(Robot, Runtime)
-      command_supervisor = BB.Process.whereis(Robot, BB.CommandSupervisor)
-
-      :erlang.trace(command_supervisor, true, [:receive])
-      :sys.suspend(command_supervisor)
-      starting = Task.async(fn -> Robot.reports_start() end)
-      assert_receive {:trace, ^command_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
-      :erlang.trace(command_supervisor, false, [:receive])
+      starting = suspend_start(fn -> Robot.reports_start() end)
 
       :ok = Controller.disarm(Robot, [])
       :ok = Controller.arm(Robot)
-      :sys.resume(command_supervisor)
+      resume_start(starting)
 
-      assert {:error, :safety_state_changed} = Task.await(starting)
+      assert {:error, :safety_state_changed} = Task.await(starting.task)
       assert BB.Command.list(Robot) == []
       refute_received {:started, _reports_start}
     end
@@ -481,24 +479,67 @@ defmodule BB.Command.CancelOptionTest do
 
     test "allowed while disarmed is refused if the robot is latched in :error while it starts" do
       :ok = Controller.disarm(Robot, [])
-      runtime = BB.Process.whereis(Robot, Runtime)
-      command_supervisor = BB.Process.whereis(Robot, BB.CommandSupervisor)
-
-      :erlang.trace(command_supervisor, true, [:receive])
-      :sys.suspend(command_supervisor)
-      starting = Task.async(fn -> Robot.reports_start_disarmed() end)
-      assert_receive {:trace, ^command_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
-      :erlang.trace(command_supervisor, false, [:receive])
+      starting = suspend_start(fn -> Robot.reports_start_disarmed() end)
 
       :ok = Controller.arm(Robot)
       {:ok, epoch} = BB.Safety.epoch(Robot)
       Controller.transition_to_error(Robot, epoch)
       assert BB.Safety.state(Robot) == :error
-      :sys.resume(command_supervisor)
+      resume_start(starting)
 
-      assert {:error, :safety_state_changed} = Task.await(starting)
+      assert {:error, :safety_state_changed} = Task.await(starting.task)
       assert BB.Command.list(Robot) == []
       refute_received {:started, _reports_start}
+    end
+
+    test "allowed while disarmed is refused if the robot is armed and disarmed again while it starts" do
+      :ok = Controller.disarm(Robot, [])
+      starting = suspend_start(fn -> Robot.reports_start_disarmed() end)
+
+      :ok = Controller.arm(Robot)
+      :ok = Controller.disarm(Robot, [])
+      resume_start(starting)
+
+      assert {:error, :safety_state_changed} = Task.await(starting.task)
+      assert BB.Command.list(Robot) == []
+      refute_received {:started, _reports_start}
+    end
+
+    test "allowed while disarmed is refused if the robot is armed, latched in :error and force-disarmed while it starts" do
+      :ok = Controller.disarm(Robot, [])
+      starting = suspend_start(fn -> Robot.reports_start_disarmed() end)
+
+      arm_latch_and_force_disarm()
+      resume_start(starting)
+
+      assert {:error, :safety_state_changed} = Task.await(starting.task)
+      assert BB.Command.list(Robot) == []
+      refute_received {:started, _reports_start}
+    end
+
+    test "to arm doesn't re-arm a robot that was armed, latched in :error and force-disarmed while it started" do
+      :ok = Controller.disarm(Robot, [])
+      starting = suspend_start(fn -> Robot.arm() end)
+
+      arm_latch_and_force_disarm()
+      resume_start(starting)
+
+      assert {:error, :safety_state_changed} = Task.await(starting.task)
+      assert BB.Safety.state(Robot) == :disarmed
+    end
+
+    test "allowed while disarmed doesn't run if the robot is armed and disarmed again while its own init/1 runs" do
+      :ok = Controller.disarm(Robot, [])
+      starting = Task.async(fn -> Robot.gated_init_disarmed() end)
+      assert_receive {:in_init, gated}
+
+      :ok = Controller.arm(Robot)
+      :ok = Controller.disarm(Robot, [])
+      send(gated, :go)
+
+      assert {:ok, ^gated} = Task.await(starting)
+      assert {:error, :safety_state_changed} = BB.Command.await(gated)
+      refute_received {:started, ^gated}
     end
   end
 
@@ -549,6 +590,31 @@ defmodule BB.Command.CancelOptionTest do
       assert_receive {:bb, [:command, :blocked, _execution_id],
                       %Message{payload: %Event{status: :cancelled, data: %{reason: :killed}}}}
     end
+  end
+
+  # Runs the command from a task, and returns once the runtime has asked the
+  # command supervisor, which it holds suspended, to start it.
+  defp suspend_start(request) do
+    runtime = BB.Process.whereis(Robot, Runtime)
+    command_supervisor = BB.Process.whereis(Robot, BB.CommandSupervisor)
+
+    :erlang.trace(command_supervisor, true, [:receive])
+    :sys.suspend(command_supervisor)
+    task = Task.async(request)
+    assert_receive {:trace, ^command_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
+    :erlang.trace(command_supervisor, false, [:receive])
+
+    %{task: task, command_supervisor: command_supervisor}
+  end
+
+  defp resume_start(%{command_supervisor: command_supervisor}),
+    do: :sys.resume(command_supervisor)
+
+  defp arm_latch_and_force_disarm do
+    :ok = Controller.arm(Robot)
+    {:ok, epoch} = BB.Safety.epoch(Robot)
+    :ok = Controller.transition_to_error(Robot, epoch)
+    :ok = Controller.force_disarm(Robot)
   end
 
   defp start_robot(opts \\ []) do

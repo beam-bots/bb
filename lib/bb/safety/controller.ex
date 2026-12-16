@@ -143,6 +143,13 @@ defmodule BB.Safety.Controller do
   @type safety_state :: :disarmed | :armed | :disarming | :error
   @type epoch :: pos_integer()
 
+  @typedoc """
+  The robot's safety state together with a generation that changes on every
+  safety transition. Two equal values mean no transition at all came between
+  them, which the epoch can't say: every period of being `:disarmed` has none.
+  """
+  @type arming :: {safety_state(), pos_integer() | nil}
+
   @doc false
   def child_spec(robot_module) do
     %{
@@ -221,6 +228,17 @@ defmodule BB.Safety.Controller do
   """
   @spec disarming?(module()) :: boolean()
   def disarming?(robot_module), do: match?({:disarming, _epoch}, lookup(robot_module))
+
+  @doc false
+  # Read once, so the state and generation always come from the same
+  # transition.
+  @spec arming(module()) :: arming()
+  def arming(robot_module) do
+    case read_state(robot_module) do
+      {safety_state, _epoch, generation} -> {safety_state, generation}
+      :not_running -> {:disarmed, nil}
+    end
+  end
 
   @doc """
   Register a robot's topology supervisor.
@@ -656,16 +674,26 @@ defmodule BB.Safety.Controller do
   end
 
   defp lookup(robot_module) do
+    case read_state(robot_module) do
+      {safety_state, epoch, _generation} -> {safety_state, epoch}
+      :not_running -> :not_running
+    end
+  end
+
+  defp read_state(robot_module) do
     case :ets.lookup(state_table(robot_module), :safety) do
-      [{:safety, safety_state, epoch}] -> {safety_state, epoch}
+      [{:safety, safety_state, epoch, generation}] -> {safety_state, epoch, generation}
       [] -> :not_running
     end
   rescue
     ArgumentError -> :not_running
   end
 
+  # Unique rather than counted, like the epoch, so a generation is never
+  # reissued to a robot whose controller restarted.
   defp put_state(robot_module, safety_state, epoch \\ nil) do
-    :ets.insert(state_table(robot_module), {:safety, safety_state, epoch})
+    generation = System.unique_integer([:monotonic, :positive])
+    :ets.insert(state_table(robot_module), {:safety, safety_state, epoch, generation})
   end
 
   defp insert_handler(robot_module, {path, module, _opts} = registration) do

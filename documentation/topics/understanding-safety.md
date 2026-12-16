@@ -406,16 +406,18 @@ re-armed, while the command waits, it is refused with
 `{:error, :safety_state_changed}` rather than started.
 
 The same goes for every command, the disarm command included: the runtime
-notes the robot's arming and safety state when a command is requested,
-before it tells any other command to stop, and a command refuses to start
-under any other. So a command never runs under an arming it wasn't requested
-in, or one allowed while disarmed on a robot latched in `:error`, however
-long stopping other commands, starting its process or its own `init/1`
-takes. If the change comes while its `init/1` runs, it has already been
-started, so `execute/3` returns its pid and `BB.Command.await/2` returns
-`{:error, :safety_state_changed}`; `handle_command/3` never runs. A disarm command
-refused this way through `BB.Safety.disarm/2` is followed by a direct disarm,
-as for any disarm command that can't start.
+notes the robot's safety state when a command is requested, before it tells
+any other command to stop, and a command refuses to start if there has been
+any safety transition since, even one that ends in the same state. So a
+command never runs under an arming it wasn't requested in, or one allowed
+while disarmed on a robot that has been armed, latched in `:error` or
+force-disarmed meanwhile, however long stopping other commands, starting
+its process or its own `init/1` takes. If the change comes while its
+`init/1` runs, it has already been started, so `execute/3` returns its pid
+and `BB.Command.await/2` returns `{:error, :safety_state_changed}`;
+`handle_command/3` never runs. A disarm command refused this way through
+`BB.Safety.disarm/2` is followed by a direct disarm, as for any disarm
+command that can't start.
 
 Once a cancelled command has stopped, its `[:command, name, execution_id]`
 topic gets a final `BB.Command.Event` with status `:cancelled` and its exit
