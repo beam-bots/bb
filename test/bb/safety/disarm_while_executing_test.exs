@@ -1274,9 +1274,10 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       [{first, _}] =
         Registry.lookup(BB.Process.registry_name(GatedRobot), {BB.Controller.Action, :disarm})
 
+      # A task listed here can have gone by the time it is monitored.
       for task <- Task.Supervisor.children(supervisor) -- [first] do
         ref = Process.monitor(task)
-        assert_receive {:DOWN, ^ref, :process, ^task, :normal}
+        assert_receive {:DOWN, ^ref, :process, ^task, reason} when reason in [:normal, :noproc]
       end
 
       assert Task.Supervisor.children(supervisor) == [first]
