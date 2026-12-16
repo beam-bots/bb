@@ -80,8 +80,10 @@ Collision meshes changed too:
   and raises. Replace it with a path BB can read.
 
 Capsule-against-box checks are now exact. Before, a long capsule passing
-straight through a box could be reported clear. Nothing needs changing for
-this, but a robot may now find collisions it used to miss.
+straight through a box could be reported clear. Capsule-against-capsule and
+cylinder checks no longer misjudge short, nearly parallel segments, which
+were treated as parallel and measured from the wrong point. Nothing needs
+changing for either, but a robot may now find collisions it used to miss.
 
 A `cylinder` is still checked as the capsule that encloses it, which is
 longer than declared by its radius at each end.
@@ -227,11 +229,15 @@ and every call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`.
   that matches every status needs a clause for it. A command stopped with
   `BB.Command.cancel/1,2` or `BB.Robot.Runtime.cancel/1` still ends with
   `:succeeded` or `:failed`.
-- **Waiting starts can be refused.** A command waiting to start, behind a
-  `cancel` or as pre-disarm work, is refused with `BB.Error.State.Preempted`
-  if a disarm arrives or another command cancels its category, and with
-  `{:error, :safety_state_changed}` if the robot is disarmed directly or
-  re-armed while it waits. Treat both as errors.
+- **Starts can be refused.** Any command, the disarm command included, is
+  refused with `{:error, :safety_state_changed}` if the robot is disarmed,
+  re-armed or latched in `:error` between its request and its start. If that
+  happens while the command's own `init/1` runs, the command has already
+  started: `execute` returns its pid, `BB.Command.await/2` returns
+  `{:error, :safety_state_changed}`, and `handle_command/3` never runs. A
+  command waiting to start, behind a `cancel` or as pre-disarm work, is also
+  refused with `BB.Error.State.Preempted` if a disarm arrives or another
+  command cancels its category. Treat both as errors.
 - **Pre-disarm work can start later.** It waits, for up to one
   `:cancel_timeout`, for the commands the disarm dropped to stop. A custom
   disarm command with a tight `timeout` may need more room. Do pre-disarm
@@ -252,8 +258,11 @@ it had:
 - `handle_options/2` may return `{:error, reason}`, before touching the
   hardware.
 - A new value that fails the component's `options_schema/0` is refused the
-  same way. It used to stop the component. If you relied on that restart,
-  return `{:stop, reason}` from `handle_options/2` yourself.
+  same way. It used to stop the component. The schema is checked before
+  `handle_options/2` is called, so a value it rejects never reaches
+  `handle_options/2`. If you relied on that restart, move the check out of
+  `options_schema/0` into `handle_options/2` and `init/1`, and return
+  `{:stop, reason}` there.
 - **Start-up changed without any code change.** A stored value that fails
   the component's `options_schema/0` as it starts used to stop the
   component. Now that parameter is put back to its declared default, the
@@ -270,14 +279,22 @@ it had:
   and the runtime publishes `BB.Parameter.Rejected` on
   `[:param_rejected | path]`, then puts the parameter back to the value the
   component kept. That revert is published on `[:param | path]` as a
-  `BB.Parameter.Changed` with the new `source: :rejected`. Code that matches
-  every `source` needs a clause for it.
+  `BB.Parameter.Changed` with the new `source: :rejected`, and reaches every
+  component and bridge taking the parameter, including those that had
+  already applied the refused value. Code that matches every `source` needs
+  a clause for it.
 - `BB.Parameter.set/3` returns `:ok` once the value is stored, before any
   component has seen it. To know a value was refused, subscribe to
   `[:param_rejected]`.
 
 Never refuse a value that makes the hardware safer, such as a lower speed or
-effort limit: refusing keeps the old, less safe value in force. Stop instead.
+effort limit: refusing keeps the old, less safe value in force, and not only
+in the component that refused. One component refusing a lower shared limit
+puts the store and every other component sharing it back on the old, higher
+one while the robot keeps running. That includes a limit an
+`options_schema/0` rejects when it is lowered, which used to stop the
+component and now needs no code change to be refused. Stop instead, and
+don't constrain a limit in the schema in a way that rejects a safer value.
 
 Going back to the defaults at start-up isn't local to the component. The
 store holds one value per parameter, so every other component that takes a
