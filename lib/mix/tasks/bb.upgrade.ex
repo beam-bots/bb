@@ -289,10 +289,10 @@ if Code.ensure_loaded?(Igniter) do
       bb 0.39.0 kills a command that hasn't stopped within 3000 milliseconds of
       `BB.Command.cancel/1`, or of `cancel/2`'s timeout, and one stopped with
       `BB.Robot.Runtime.cancel/1` after the robot's `:cancel_timeout`, where it
-      used to wait for as long as the command took. A killed command's `terminate/2` and
-      `result/1` don't run, so a command that makes its hardware safe in
-      `terminate/2`, and takes longer than that, now skips it. Check the
-      commands each of these cancels:
+      used to wait for as long as the command took. A killed command's
+      `terminate/2` and `result/1` don't run, so a command that makes its
+      hardware safe in `terminate/2`, and takes longer than that, now skips it.
+      Check the commands each of these cancels:
 
       #{list(locations)}
       """
