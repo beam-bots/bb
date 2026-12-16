@@ -186,21 +186,6 @@ defmodule BB.Collision.MeshTest do
     end
   end
 
-  describe "clear_cache/0" do
-    test "clears cached bounds" do
-      path = Path.join(@fixtures_dir, "cube.stl")
-
-      # Load to populate cache
-      {:ok, _} = Mesh.load_bounds(path)
-
-      # Clear cache
-      :ok = Mesh.clear_cache()
-
-      # Should still work (reloads from file)
-      {:ok, _} = Mesh.load_bounds(path)
-    end
-  end
-
   describe "binary STL parsing" do
     test "parses binary STL" do
       # Create a minimal binary STL in memory with one triangle

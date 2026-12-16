@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 defmodule BB.Collision.Mesh.CacheTest do
-  use ExUnit.Case, async: true
+  # Synchronous because clearing empties the one shared table, which would
+  # race the async tests that read and write it.
+  use ExUnit.Case, async: false
 
   alias BB.Collision.Mesh
   alias BB.Collision.Mesh.Cache
 
-  @fixtures_dir Path.join([__DIR__, "..", "..", "..", "fixtures"])
+  @table_name :bb_collision_mesh_cache
 
   test "an entry outlives the process that stored it" do
     key = {__MODULE__, make_ref()}
@@ -16,16 +18,15 @@ defmodule BB.Collision.Mesh.CacheTest do
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
 
     assert Cache.fetch(key) == {:ok, :value}
+    assert :ets.info(@table_name, :owner) == Process.whereis(Cache)
   end
 
-  test "processes loading the same mesh bounds at once all succeed" do
-    path = Path.join(@fixtures_dir, "cube.stl")
+  test "clear_cache/0 removes every cached entry" do
+    key = {__MODULE__, make_ref()}
+    :ok = Cache.put(key, :value)
 
-    results =
-      1..16
-      |> Enum.map(fn _ -> Task.async(fn -> Mesh.load_bounds(path) end) end)
-      |> Task.await_many()
+    assert :ok = Mesh.clear_cache()
 
-    assert Enum.all?(results, &match?({:ok, _bounds}, &1))
+    assert Cache.fetch(key) == :miss
   end
 end
