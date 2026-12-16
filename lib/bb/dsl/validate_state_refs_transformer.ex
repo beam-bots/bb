@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-defmodule BB.Dsl.Verifiers.ValidateStateRefs do
+defmodule BB.Dsl.ValidateStateRefsTransformer do
   @moduledoc """
-  Validates that state references in commands are valid.
+  Validates that state references in commands are valid, failing the compile
+  if one isn't.
 
-  This verifier checks:
+  This transformer checks:
   - All states in `allowed_states` are defined in the `states` section, are
     one of `BB.Dsl.State.built_in/0`, or are the pre-disarm state
   - The `initial_state` setting references a defined state
@@ -14,30 +15,46 @@ defmodule BB.Dsl.Verifiers.ValidateStateRefs do
 
   Only a disarm puts the robot in its pre-disarm state, so it isn't a valid
   `initial_state` or `SetState` target.
+
+  It runs after `BB.Dsl.WildcardExpansionTransformer`, so `:*` has already been
+  expanded to the states it stands for.
   """
 
-  use Spark.Dsl.Verifier
+  use Spark.Dsl.Transformer
 
   alias BB.Dsl.{Command, State}
-  alias Spark.Dsl.{Extension, Verifier}
+  alias Spark.Dsl.{Extension, Transformer}
   alias Spark.Error.DslError
 
+  @doc false
   @impl true
-  def verify(dsl_state) do
-    module = Verifier.get_persisted(dsl_state, :module)
+  def after?(BB.Dsl.WildcardExpansionTransformer), do: true
+  def after?(_), do: false
+
+  @doc false
+  @impl true
+  def before?(BB.Dsl.CommandTransformer), do: true
+  def before?(BB.Dsl.RobotTransformer), do: true
+  def before?(_), do: false
+
+  @doc false
+  @impl true
+  def transform(dsl_state) do
+    module = Transformer.get_persisted(dsl_state, :module)
     states = collect_state_names(dsl_state)
     runnable_states = states ++ [State.pre_disarm_name(dsl_state)]
 
     with :ok <- verify_initial_state(dsl_state, states, module),
-         :ok <- verify_command_allowed_states(dsl_state, runnable_states, module) do
-      verify_set_state_targets(dsl_state, states, module)
+         :ok <- verify_command_allowed_states(dsl_state, runnable_states, module),
+         :ok <- verify_set_state_targets(dsl_state, states, module) do
+      {:ok, dsl_state}
     end
   end
 
   defp collect_state_names(dsl_state) do
     user_states =
       dsl_state
-      |> Verifier.get_entities([:states])
+      |> Transformer.get_entities([:states])
       |> Enum.filter(&is_struct(&1, State))
       |> Enum.map(& &1.name)
 
@@ -65,7 +82,7 @@ defmodule BB.Dsl.Verifiers.ValidateStateRefs do
 
   defp verify_command_allowed_states(dsl_state, valid_states, module) do
     dsl_state
-    |> Verifier.get_entities([:commands])
+    |> Transformer.get_entities([:commands])
     |> Enum.filter(&is_struct(&1, Command))
     |> Enum.reduce_while(:ok, fn command, :ok ->
       invalid_states = command.allowed_states -- valid_states
@@ -92,7 +109,7 @@ defmodule BB.Dsl.Verifiers.ValidateStateRefs do
 
   defp verify_set_state_targets(dsl_state, valid_states, module) do
     dsl_state
-    |> Verifier.get_entities([:commands])
+    |> Transformer.get_entities([:commands])
     |> Enum.filter(&is_struct(&1, Command))
     |> Enum.reduce_while(:ok, fn command, :ok ->
       case command.handler do

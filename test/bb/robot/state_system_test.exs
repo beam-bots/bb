@@ -809,93 +809,83 @@ defmodule BB.Robot.StateSystemTest do
   describe "compile-time validation" do
     import ExUnit.CaptureIO
 
-    test "verifier warns about undefined state in allowed_states" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidStateRef#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects an undefined state in allowed_states" do
+      assert_raise Spark.Error.DslError,
+                   ~r/references undefined states: \[:nonexistent_state\]/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule InvalidStateRef#{System.unique_integer([:positive])} do
+                       use BB
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
+                       commands do
+                         command :arm do
+                           handler BB.Command.Arm
+                           allowed_states [:disarmed]
+                         end
 
-              command :bad_cmd do
-                handler BB.Test.ImmediateSuccessCommand
-                allowed_states [:nonexistent_state]
-              end
-            end
+                         command :bad_cmd do
+                           handler BB.Test.ImmediateSuccessCommand
+                           allowed_states [:nonexistent_state]
+                         end
+                       end
 
-            topology do
-              link :base_link
-            end
-          end
-          """)
-        end)
-
-      assert output =~ "references undefined states"
-      assert output =~ ":nonexistent_state"
+                       topology do
+                         link :base_link
+                       end
+                     end
+                     """)
+                   end
     end
 
-    test "verifier warns about undefined state in SetState target" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidSetStateTarget#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects an undefined state in a SetState target" do
+      assert_raise Spark.Error.DslError, ~r/targets undefined state: :nonexistent/, fn ->
+        Code.compile_string("""
+        defmodule InvalidSetStateTarget#{System.unique_integer([:positive])} do
+          use BB
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
-
-              command :bad_transition do
-                handler {BB.Command.SetState, to: :nonexistent}
-                allowed_states [:idle]
-              end
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
             end
 
-            topology do
-              link :base_link
+            command :bad_transition do
+              handler {BB.Command.SetState, to: :nonexistent}
+              allowed_states [:idle]
             end
           end
-          """)
-        end)
 
-      assert output =~ "targets undefined state"
-      assert output =~ ":nonexistent"
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
     end
 
-    test "verifier warns about undefined initial_state" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidInitialState#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects an undefined initial_state" do
+      assert_raise Spark.Error.DslError, ~r/Invalid initial_state: :nonexistent/, fn ->
+        Code.compile_string("""
+        defmodule InvalidInitialState#{System.unique_integer([:positive])} do
+          use BB
 
-            states do
-              initial_state :nonexistent
-            end
+          states do
+            initial_state :nonexistent
+          end
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
-            end
-
-            topology do
-              link :base_link
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
             end
           end
-          """)
-        end)
 
-      assert output =~ "Invalid initial_state"
-      assert output =~ ":nonexistent"
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
     end
 
     test "verifier warns about undefined category reference" do
