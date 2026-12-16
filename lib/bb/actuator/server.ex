@@ -81,6 +81,7 @@ defmodule BB.Actuator.Server do
     :command_payloads,
     :transmission,
     :transmission_subscriptions,
+    :transmission_values,
     :joint,
     :joint_name,
     :actuator_name,
@@ -97,7 +98,8 @@ defmodule BB.Actuator.Server do
           command_topic: [atom()],
           command_payloads: [module()],
           transmission: Transmission.t() | nil,
-          transmission_subscriptions: %{atom() => [atom()]},
+          transmission_subscriptions: TransmissionResolver.subscriptions(),
+          transmission_values: TransmissionResolver.values(),
           joint: map() | nil,
           joint_name: atom() | nil,
           actuator_name: atom() | nil,
@@ -133,11 +135,11 @@ defmodule BB.Actuator.Server do
     actuator_name = List.last(bb.path)
     {joint, joint_name} = joint_for_actuator(bb)
 
-    {transmission, transmission_subscriptions} =
+    {transmission, transmission_subscriptions, transmission_values} =
       if actuator_name do
         TransmissionResolver.resolve_and_subscribe(bb.robot, :actuator, actuator_name)
       else
-        {nil, %{}}
+        {nil, %{}, %{}}
       end
 
     base = %__MODULE__{
@@ -147,6 +149,7 @@ defmodule BB.Actuator.Server do
       command_topic: command_topic,
       transmission: transmission,
       transmission_subscriptions: transmission_subscriptions,
+      transmission_values: transmission_values,
       joint: joint,
       joint_name: joint_name,
       actuator_name: actuator_name,
@@ -181,6 +184,7 @@ defmodule BB.Actuator.Server do
         param_path,
         state.transmission,
         state.transmission_subscriptions,
+        state.transmission_values,
         state.bb.robot,
         :actuator,
         state.actuator_name
@@ -202,7 +206,7 @@ defmodule BB.Actuator.Server do
         apply_change(
           state,
           changed,
-          changed_or(transmission_result, state.transmission),
+          changed_or(transmission_result, {state.transmission, state.transmission_values}),
           changed_or(param_result, state.param_values)
         )
     end
@@ -514,12 +518,13 @@ defmodule BB.Actuator.Server do
     end
   end
 
+  defp changed_or({:changed, transmission, values}, _current), do: {transmission, values}
   defp changed_or({:changed, value}, _current), do: value
   defp changed_or(:ignored, current), do: current
 
   # The transmission and parameter values only reach the state once the
   # actuator has accepted them, so a refusal leaves it running on what it had.
-  defp apply_change(state, changed, transmission, param_values) do
+  defp apply_change(state, changed, {transmission, transmission_values}, param_values) do
     new_resolved =
       state.raw_opts
       |> ParamResolution.substitute(param_values)
@@ -535,6 +540,7 @@ defmodule BB.Actuator.Server do
          | resolved_opts: new_resolved,
            param_values: param_values,
            transmission: transmission,
+           transmission_values: transmission_values,
            user_state: new_user_state
        }}
     else
@@ -546,8 +552,8 @@ defmodule BB.Actuator.Server do
           state.bb.robot,
           state.bb.path,
           changed,
-          state.param_values,
-          param_values,
+          Map.merge(state.transmission_values, state.param_values),
+          Map.merge(transmission_values, param_values),
           reason
         )
 

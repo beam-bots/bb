@@ -24,6 +24,7 @@ defmodule BB.Transmission.Resolver do
   @type kind :: :actuator | :sensor
   @type field :: :reduction | :offset | :reversed?
   @type subscriptions :: %{field() => [atom()]}
+  @type values :: %{[atom()] => term()}
 
   @doc """
   Resolve an attachment's transmission against the current parameter store
@@ -43,9 +44,9 @@ defmodule BB.Transmission.Resolver do
 
       transmission ->
         subscriptions = collect_subscriptions(robot.param_subscriptions, kind, attachment_name)
-        robot_state = Runtime.get_robot_state(robot_module)
+        values = read_values(subscriptions, Runtime.get_robot_state(robot_module))
         joint_type = joint_type_for_attachment(robot, kind, attachment_name)
-        resolve_fields(transmission, subscriptions, joint_type, robot_state)
+        convert_fields(transmission, subscriptions, values, joint_type)
     end
   end
 
@@ -53,34 +54,39 @@ defmodule BB.Transmission.Resolver do
   Resolve an attachment's transmission for use by a server process and
   subscribe to parameter changes for any parameterised fields.
 
-  Returns `{resolved_transmission_or_nil, subscriptions_map}`. The
+  Returns `{resolved_transmission_or_nil, subscriptions_map, values}`. The
   subscriptions map maps each transmission field that came from a `param/1`
   reference to its parameter path; the empty map means everything was a
-  literal at compile time.
+  literal at compile time. `values` holds each of those parameters' raw
+  values, units and all, which the server keeps alongside the transmission
+  so that a refused change can be put back to the values it was resolved
+  from.
 
-  When the attachment has no transmission, returns `{nil, %{}}` and
+  When the attachment has no transmission, returns `{nil, %{}, %{}}` and
   subscribes to nothing.
   """
   @spec resolve_and_subscribe(module(), kind(), atom()) ::
-          {BB.Transmission.t() | nil, subscriptions()}
+          {BB.Transmission.t() | nil, subscriptions(), values()}
   def resolve_and_subscribe(robot_module, kind, attachment_name) do
     robot = robot_module.robot()
 
     case attachment_transmission(robot, kind, attachment_name) do
       nil ->
-        {nil, %{}}
+        {nil, %{}, %{}}
 
       transmission ->
         subscriptions = collect_subscriptions(robot.param_subscriptions, kind, attachment_name)
-        robot_state = Runtime.get_robot_state(robot_module)
-        joint_type = joint_type_for_attachment(robot, kind, attachment_name)
-        resolved = resolve_fields(transmission, subscriptions, joint_type, robot_state)
 
+        # Subscribed before reading, so a change landing in between is still
+        # delivered: `handle_change/7` takes only the changed parameter's value.
         for path <- Map.values(subscriptions) do
           PubSub.subscribe(robot_module, [:param | path])
         end
 
-        {resolved, subscriptions}
+        values = read_values(subscriptions, Runtime.get_robot_state(robot_module))
+        joint_type = joint_type_for_attachment(robot, kind, attachment_name)
+
+        {convert_fields(transmission, subscriptions, values, joint_type), subscriptions, values}
     end
   end
 
@@ -88,31 +94,51 @@ defmodule BB.Transmission.Resolver do
   Re-resolve the transmission after a parameter change.
 
   Call from a server's `handle_info` when a `[:param | path]` message
-  arrives. Returns `{:changed, new_transmission}` if the change affects
-  this transmission, or `:ignored` otherwise.
+  arrives, with the transmission and raw values the server is running on.
+  Only the changed parameter's value is read from the store; every other
+  field keeps the value in `values`, so a refused value still waiting to be
+  put back never reaches the transmission through a change to another field.
+
+  Returns `{:changed, new_transmission, new_values}` if the change affects
+  this transmission, or `:ignored` if the parameter isn't one of its fields'
+  or its value is the one in `values` already.
   """
   @spec handle_change(
           [atom()],
           BB.Transmission.t(),
           subscriptions(),
+          values(),
           module(),
           kind(),
           atom()
-        ) :: {:changed, BB.Transmission.t()} | :ignored
-  def handle_change(param_path, current, subscriptions, robot_module, kind, attachment_name) do
-    if param_path in Map.values(subscriptions) do
-      robot = robot_module.robot()
-      robot_state = Runtime.get_robot_state(robot_module)
-      joint_type = joint_type_for_attachment(robot, kind, attachment_name)
+        ) :: {:changed, BB.Transmission.t(), values()} | :ignored
+  def handle_change(
+        param_path,
+        current,
+        subscriptions,
+        values,
+        robot_module,
+        kind,
+        attachment_name
+      )
+      when is_map_key(values, param_path) do
+    {:ok, value} =
+      robot_module
+      |> Runtime.get_robot_state()
+      |> RobotState.get_parameter(param_path)
 
-      new_transmission =
-        resolve_fields(current, subscriptions, joint_type, robot_state)
+    case values do
+      %{^param_path => ^value} ->
+        :ignored
 
-      {:changed, new_transmission}
-    else
-      :ignored
+      _ ->
+        values = Map.put(values, param_path, value)
+        joint_type = joint_type_for_attachment(robot_module.robot(), kind, attachment_name)
+        {:changed, convert_fields(current, subscriptions, values, joint_type), values}
     end
   end
+
+  def handle_change(_path, _current, _subscriptions, _values, _robot, _kind, _name), do: :ignored
 
   defp attachment_transmission(robot, :actuator, name) do
     case robot.actuators[name] do
@@ -159,10 +185,16 @@ defmodule BB.Transmission.Resolver do
     |> Enum.into(%{})
   end
 
-  defp resolve_fields(transmission, subscriptions, joint_type, robot_state) do
+  defp read_values(subscriptions, robot_state) do
+    Map.new(Map.values(subscriptions), fn path ->
+      {:ok, value} = RobotState.get_parameter(robot_state, path)
+      {path, value}
+    end)
+  end
+
+  defp convert_fields(transmission, subscriptions, values, joint_type) do
     Enum.reduce(subscriptions, transmission, fn {field, path}, acc ->
-      {:ok, raw_value} = RobotState.get_parameter(robot_state, path)
-      Map.put(acc, field, convert_for_field(field, raw_value, joint_type))
+      Map.put(acc, field, convert_for_field(field, Map.fetch!(values, path), joint_type))
     end)
   end
 

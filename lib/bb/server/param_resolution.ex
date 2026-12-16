@@ -20,6 +20,11 @@ defmodule BB.Server.ParamResolution do
   refuses therefore stays out of its options even when a change to a
   different parameter arrives before the runtime has put the refused one
   back, as it can when `BB.Parameter.set_many/2` changes several at once.
+  The kept values are also what a refused parameter is put back to, never the
+  `old_value` of the change being handled: when several changes queue up
+  behind each other, that is a value the component never ran on.
+  `BB.Transmission.Resolver` keeps a joint-attached component's transmission
+  parameters the same way.
 
   ## Usage
 
@@ -217,8 +222,10 @@ defmodule BB.Server.ParamResolution do
   @doc """
   Report that a component refused the change in `changed`.
 
-  `kept` holds the parameter values the component keeps running on and
-  `refused` the ones it was offered. Logs a warning, emits
+  `kept` holds the raw values of every parameter the component reads, through
+  its options or its transmission, that it keeps running on, and `refused`
+  the ones it was offered. Both must hold the changed parameter. Logs a
+  warning, emits
   `[:bb, :parameter, :rejected]` telemetry, and asks the runtime to publish
   `BB.Parameter.Rejected` and put the parameter back to the value the
   component kept.
@@ -243,7 +250,7 @@ defmodule BB.Server.ParamResolution do
         refused,
         reason
       ) do
-    value = Map.get(refused, changed.path, changed.new_value)
+    value = Map.fetch!(refused, changed.path)
     report(robot_module_or_state, component, changed.path, value, revert(changed, kept), reason)
   end
 
@@ -316,17 +323,7 @@ defmodule BB.Server.ParamResolution do
 
   defp revert(%ParameterChanged{source: :rejected}, _kept), do: :keep
 
-  defp revert(%ParameterChanged{path: path} = changed, kept) do
-    case Map.fetch(kept, path) do
-      {:ok, value} -> {:revert, value}
-      :error -> revert_to_old_value(changed)
-    end
-  end
-
-  # A parameter the component reads only through its transmission, whose value
-  # the server doesn't keep.
-  defp revert_to_old_value(%ParameterChanged{old_value: nil}), do: :keep
-  defp revert_to_old_value(%ParameterChanged{old_value: value}), do: {:revert, value}
+  defp revert(%ParameterChanged{path: path}, kept), do: {:revert, Map.fetch!(kept, path)}
 
   defp report(robot_module_or_state, component, param_path, value, revert, reason) do
     robot_module = robot_module(robot_module_or_state)

@@ -35,6 +35,7 @@ defmodule BB.Sensor.Server do
     :param_values,
     :transmission,
     :transmission_subscriptions,
+    :transmission_values,
     :sensor_name,
     :joint_name,
     :bb,
@@ -48,7 +49,8 @@ defmodule BB.Sensor.Server do
           param_subscriptions: ParamResolution.subscriptions(),
           param_values: ParamResolution.values(),
           transmission: Transmission.t() | nil,
-          transmission_subscriptions: %{atom() => [atom()]},
+          transmission_subscriptions: TransmissionResolver.subscriptions(),
+          transmission_values: TransmissionResolver.values(),
           sensor_name: atom() | nil,
           joint_name: atom() | nil,
           bb: %{robot: module(), path: [atom()]},
@@ -79,11 +81,11 @@ defmodule BB.Sensor.Server do
     sensor_name = List.last(bb.path)
     joint_name = joint_name_for_sensor(bb, sensor_name)
 
-    {transmission, transmission_subscriptions} =
+    {transmission, transmission_subscriptions, transmission_values} =
       if joint_name do
         TransmissionResolver.resolve_and_subscribe(bb.robot, :sensor, sensor_name)
       else
-        {nil, %{}}
+        {nil, %{}, %{}}
       end
 
     base = %__MODULE__{
@@ -92,6 +94,7 @@ defmodule BB.Sensor.Server do
       param_subscriptions: param_subscriptions,
       transmission: transmission,
       transmission_subscriptions: transmission_subscriptions,
+      transmission_values: transmission_values,
       sensor_name: sensor_name,
       joint_name: joint_name,
       bb: bb
@@ -120,6 +123,7 @@ defmodule BB.Sensor.Server do
         param_path,
         state.transmission,
         state.transmission_subscriptions,
+        state.transmission_values,
         state.bb.robot,
         :sensor,
         state.sensor_name
@@ -141,7 +145,7 @@ defmodule BB.Sensor.Server do
         apply_change(
           state,
           changed,
-          changed_or(transmission_result, state.transmission),
+          changed_or(transmission_result, {state.transmission, state.transmission_values}),
           changed_or(param_result, state.param_values)
         )
     end
@@ -248,12 +252,13 @@ defmodule BB.Sensor.Server do
     end
   end
 
+  defp changed_or({:changed, transmission, values}, _current), do: {transmission, values}
   defp changed_or({:changed, value}, _current), do: value
   defp changed_or(:ignored, current), do: current
 
   # The transmission and parameter values only reach the state once the sensor
   # has accepted them, so a refusal leaves it running on what it had.
-  defp apply_change(state, changed, transmission, param_values) do
+  defp apply_change(state, changed, {transmission, transmission_values}, param_values) do
     new_resolved =
       state.raw_opts
       |> ParamResolution.substitute(param_values)
@@ -272,6 +277,7 @@ defmodule BB.Sensor.Server do
          | resolved_opts: new_resolved,
            param_values: param_values,
            transmission: transmission,
+           transmission_values: transmission_values,
            user_state: new_user_state
        }}
     else
@@ -283,8 +289,8 @@ defmodule BB.Sensor.Server do
           state.bb.robot,
           state.bb.path,
           changed,
-          state.param_values,
-          param_values,
+          Map.merge(state.transmission_values, state.param_values),
+          Map.merge(transmission_values, param_values),
           reason
         )
 
