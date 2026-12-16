@@ -387,21 +387,70 @@ defmodule BB.Collision.Primitives do
   # Helper Functions - Capsule-Box
   # ============================================================================
 
-  # Find the closest distance between a line segment and an OBB
-  defp closest_distance_segment_box(seg_a, seg_b, box_centre, half_extents, axes) do
-    # Sample points along the segment and find minimum distance to box
-    # This is an approximation - exact solution is more complex
-    num_samples = 8
+  # The squared distance from the box to the point at `t` along the segment is
+  # convex and piecewise quadratic in `t`, and its pieces change only where the
+  # point crosses one of the box's face planes. Its minimum is therefore at an
+  # end of the segment, at a crossing, or at the stationary point of a piece,
+  # so measuring at each of those is exact rather than a sample.
+  defp closest_distance_segment_box(seg_a, seg_b, box_centre, half_extents, {ax, ay, az} = axes) do
+    start = Vec3.subtract(seg_a, box_centre)
+    direction = Vec3.subtract(seg_b, seg_a)
 
-    0..num_samples
-    |> Enum.map(fn i ->
-      t = i / num_samples
+    box_axes =
+      for {axis, half_extent} <- [
+            {ax, Vec3.x(half_extents)},
+            {ay, Vec3.y(half_extents)},
+            {az, Vec3.z(half_extents)}
+          ] do
+        {Vec3.dot(start, axis), Vec3.dot(direction, axis), half_extent}
+      end
+
+    breakpoints = Enum.sort([0.0, 1.0 | face_plane_crossings(box_axes)])
+
+    stationary_points =
+      breakpoints
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.map(fn [t0, t1] -> stationary_point(box_axes, t0, t1) end)
+
+    (breakpoints ++ stationary_points)
+    |> Enum.map(fn t ->
       point = Vec3.lerp(seg_a, seg_b, t)
       {_closest, distance} = closest_point_on_box(point, box_centre, half_extents, axes)
       distance
     end)
     |> Enum.min()
   end
+
+  defp face_plane_crossings(box_axes) do
+    for {start, direction, half_extent} <- box_axes,
+        direction != 0.0,
+        face <- [-half_extent, half_extent],
+        t = (face - start) / direction,
+        t > 0.0 and t < 1.0,
+        do: t
+  end
+
+  # Between two crossings each coordinate stays below, within or above the
+  # box, so the squared distance is the sum of (start + t * direction - face)^2
+  # over the coordinates outside it, which is minimised where its derivative
+  # is zero.
+  defp stationary_point(box_axes, t0, t1) do
+    midpoint = (t0 + t1) / 2
+
+    {numerator, denominator} =
+      Enum.reduce(box_axes, {0.0, 0.0}, fn {start, direction, half_extent}, {num, den} ->
+        case nearest_face(start + midpoint * direction, half_extent) do
+          nil -> {num, den}
+          face -> {num - direction * (start - face), den + direction * direction}
+        end
+      end)
+
+    if denominator > 0.0, do: clamp(numerator / denominator, t0, t1), else: t0
+  end
+
+  defp nearest_face(coordinate, half_extent) when coordinate > half_extent, do: half_extent
+  defp nearest_face(coordinate, half_extent) when coordinate < -half_extent, do: -half_extent
+  defp nearest_face(_coordinate, _half_extent), do: nil
 
   # ============================================================================
   # Helper Functions - SAT (Separating Axis Theorem)
