@@ -2,16 +2,20 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-defmodule BB.Dsl.Verifiers.ValidateParamRefs do
+defmodule BB.Dsl.ValidateParamRefsTransformer do
   @moduledoc """
-  Validates that parameter references in the DSL refer to valid parameters.
+  Validates that parameter references in the DSL refer to valid parameters,
+  failing the compile if one doesn't.
 
-  For each `param([:path, :to, :param])` in the topology, this verifier checks:
+  For each `param([:path, :to, :param])` in the topology, this transformer checks:
   1. The parameter path exists in the parameters section
   2. The parameter's unit type is compatible with the expected type at that DSL location
+
+  It reads the parameter schema `BB.Dsl.ParameterTransformer` persists, so it
+  runs after it.
   """
 
-  use Spark.Dsl.Verifier
+  use Spark.Dsl.Transformer
 
   alias BB.Dsl.{
     Axis,
@@ -27,31 +31,37 @@ defmodule BB.Dsl.Verifiers.ValidateParamRefs do
   }
 
   alias BB.Unit
-  alias Spark.Dsl.Verifier
+  alias Spark.Dsl.Transformer
   alias Spark.Error.DslError
 
+  @doc false
   @impl true
-  def verify(dsl_state) do
-    module = Verifier.get_persisted(dsl_state, :module)
-    param_types = build_param_types_map(module)
+  def after?(BB.Dsl.ParameterTransformer), do: true
+  def after?(_), do: false
 
-    dsl_state
-    |> Verifier.get_entities([:topology])
-    |> collect_param_refs([])
-    |> validate_refs(param_types, module)
+  @doc false
+  @impl true
+  def before?(_), do: false
+
+  @doc false
+  @impl true
+  def transform(dsl_state) do
+    module = Transformer.get_persisted(dsl_state, :module)
+    param_types = build_param_types_map(dsl_state)
+
+    with :ok <-
+           dsl_state
+           |> Transformer.get_entities([:topology])
+           |> collect_param_refs([])
+           |> validate_refs(param_types, module) do
+      {:ok, dsl_state}
+    end
   end
 
-  defp build_param_types_map(module) do
-    if function_exported?(module, :__bb_parameter_schema__, 0) do
-      module.__bb_parameter_schema__()
-      |> Enum.map(fn {path, opts} ->
-        unit_type = extract_unit_type(opts[:type])
-        {path, unit_type}
-      end)
-      |> Enum.into(%{})
-    else
-      %{}
-    end
+  defp build_param_types_map(dsl_state) do
+    dsl_state
+    |> Transformer.get_persisted(:bb_parameter_schema, [])
+    |> Map.new(fn {path, opts} -> {path, extract_unit_type(opts[:type])} end)
   end
 
   defp extract_unit_type({:custom, BB.Unit.Option, :validate, [opts]}) do

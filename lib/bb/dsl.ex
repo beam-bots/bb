@@ -1387,12 +1387,12 @@ defmodule BB.Dsl do
       __MODULE__.CategoryTransformer,
       __MODULE__.WildcardExpansionTransformer,
       __MODULE__.ValidateStateRefsTransformer,
-      __MODULE__.ValidateCategoryRefsTransformer
+      __MODULE__.ValidateCategoryRefsTransformer,
+      __MODULE__.ValidateParamRefsTransformer
     ],
     verifiers: [
       __MODULE__.Verifiers.ValidateChildSpecs,
       __MODULE__.Verifiers.ValidateEstimators,
-      __MODULE__.Verifiers.ValidateParamRefs,
       __MODULE__.Verifiers.ValidatePositionFeedback
     ]
 end

@@ -48,4 +48,85 @@ defmodule BB.Dsl.ParamRefTest do
       assert validated.expected_unit_type == nil
     end
   end
+
+  describe "compile-time validation" do
+    defp compile_robot(prefix, parameters, limit) do
+      Code.compile_string("""
+      defmodule #{prefix}#{System.unique_integer([:positive])} do
+        use BB
+        import BB.Unit
+
+        #{parameters}
+
+        topology do
+          link :base do
+            joint :shoulder do
+              type :revolute
+
+              limit do
+                #{limit}
+              end
+
+              link :arm
+            end
+          end
+        end
+      end
+      """)
+    end
+
+    @parameters """
+    parameters do
+      group :motion do
+        param :max_effort, type: {:unit, :newton_meter}, default: ~u(10 newton_meter)
+        param :max_velocity, type: {:unit, :radian_per_second}, default: ~u(2 radian_per_second)
+        param :gain, type: :float, default: 1.0
+      end
+    end
+    """
+
+    test "accepts a reference to a unit parameter" do
+      [{robot, _} | _] =
+        compile_robot("BB.Dsl.ParamRefTest.Valid", @parameters, """
+        effort(param([:motion, :max_effort]))
+        velocity(param([:motion, :max_velocity]))
+        """)
+
+      assert robot.robot().joints.shoulder
+    end
+
+    test "rejects a reference to a parameter that doesn't exist" do
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_robot("BB.Dsl.ParamRefTest.Missing", @parameters, """
+          effort(param([:motion, :max_efort]))
+          velocity(param([:motion, :max_velocity]))
+          """)
+        end
+
+      assert error.message =~ "Parameter reference param([:motion, :max_efort]) does not exist"
+      assert error.message =~ "[:motion, :max_effort]"
+      assert error.path == [:link, :base, :joint, :shoulder, :limit, :effort]
+    end
+
+    test "rejects a reference when no parameters are defined" do
+      assert_raise Spark.Error.DslError, ~r/Available parameters: \(none defined\)/, fn ->
+        compile_robot("BB.Dsl.ParamRefTest.NoParameters", "", """
+        effort(param([:motion, :max_effort]))
+        velocity(~u(2 radian_per_second))
+        """)
+      end
+    end
+
+    test "rejects a non-unit parameter in a unit field" do
+      assert_raise Spark.Error.DslError,
+                   ~r/Parameter param\(\[:motion, :gain\]\) is not a unit type/,
+                   fn ->
+                     compile_robot("BB.Dsl.ParamRefTest.NotAUnit", @parameters, """
+                     effort(param([:motion, :gain]))
+                     velocity(param([:motion, :max_velocity]))
+                     """)
+                   end
+    end
+  end
 end
