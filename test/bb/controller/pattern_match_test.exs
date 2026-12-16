@@ -180,6 +180,15 @@ defmodule BB.Controller.PatternMatchTest do
     end
   end
 
+  describe "options_schema/0" do
+    test "rejects an action that is neither a command nor a callback" do
+      opts = Keyword.put(build_state([]).opts, :action, :disarm)
+
+      assert {:error, %Spark.Options.ValidationError{key: :action}} =
+               Spark.Options.validate(opts, PatternMatch.options_schema())
+    end
+  end
+
   describe "handle_options/2" do
     test "replaces the options and keeps the last trigger" do
       state = %{build_state(cooldown_ms: :timer.minutes(1)) | last_triggered: 1234}

@@ -35,10 +35,10 @@ defmodule BB.Controller.PatternMatch do
 
   ## Parameters
 
-  `:action` and `:cooldown_ms` follow a parameter they reference. A change to
-  `:cooldown_ms` counts from the last trigger, not from the change. `:topic`,
-  `:message_types` and `:match` are fixed when the controller starts: no
-  parameter type can hold a list or a function.
+  `:cooldown_ms` follows a parameter it references. A change counts from the
+  last trigger, not from the change. `:topic`, `:message_types`, `:match` and
+  `:action` are fixed when the controller starts: no parameter type can hold a
+  list, a function or an action.
   """
 
   use BB.Controller,
@@ -54,7 +54,13 @@ defmodule BB.Controller.PatternMatch do
         required: true,
         doc: "Predicate taking the message and returning a boolean"
       ],
-      action: [type: :any, required: true, doc: "Action to trigger on match"],
+      action: [
+        type:
+          {:or,
+           [{:struct, BB.Controller.Action.Command}, {:struct, BB.Controller.Action.Callback}]},
+        required: true,
+        doc: "Action to trigger on match"
+      ],
       cooldown_ms: [
         type: :non_neg_integer,
         default: 1000,

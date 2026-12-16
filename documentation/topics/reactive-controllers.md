@@ -105,8 +105,9 @@ doesn't start, since every reading would be out of range.
 
 ### Runtime Limits
 
-Any option can reference a parameter with `param/1`, so an operator can adjust
-it while the robot runs:
+A Threshold's `:min`, `:max`, `:allow_nil?`, `:field` and `:cooldown_ms`, and a
+PatternMatch's `:cooldown_ms`, can reference a parameter with `param/1`, so an
+operator can adjust them while the robot runs:
 
 ```elixir
 parameters do
@@ -126,21 +127,21 @@ controllers do
 end
 ```
 
-The next reading after a change is checked against the new value. For a
-Threshold that covers `:min`, `:max`, `:allow_nil?`, `:field`, `:cooldown_ms`
-and `:action`; for a PatternMatch, `:cooldown_ms` and `:action`. A `:min` or
-`:max` parameter must be a `:float`. `:topic`, `:message_types` and `:match`
-are fixed when the controller starts - no parameter type holds a list or a
-function. A shortened `:cooldown_ms` counts from the last trigger, not from the
-change.
+The next reading after a change is checked against the new value. A `:min` or
+`:max` parameter must be a `:float`. `:topic`, `:message_types`, `:match` and
+`:action` are fixed when the controller starts - no parameter type holds a list,
+a function or an action. A shortened `:cooldown_ms` counts from the last
+trigger, not from the change.
 
 A change that leaves a Threshold's `:min` above its `:max` stops the
 controller with a `Spark.Options.ValidationError`, as any parameter change
 that fails an option's validation does. Its restarts read the same stored
 value and fail too, so the failure escalates through supervision, the safety
 system disarms the robot, and it latches `:error`. Fix the parameter, then call
-`BB.Safety.force_disarm/1`. Giving the two parameters `min`/`max` ranges that
-don't overlap rules this out.
+`BB.Safety.force_disarm/1`. Giving the `min` parameter a range that lies
+entirely at or below the `max` parameter's rules this out. Otherwise, each
+change is checked on its own, so widen the band before narrowing it: to move it
+up, raise `max` before `min`; to move it down, lower `min` before `max`.
 
 ### Choosing Messages
 

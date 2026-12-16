@@ -199,6 +199,13 @@ defmodule BB.Controller.ThresholdTest do
 
       assert Exception.message(error) =~ "above :max"
     end
+
+    test "rejects an action that is neither a command nor a callback" do
+      opts = Keyword.put(init_opts(max: 200.0), :action, :disarm)
+
+      assert {:error, %ValidationError{key: :action}} =
+               Spark.Options.validate(opts, Threshold.options_schema())
+    end
   end
 
   describe "a zero-width band" do

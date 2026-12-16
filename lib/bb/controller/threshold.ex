@@ -64,16 +64,20 @@ defmodule BB.Controller.Threshold do
 
   ## Parameters
 
-  `:min`, `:max`, `:allow_nil?`, `:field`, `:cooldown_ms` and `:action` follow a
-  parameter they reference: the next reading after a change is checked against
-  the new values. A `:min` or `:max` parameter must be a `:float`. `:topic` and
-  `:message_types` are fixed when the controller starts.
+  `:min`, `:max`, `:allow_nil?`, `:field` and `:cooldown_ms` follow a parameter
+  they reference: the next reading after a change is checked against the new
+  values. A `:min` or `:max` parameter must be a `:float`. `:topic`,
+  `:message_types` and `:action` are fixed when the controller starts: no
+  parameter type can hold a list or an action.
 
   A change that leaves `:min` above `:max` stops the controller with a
   `Spark.Options.ValidationError`, as does such a band at start. Its restarts
   fail on the same stored value, so the failure escalates until the robot
   latches `:error`. Fix the parameter, then `BB.Safety.force_disarm/1`.
-  Giving the two parameters `min`/`max` ranges that don't overlap rules it out.
+  Giving the `min` parameter a range that lies entirely at or below the `max`
+  parameter's rules it out. Otherwise, each change is checked on its own, so
+  widen the band before narrowing it: to move it up, raise `max` before `min`;
+  to move it down, lower `min` before `max`.
   """
 
   use BB.Controller,
@@ -97,7 +101,13 @@ defmodule BB.Controller.Threshold do
         doc:
           "Ignore a nil reading. When false, a field the message has but holds nil, such as a reading that failed, triggers the action"
       ],
-      action: [type: :any, required: true, doc: "Action to trigger when threshold exceeded"],
+      action: [
+        type:
+          {:or,
+           [{:struct, BB.Controller.Action.Command}, {:struct, BB.Controller.Action.Callback}]},
+        required: true,
+        doc: "Action to trigger when threshold exceeded"
+      ],
       cooldown_ms: [
         type: :non_neg_integer,
         default: 1000,
