@@ -32,6 +32,16 @@ defmodule BB.Collision do
 
       BB.Collision.collides_with?(robot, positions, obstacles)
 
+  ## Geometry
+
+  Each collision geometry declared in the DSL is checked as:
+
+  - `sphere` and `capsule` - exactly as declared.
+  - `box` - an oriented box from its full side lengths. Obstacles created
+    with `obstacle/3` and `obstacle/4` take half-extents instead.
+  - `cylinder` - the capsule that encloses it, which is longer than the
+    cylinder by its radius at each end.
+
   ## Performance
 
   Collision detection uses a two-phase approach:
@@ -402,15 +412,8 @@ defmodule BB.Collision do
     geometry_to_primitive({:capsule, %{radius: r, length: h}}, transform)
   end
 
-  defp geometry_to_primitive({:box, %{x: hx, y: hy, z: hz}}, transform) do
-    centre = Transform.get_translation(transform)
-    orientation = Transform.get_quaternion(transform)
-
-    ax = Quaternion.rotate_vector(orientation, Vec3.unit_x())
-    ay = Quaternion.rotate_vector(orientation, Vec3.unit_y())
-    az = Quaternion.rotate_vector(orientation, Vec3.unit_z())
-
-    {:box, centre, Vec3.new(hx, hy, hz), {ax, ay, az}}
+  defp geometry_to_primitive({:box, %{x: x, y: y, z: z}}, transform) do
+    oriented_box(Vec3.zero(), Vec3.new(x / 2, y / 2, z / 2), transform)
   end
 
   defp geometry_to_primitive({:mesh, %{filename: filename, scale: scale}}, transform) do
@@ -435,6 +438,19 @@ defmodule BB.Collision do
   defp geometry_to_primitive({:mesh, _}, transform) do
     centre = Transform.get_translation(transform)
     {:sphere, centre, 1.0}
+  end
+
+  defp oriented_box(local_centre, half_extents, transform) do
+    centre = Transform.get_translation(transform)
+    orientation = Transform.get_quaternion(transform)
+
+    axes =
+      {Quaternion.rotate_vector(orientation, Vec3.unit_x()),
+       Quaternion.rotate_vector(orientation, Vec3.unit_y()),
+       Quaternion.rotate_vector(orientation, Vec3.unit_z())}
+
+    world_centre = Vec3.add(centre, Quaternion.rotate_vector(orientation, local_centre))
+    {:box, world_centre, half_extents, axes}
   end
 
   # ============================================================================

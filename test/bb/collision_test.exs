@@ -223,16 +223,28 @@ defmodule BB.CollisionTest do
       robot = CollisionTestArm.robot()
       positions = %{shoulder: 0.0, elbow: 0.0}
 
-      # Obstacle below the robot (base is at z=0, arm extends in +X/+Z direction)
-      # Place sphere at z=-0.1, just below the base (base extends to z=-0.05)
-      obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, -0.08), 0.01)]
+      # The base is 0.05 m tall about the origin, so its underside is at z = -0.025
+      # and this sphere's top, at z = -0.05, is 0.025 m below it. The margin is
+      # added to both geometries, so it closes the gap twice as fast.
+      obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, -0.06), 0.01)]
 
-      # Without margin, no collision (0.02 gap from base)
       assert [] = Collision.detect_collisions(robot, positions, obstacles)
+      assert [] = Collision.detect_collisions(robot, positions, obstacles, margin: 0.01)
 
-      # With margin, should detect near-collision
-      collisions = Collision.detect_collisions(robot, positions, obstacles, margin: 0.03)
-      assert [_ | _] = collisions
+      assert [%{link_a: :base}] =
+               Collision.detect_collisions(robot, positions, obstacles, margin: 0.015)
+    end
+
+    test "checks a declared box at its declared side lengths" do
+      robot = CollisionTestArm.robot()
+      positions = %{shoulder: 0.0, elbow: 0.0}
+
+      # The base box is 0.1 m along X about the origin, so it reaches x = 0.05.
+      clear_of_base = [Collision.obstacle(:sphere, Vec3.new(0.07, 0.0, 0.0), 0.01)]
+      touching_base = [Collision.obstacle(:sphere, Vec3.new(0.045, 0.0, 0.0), 0.01)]
+
+      assert [] = Collision.detect_collisions(robot, positions, clear_of_base)
+      assert [%{link_a: :base}] = Collision.detect_collisions(robot, positions, touching_base)
     end
   end
 end

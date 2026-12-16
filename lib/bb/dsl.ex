@@ -561,17 +561,17 @@ defmodule BB.Dsl do
     schema: [
       x: [
         type: unit_type(compatible: :meter),
-        doc: "The length of the X axis side",
+        doc: "The full length of the side along the X axis (not a half-extent)",
         required: true
       ],
       y: [
         type: unit_type(compatible: :meter),
-        doc: "The length of the Y axis side",
+        doc: "The full length of the side along the Y axis (not a half-extent)",
         required: true
       ],
       z: [
         type: unit_type(compatible: :meter),
-        doc: "The length of the Z axis side",
+        doc: "The full length of the side along the Z axis (not a half-extent)",
         required: true
       ]
     ]

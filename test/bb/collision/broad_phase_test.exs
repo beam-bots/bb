@@ -173,12 +173,22 @@ defmodule BB.Collision.BroadPhaseTest do
 
       {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
 
-      assert_in_delta Vec3.x(min_pt), -1.0, 0.001
-      assert_in_delta Vec3.y(min_pt), -2.0, 0.001
-      assert_in_delta Vec3.z(min_pt), -0.5, 0.001
-      assert_in_delta Vec3.x(max_pt), 1.0, 0.001
-      assert_in_delta Vec3.y(max_pt), 2.0, 0.001
-      assert_in_delta Vec3.z(max_pt), 0.5, 0.001
+      assert_in_delta Vec3.x(min_pt), -0.5, 0.001
+      assert_in_delta Vec3.y(min_pt), -1.0, 0.001
+      assert_in_delta Vec3.z(min_pt), -0.25, 0.001
+      assert_in_delta Vec3.x(max_pt), 0.5, 0.001
+      assert_in_delta Vec3.y(max_pt), 1.0, 0.001
+      assert_in_delta Vec3.z(max_pt), 0.25, 0.001
+    end
+
+    test "an unrotated box's AABB is the size of its declared sides" do
+      geometry = {:box, %{x: 0.3, y: 0.2, z: 0.1}}
+
+      size = geometry |> BroadPhase.compute_aabb(Transform.identity()) |> BroadPhase.size()
+
+      assert_in_delta Vec3.x(size), 0.3, 1.0e-9
+      assert_in_delta Vec3.y(size), 0.2, 1.0e-9
+      assert_in_delta Vec3.z(size), 0.1, 1.0e-9
     end
 
     test "box rotated 45 degrees around Z" do
@@ -188,15 +198,14 @@ defmodule BB.Collision.BroadPhaseTest do
 
       {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
 
-      # When rotated 45 degrees, the AABB expands
-      # sqrt(2) ≈ 1.414
-      expected_extent = :math.sqrt(2)
+      # A unit cube turned 45 degrees reaches half its diagonal along X and Y
+      expected_extent = :math.sqrt(2) / 2
       assert_in_delta Vec3.x(min_pt), -expected_extent, 0.001
       assert_in_delta Vec3.y(min_pt), -expected_extent, 0.001
-      assert_in_delta Vec3.z(min_pt), -1.0, 0.001
+      assert_in_delta Vec3.z(min_pt), -0.5, 0.001
       assert_in_delta Vec3.x(max_pt), expected_extent, 0.001
       assert_in_delta Vec3.y(max_pt), expected_extent, 0.001
-      assert_in_delta Vec3.z(max_pt), 1.0, 0.001
+      assert_in_delta Vec3.z(max_pt), 0.5, 0.001
     end
 
     test "box with translation" do
@@ -207,12 +216,12 @@ defmodule BB.Collision.BroadPhaseTest do
 
       {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
 
-      assert_in_delta Vec3.x(min_pt), 9.5, 0.001
-      assert_in_delta Vec3.y(min_pt), 19.5, 0.001
-      assert_in_delta Vec3.z(min_pt), 29.5, 0.001
-      assert_in_delta Vec3.x(max_pt), 10.5, 0.001
-      assert_in_delta Vec3.y(max_pt), 20.5, 0.001
-      assert_in_delta Vec3.z(max_pt), 30.5, 0.001
+      assert_in_delta Vec3.x(min_pt), 9.75, 0.001
+      assert_in_delta Vec3.y(min_pt), 19.75, 0.001
+      assert_in_delta Vec3.z(min_pt), 29.75, 0.001
+      assert_in_delta Vec3.x(max_pt), 10.25, 0.001
+      assert_in_delta Vec3.y(max_pt), 20.25, 0.001
+      assert_in_delta Vec3.z(max_pt), 30.25, 0.001
     end
   end
 

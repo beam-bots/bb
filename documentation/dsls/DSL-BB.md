@@ -226,9 +226,9 @@ Box geometry
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`x`](#topology-link-visual-box-x){: #topology-link-visual-box-x .spark-required} | `any` |  | The length of the X axis side |
-| [`y`](#topology-link-visual-box-y){: #topology-link-visual-box-y .spark-required} | `any` |  | The length of the Y axis side |
-| [`z`](#topology-link-visual-box-z){: #topology-link-visual-box-z .spark-required} | `any` |  | The length of the Z axis side |
+| [`x`](#topology-link-visual-box-x){: #topology-link-visual-box-x .spark-required} | `any` |  | The full length of the side along the X axis (not a half-extent) |
+| [`y`](#topology-link-visual-box-y){: #topology-link-visual-box-y .spark-required} | `any` |  | The full length of the side along the Y axis (not a half-extent) |
+| [`z`](#topology-link-visual-box-z){: #topology-link-visual-box-z .spark-required} | `any` |  | The full length of the side along the Z axis (not a half-extent) |
 
 
 
@@ -534,9 +534,9 @@ Box geometry
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`x`](#topology-link-collision-box-x){: #topology-link-collision-box-x .spark-required} | `any` |  | The length of the X axis side |
-| [`y`](#topology-link-collision-box-y){: #topology-link-collision-box-y .spark-required} | `any` |  | The length of the Y axis side |
-| [`z`](#topology-link-collision-box-z){: #topology-link-collision-box-z .spark-required} | `any` |  | The length of the Z axis side |
+| [`x`](#topology-link-collision-box-x){: #topology-link-collision-box-x .spark-required} | `any` |  | The full length of the side along the X axis (not a half-extent) |
+| [`y`](#topology-link-collision-box-y){: #topology-link-collision-box-y .spark-required} | `any` |  | The full length of the side along the Y axis (not a half-extent) |
+| [`z`](#topology-link-collision-box-z){: #topology-link-collision-box-z .spark-required} | `any` |  | The full length of the side along the Z axis (not a half-extent) |
 
 
 
