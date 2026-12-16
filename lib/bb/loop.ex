@@ -79,10 +79,11 @@ defmodule BB.Loop do
   ## The first delta, and deltas that don't advance
 
   `dt` is `nil` on a loop's first tick, because there is no previous tick to
-  measure from, and likewise on the first tick after `reset/1`. It is also `nil` when an `observe/2` timestamp doesn't advance
-  the clock, which is what a duplicate or reordered message looks like; the loop
-  keeps its previous timestamp in that case so the *next* message still measures
-  a correct interval.
+  measure from, and likewise on the first tick after `reset/1`. It is also `nil`
+  when an `observe/2` timestamp doesn't advance the clock, which is what a
+  duplicate or reordered message looks like; the loop keeps its previous
+  timestamp in that case so the *next* message still measures a correct
+  interval.
 
   Both cases mean "there is no valid interval here". Match on it and skip the
   step - handing a `nil` or negative `dt` to an integrator or a derivative term
@@ -124,7 +125,8 @@ defmodule BB.Loop do
   Each tick with a valid `dt` emits `[:bb, :loop, :tick]`:
 
   - Measurements: `%{dt: float_seconds, skipped: integer, deadline_error: integer_ns}`
-  - Metadata: `%{robot: module, path: [atom], clock: {:rate, float} | :external, label: atom | nil}`
+  - Metadata: `%{robot: module, path: [atom], clock: {:rate, float} | :external,
+    label: atom | nil}`
 
   `:deadline_error` is how late the tick was against its scheduled deadline. It
   and `:skipped` are always `0` for externally-clocked loops, which have no
@@ -225,7 +227,8 @@ defmodule BB.Loop do
   end
 
   @doc """
-  Schedule the loop's first tick, one period after this call.
+  Schedule the loop's first tick, one period after this call on a new or reset
+  loop.
 
   Call once from `init/1`, or later once the component is ready to receive
   ticks. Subsequent ticks are armed by `tick/1`. To resume a loop stopped with
