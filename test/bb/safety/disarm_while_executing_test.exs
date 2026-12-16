@@ -706,14 +706,6 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert Runtime.operational_state(Robot) == :disarmed
       refute_received {:DOWN, ^runtime, :process, _, _}
     end
-  end
-
-  describe "BB.Safety.disarm/1, with cancelled commands never killed" do
-    setup do
-      start_supervised!({Robot, cancel_timeout: :infinity})
-      :ok = BB.Safety.arm(Robot)
-      :ok
-    end
 
     test "isn't held up by a command blocked in a callback" do
       command = start_command(Robot.blocks())
@@ -721,7 +713,6 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert_disarms_through_command(Robot)
       assert BB.Safety.state(Robot) == :disarmed
       assert :ok = BB.Safety.arm(Robot)
-      assert Process.alive?(command)
 
       send(command, :release)
       assert_receive {:DOWN, _, :process, ^command, _}

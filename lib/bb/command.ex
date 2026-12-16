@@ -88,8 +88,10 @@ defmodule BB.Command do
 
   # Below the default `GenServer.call/3` timeout, so a command that cancels
   # others still gets its answer within its caller's call to
-  # `BB.Robot.Runtime.execute/3`.
+  # `BB.Robot.Runtime.execute/3`. The maximum leaves a second of that call
+  # for a killed command's exit to arrive and the new command to start.
   @default_cancel_timeout 3_000
+  @max_cancel_timeout 4_000
 
   @type execution_id :: reference()
   @type goal :: map()
@@ -338,6 +340,10 @@ defmodule BB.Command do
   @doc false
   @spec default_cancel_timeout() :: pos_integer()
   def default_cancel_timeout, do: @default_cancel_timeout
+
+  @doc false
+  @spec max_cancel_timeout() :: pos_integer()
+  def max_cancel_timeout, do: @max_cancel_timeout
 
   @doc """
   Cancel a running command, by its pid with a timeout, or by its execution id.

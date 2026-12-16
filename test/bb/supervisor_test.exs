@@ -4,6 +4,7 @@
 
 defmodule BB.SupervisorTest do
   use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
   alias BB.Process, as: BBProcess
   alias BB.StateMachine.Transition
 
@@ -377,6 +378,36 @@ defmodule BB.SupervisorTest do
     test "the child spec is kept, so acknowledging the fault can start it again" do
       assert {:ok, child} = Supervisor.restart_child(GivingUpRobot, BB.TopologySupervisor)
       assert BBProcess.whereis(GivingUpRobot, BB.TopologySupervisor) == child
+    end
+  end
+
+  describe "cancel timeout" do
+    defmodule CancellingRobot do
+      @moduledoc false
+      use BB
+
+      topology do
+        link :base_link do
+        end
+      end
+    end
+
+    test "can be as long as #{BB.Command.max_cancel_timeout()} milliseconds" do
+      start_supervised!({CancellingRobot, cancel_timeout: BB.Command.max_cancel_timeout()})
+    end
+
+    for timeout <- [:infinity, 5_000, BB.Command.max_cancel_timeout() + 1, 0] do
+      test "can't be #{inspect(timeout)}" do
+        capture_log(fn ->
+          assert {:error,
+                  {{:shutdown,
+                    {:failed_to_start_child, BB.Robot.Runtime,
+                     {%ArgumentError{message: message}, _stacktrace}}}, _child}} =
+                   start_supervised({CancellingRobot, cancel_timeout: unquote(timeout)})
+
+          assert message =~ "at most #{BB.Command.max_cancel_timeout()} milliseconds"
+        end)
+      end
     end
   end
 end

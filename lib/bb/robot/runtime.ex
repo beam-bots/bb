@@ -103,7 +103,7 @@ defmodule BB.Robot.Runtime do
           parameter_store: module() | nil,
           parameter_store_state: term() | nil,
           simulation_mode: simulation_mode(),
-          cancel_timeout: timeout(),
+          cancel_timeout: pos_integer(),
           # Legacy fields
           current_command_pid: pid() | nil,
           current_command_ref: reference() | nil,
@@ -1106,19 +1106,20 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  # Checked here, because every cancel would crash on a bad value.
+  # Checked here, because every cancel would crash on a bad value. A command
+  # that cancels others is answered only once they have stopped, so a longer
+  # timeout would let its caller's `execute/3` call time out first.
   defp cancel_timeout!(opts) do
-    case Keyword.get(opts, :cancel_timeout, BB.Command.default_cancel_timeout()) do
-      :infinity ->
-        :infinity
+    max = BB.Command.max_cancel_timeout()
 
-      timeout when is_integer(timeout) and timeout > 0 ->
+    case Keyword.get(opts, :cancel_timeout, BB.Command.default_cancel_timeout()) do
+      timeout when is_integer(timeout) and timeout > 0 and timeout <= max ->
         timeout
 
       other ->
         raise ArgumentError,
-              "expected :cancel_timeout to be a positive integer or :infinity, got: " <>
-                inspect(other)
+              "expected :cancel_timeout to be a positive integer of at most #{max} " <>
+                "milliseconds, got: " <> inspect(other)
     end
   end
 
