@@ -1380,6 +1380,7 @@ defmodule BB.Dsl do
       __MODULE__.SupervisorTransformer,
       __MODULE__.UniquenessTransformer,
       __MODULE__.ValidateChildSpecBehavioursTransformer,
+      __MODULE__.ValidateEstimatorsTransformer,
       __MODULE__.RobotTransformer,
       __MODULE__.CommandTransformer,
       __MODULE__.ParameterTransformer,
@@ -1392,7 +1393,6 @@ defmodule BB.Dsl do
     ],
     verifiers: [
       __MODULE__.Verifiers.ValidateChildSpecs,
-      __MODULE__.Verifiers.ValidateEstimators,
       __MODULE__.Verifiers.ValidatePositionFeedback
     ]
 end
