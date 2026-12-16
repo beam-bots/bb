@@ -99,6 +99,18 @@ defmodule BB.LoopTest do
       assert_receive :tick, @receive_timeout
     end
 
+    test "a delayed first arm schedules the first tick a full period after arming" do
+      loop = fast_rate_loop()
+      advance_clock_past(System.monotonic_time(:nanosecond) + 10 * loop.period_ns)
+
+      armed_at = System.monotonic_time(:nanosecond)
+      armed = Loop.arm(loop)
+      Loop.cancel(armed)
+
+      assert armed.deadline_ns >= armed_at + loop.period_ns
+      assert armed.skipped == 0
+    end
+
     test "is a no-op for an external clock" do
       loop = external_loop()
 
@@ -370,11 +382,17 @@ defmodule BB.LoopTest do
       refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
     end
 
-    test "a late first arm counts no skips" do
-      loop = rate_loop()
-      stale = %{loop | deadline_ns: loop.deadline_ns - 100 * loop.period_ns}
+    test "a delayed arm schedules the first tick a full period after arming" do
+      loop = fast_rate_loop() |> Loop.arm() |> Loop.cancel() |> Loop.reset()
+      skipped_before = loop.skipped
+      advance_clock_past(System.monotonic_time(:nanosecond) + 10 * loop.period_ns)
 
-      assert Loop.arm(Loop.reset(stale)).skipped == 0
+      armed_at = System.monotonic_time(:nanosecond)
+      armed = Loop.arm(loop)
+      Loop.cancel(armed)
+
+      assert armed.deadline_ns >= armed_at + loop.period_ns
+      assert armed.skipped == skipped_before
     end
 
     test "keeps the lifetime totals" do
@@ -461,6 +479,15 @@ defmodule BB.LoopTest do
   defp overrun(loop, periods) do
     lag_ns = periods * loop.period_ns
     %{loop | last_ns: loop.last_ns - lag_ns, deadline_ns: loop.deadline_ns - lag_ns}
+  end
+
+  # A period far shorter than any scheduling latency, so that a delay of several
+  # periods between two calls can be produced by watching the clock rather than
+  # by sleeping.
+  defp fast_rate_loop, do: rate_loop(1_000_000)
+
+  defp advance_clock_past(ns) do
+    if System.monotonic_time(:nanosecond) <= ns, do: advance_clock_past(ns)
   end
 
   defp drain_until(loop, until_ms) do

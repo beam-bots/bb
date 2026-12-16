@@ -160,7 +160,7 @@ defmodule BB.Loop do
           bb: bb(),
           clock: clock(),
           period_ns: pos_integer() | nil,
-          deadline_ns: integer(),
+          deadline_ns: integer() | nil,
           last_ns: integer() | nil,
           tick_ref: reference() | nil,
           label: atom() | nil,
@@ -168,7 +168,7 @@ defmodule BB.Loop do
           skipped: non_neg_integer()
         }
 
-  @enforce_keys [:bb, :clock, :deadline_ns]
+  @enforce_keys [:bb, :clock]
   defstruct [
     :bb,
     :clock,
@@ -220,23 +220,24 @@ defmodule BB.Loop do
       bb: bb,
       clock: normalise_clock(clock),
       period_ns: period_ns(clock),
-      deadline_ns: System.monotonic_time(:nanosecond),
       label: label(Keyword.get(opts, :label))
     }
   end
 
   @doc """
-  Schedule the loop's first tick.
+  Schedule the loop's first tick, one period after this call.
 
-  Call once from `init/1`. Subsequent ticks are armed by `tick/1`. To resume a
-  loop stopped with `cancel/1`, call `reset/1` before arming it again. A no-op
-  on an externally-clocked loop.
+  Call once from `init/1`, or later once the component is ready to receive
+  ticks. Subsequent ticks are armed by `tick/1`. To resume a loop stopped with
+  `cancel/1`, call `reset/1` before arming it again. A no-op on an
+  externally-clocked loop.
   """
   @spec arm(t()) :: t()
   def arm(%__MODULE__{clock: :external} = loop), do: loop
 
   def arm(%__MODULE__{} = loop) do
-    {loop, _skipped} = schedule(loop, System.monotonic_time(:nanosecond))
+    now = System.monotonic_time(:nanosecond)
+    {loop, _skipped} = loop |> start_from(now) |> schedule(now)
     loop
   end
 
@@ -340,8 +341,10 @@ defmodule BB.Loop do
   schedule, so `cancel/1` it first.
   """
   @spec reset(t()) :: t()
-  def reset(%__MODULE__{tick_ref: nil} = loop),
-    do: %{loop | last_ns: nil, deadline_ns: System.monotonic_time(:nanosecond)}
+  def reset(%__MODULE__{tick_ref: nil} = loop), do: %{loop | last_ns: nil, deadline_ns: nil}
+
+  defp start_from(%__MODULE__{deadline_ns: nil} = loop, now), do: %{loop | deadline_ns: now}
+  defp start_from(%__MODULE__{} = loop, _now), do: loop
 
   defp schedule(%__MODULE__{period_ns: period_ns} = loop, now) do
     {deadline_ns, skipped} = next_deadline(loop.deadline_ns + period_ns, now, period_ns, 0)
