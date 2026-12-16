@@ -671,9 +671,9 @@ defmodule BB.Dsl do
         required: true
       ],
       scale: [
-        type: :number,
+        type: {:custom, BB.Dsl.Mesh, :validate_scale, []},
         doc:
-          "A scale factor for the mesh, applied to every axis. A negative scale inverts it through its origin rather than mirroring it in one plane",
+          "A non-zero scale factor for the mesh, applied to every axis. A negative scale inverts it through its origin rather than mirroring it in one plane",
         required: false,
         default: 1
       ]

@@ -35,6 +35,22 @@ defmodule BB.Dsl.GeometryTest do
              """)
   end
 
+  for section <- ["collision", "visual"], scale <- ["0", "0.0"] do
+    test "rejects a zero mesh scale in #{section} geometry, given as #{scale}" do
+      assert_raise Spark.Error.DslError, ~r/mesh scale can't be zero/, fn ->
+        compile_robot(
+          unquote(section),
+          ~s|mesh do filename("/cube.stl"); scale(#{unquote(scale)}) end|
+        )
+      end
+    end
+  end
+
+  test "accepts a negative mesh scale" do
+    assert [_ | _] =
+             compile_robot("collision", ~s|mesh do filename("/cube.stl"); scale(-0.001) end|)
+  end
+
   defp compile_robot(section, geometry) do
     module = Module.concat(__MODULE__, "Robot#{System.unique_integer([:positive])}")
 
