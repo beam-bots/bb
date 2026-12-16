@@ -862,6 +862,58 @@ defmodule BB.Robot.StateSystemTest do
       end
     end
 
+    test "rejects a bare SetState handler, which can't name a target" do
+      assert_raise Spark.Error.DslError, ~r/requires a :to option/, fn ->
+        Code.compile_string("""
+        defmodule BareSetStateHandler#{System.unique_integer([:positive])} do
+          use BB
+
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
+            end
+
+            command :bad_transition do
+              handler BB.Command.SetState
+              allowed_states [:idle]
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
+    end
+
+    test "rejects a SetState handler without a :to option" do
+      assert_raise Spark.Error.DslError, ~r/requires a :to option/, fn ->
+        Code.compile_string("""
+        defmodule SetStateWithoutTarget#{System.unique_integer([:positive])} do
+          use BB
+
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
+            end
+
+            command :bad_transition do
+              handler {BB.Command.SetState, []}
+              allowed_states [:idle]
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
+    end
+
     test "rejects an undefined initial_state" do
       assert_raise Spark.Error.DslError, ~r/Invalid initial_state: :nonexistent/, fn ->
         Code.compile_string("""

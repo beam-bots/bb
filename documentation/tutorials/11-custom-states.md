@@ -317,6 +317,11 @@ command :bad_cmd do
   category :nonexistent_category
 end
 
+# And this: SetState needs a `to:` target
+command :bad_cmd do
+  handler BB.Command.SetState
+end
+
 # And this: the robot can't start in its pre-disarm state
 states do
   initial_state :preparing_to_disarm

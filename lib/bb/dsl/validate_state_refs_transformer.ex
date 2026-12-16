@@ -11,7 +11,8 @@ defmodule BB.Dsl.ValidateStateRefsTransformer do
   - All states in `allowed_states` are defined in the `states` section, are
     one of `BB.Dsl.State.built_in/0`, or are the pre-disarm state
   - The `initial_state` setting references a defined state
-  - Commands using `{BB.Command.SetState, to: state}` reference valid states
+  - Commands using `BB.Command.SetState` name a valid state with `to:`. A bare
+    `BB.Command.SetState` handler names none, so it is rejected
 
   Only a disarm puts the robot in its pre-disarm state, so it isn't a valid
   `initial_state` or `SetState` target.
@@ -113,7 +114,10 @@ defmodule BB.Dsl.ValidateStateRefsTransformer do
     |> Enum.filter(&is_struct(&1, Command))
     |> Enum.reduce_while(:ok, fn command, :ok ->
       case command.handler do
-        {BB.Command.SetState, opts} when is_list(opts) ->
+        BB.Command.SetState ->
+          verify_set_state_target(command, [], valid_states, module)
+
+        {BB.Command.SetState, opts} ->
           verify_set_state_target(command, opts, valid_states, module)
 
         _ ->
