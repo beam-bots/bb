@@ -405,6 +405,14 @@ command that cancels its category. If the robot is disarmed directly, or
 re-armed, while the command waits, it is refused with
 `{:error, :safety_state_changed}` rather than started.
 
+The same goes for every command, the disarm command included: the runtime
+notes the robot's arming when a command is requested, before it tells any
+other command to stop, and a command refuses to start under any other. So a
+command never runs under an arming it wasn't requested in, however long
+stopping other commands or starting its process takes. A disarm command
+refused this way through `BB.Safety.disarm/2` is followed by a direct disarm,
+as for any disarm command that can't start.
+
 Once a cancelled command has stopped, its `[:command, name, execution_id]`
 topic gets a final `BB.Command.Event` with status `:cancelled` and its exit
 reason, whether a disarm or a `cancel` option stopped it.

@@ -386,7 +386,8 @@ defmodule BB.Robot.Runtime do
     commands it cancels to stop, and a disarm or another command cancelling
     its category took its place
   - `{:error, :safety_state_changed}` - The robot was disarmed or re-armed
-    while the command waited for the commands it cancels to stop
+    between the request and the command starting, for example while it
+    waited for the commands it cancels to stop
   - Other errors are returned through `BB.Command.await/2`
   """
   @spec execute(module(), atom(), map()) :: {:ok, pid()} | {:error, term()}
@@ -910,14 +911,18 @@ defmodule BB.Robot.Runtime do
     end
   end
 
+  # The arming is taken before anything else, because telling the cancelled
+  # commands to stop can block, and the robot can be disarmed and re-armed
+  # meanwhile.
   defp handle_execute_command(command, goal, execution_id, from, state) do
     goal = coerce_goal(goal, command.arguments)
+    arming = BB.Safety.epoch(state.robot_module)
 
     case check_state_allowed(command, state) do
       :ok ->
         {waiting_on, state} = stop_cancelled(command, state)
         waiting_on = MapSet.union(waiting_on, awaited_by_pre_disarm_work(state))
-        admit(command, goal, execution_id, from, waiting_on, state)
+        admit(command, goal, execution_id, from, arming, waiting_on, state)
 
       {:error, _} = error ->
         {:reply, error, state}
@@ -926,34 +931,33 @@ defmodule BB.Robot.Runtime do
 
   # A command waiting for others to stop holds its slot from now on, and the
   # caller's reply waits with it, so the runtime goes on answering meanwhile.
-  defp admit(command, goal, execution_id, from, waiting_on, state) do
+  defp admit(command, goal, execution_id, from, arming, waiting_on, state) do
     category = command.category || :default
 
-    case check_capacity(category, waiting_on, state) do
-      :ok ->
-        if MapSet.size(waiting_on) == 0 do
-          {reply, state} = start_and_track(command, goal, execution_id, state, [])
-          {:reply, reply, state}
-        else
-          pending = %{
-            from: from,
-            command: command,
-            goal: goal,
-            category: category,
-            arming: BB.Safety.epoch(state.robot_module),
-            waiting_on: waiting_on
-          }
+    with :ok <- check_arming_unchanged(arming, state),
+         :ok <- check_capacity(category, waiting_on, state) do
+      if MapSet.size(waiting_on) == 0 do
+        {reply, state} = start_and_track(command, goal, execution_id, arming, state, [])
+        {:reply, reply, state}
+      else
+        pending = %{
+          from: from,
+          command: command,
+          goal: goal,
+          category: category,
+          arming: arming,
+          waiting_on: waiting_on
+        }
 
-          {:noreply,
-           %{
-             state
-             | pending_starts: Map.put(state.pending_starts, execution_id, pending),
-               category_counts: take_slot(state.category_counts, category)
-           }}
-        end
-
-      {:error, _} = error ->
-        {:reply, error, state}
+        {:noreply,
+         %{
+           state
+           | pending_starts: Map.put(state.pending_starts, execution_id, pending),
+             category_counts: take_slot(state.category_counts, category)
+         }}
+      end
+    else
+      {:error, _} = error -> {:reply, error, state}
     end
   end
 
@@ -972,7 +976,7 @@ defmodule BB.Robot.Runtime do
       with :ok <- check_caller_alive(pending.from),
            :ok <- check_arming_unchanged(pending.arming, state),
            :ok <- check_state_allowed(pending.command, state) do
-        start_and_track(pending.command, pending.goal, execution_id, state, [])
+        start_and_track(pending.command, pending.goal, execution_id, pending.arming, state, [])
       else
         {:error, _} = error -> {error, state}
       end
@@ -1037,21 +1041,32 @@ defmodule BB.Robot.Runtime do
   # them, and takes no notice of category limits.
   defp start_disarm(command, goal, execution_id, state) do
     goal = coerce_goal(goal, command.arguments)
+    arming = BB.Safety.epoch(state.robot_module)
 
     case check_state_allowed(command, state) do
       :ok ->
-        arming = BB.Safety.epoch(state.robot_module)
         resume_state = resume_state(state)
 
-        state =
-          state
-          |> preempt_pending_starts(fn _pending -> true end, command)
-          |> drop_all_commands()
-          |> enter_pre_disarm(arming)
+        state
+        |> preempt_pending_starts(fn _pending -> true end, command)
+        |> drop_all_commands()
+        |> start_disarm_command(command, goal, execution_id, {arming, resume_state})
 
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  # Telling the running commands to stop can block, and the robot can be
+  # disarmed directly, and even re-armed, meanwhile. A disarm requested under
+  # the old arming has nothing left to end, and must not end a new one.
+  defp start_disarm_command(state, command, goal, execution_id, {arming, resume_state}) do
+    case check_arming_unchanged(arming, state) do
+      :ok ->
+        state = enter_pre_disarm(state, arming)
         info = [ending_arming: arming, resume_state: resume_state]
 
-        case start_and_track(command, goal, execution_id, state, info) do
+        case start_and_track(command, goal, execution_id, arming, state, info) do
           {{:ok, _pid} = started, state} -> {:reply, started, state}
           {error, state} -> {:reply, error, leave_pre_disarm(state, resume_state)}
         end
@@ -1100,10 +1115,10 @@ defmodule BB.Robot.Runtime do
     state
   end
 
-  defp start_and_track(command, goal, execution_id, state, info) do
+  defp start_and_track(command, goal, execution_id, arming, state, info) do
     category = command.category || :default
 
-    case start_command_server(state, command, category, goal, execution_id) do
+    case start_command_server(state, command, category, goal, execution_id, arming) do
       {:ok, pid} ->
         state = %{state | category_counts: take_slot(state.category_counts, category)}
         {{:ok, pid}, track_command(state, command, category, goal, execution_id, pid, info)}
@@ -1144,9 +1159,10 @@ defmodule BB.Robot.Runtime do
     new_state
   end
 
-  defp start_command_server(state, command, category, goal, execution_id) do
-    case spawn_command_server(state, command, category, goal, execution_id) do
+  defp start_command_server(state, command, category, goal, execution_id, arming) do
+    case spawn_command_server(state, command, category, goal, execution_id, arming) do
       {:ok, pid} -> {:ok, pid}
+      {:error, :safety_state_changed} = error -> error
       {:error, reason} -> {:error, start_failure(command, reason)}
     end
   end
@@ -1342,7 +1358,7 @@ defmodule BB.Robot.Runtime do
     )
   end
 
-  defp spawn_command_server(state, command, category, goal, execution_id) do
+  defp spawn_command_server(state, command, category, goal, execution_id, arming) do
     robot_module = state.robot_module
     robot = state.robot
     robot_state = state.robot_state
@@ -1376,6 +1392,7 @@ defmodule BB.Robot.Runtime do
              goal: goal,
              execution_id: execution_id,
              runtime_pid: self(),
+             arming: arming,
              timeout: command.timeout,
              options: handler_opts
            ],

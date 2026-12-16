@@ -70,60 +70,18 @@ defmodule BB.Command.Server do
 
   @impl GenServer
   def init(init_arg) do
-    callback_module = Keyword.fetch!(init_arg, :callback_module)
     context = Keyword.fetch!(init_arg, :context)
-    goal = Keyword.fetch!(init_arg, :goal)
-    execution_id = Keyword.fetch!(init_arg, :execution_id)
-    runtime_pid = Keyword.fetch!(init_arg, :runtime_pid)
-    raw_opts = Keyword.get(init_arg, :options, [])
-    timeout = Keyword.get(init_arg, :timeout)
+    arming = Keyword.fetch!(init_arg, :arming)
 
-    # Subscribe to safety state changes
+    # Subscribed before the arming the runtime admitted this command under is
+    # compared, so a safety transition the runtime didn't see is caught either
+    # here or as a message once the command runs, and the command never runs
+    # under a different arming.
     PubSub.subscribe(context.robot_module, [:state_machine])
 
-    # Resolve ParamRefs and subscribe to changes (use robot_state from context to avoid deadlock)
-    {param_subscriptions, resolved_opts} =
-      ParamResolution.resolve_and_subscribe(raw_opts, context.robot_state)
-
-    # Start timeout timer if specified
-    timeout_ref =
-      if timeout && timeout != :infinity do
-        Process.send_after(self(), :command_timeout, timeout)
-      end
-
-    case OptionsSchema.validate(callback_module, resolved_opts, []) do
-      {:error, error} ->
-        {:stop, error}
-
-      {:ok, resolved_opts} ->
-        user_opts =
-          Keyword.merge(resolved_opts,
-            bb: %{robot: context.robot_module},
-            goal: goal,
-            context: context
-          )
-
-        case wrap_callback(nil, callback_module, :init, [user_opts]) do
-          {:ok, user_state} ->
-            state = %__MODULE__{
-              callback_module: callback_module,
-              context: context,
-              goal: goal,
-              execution_id: execution_id,
-              runtime_pid: runtime_pid,
-              timeout_ref: timeout_ref,
-              resolved_opts: resolved_opts,
-              raw_opts: raw_opts,
-              param_subscriptions: param_subscriptions,
-              awaiting: [],
-              user_state: user_state
-            }
-
-            {:ok, state, {:continue, :execute}}
-
-          {:stop, reason} ->
-            {:stop, reason}
-        end
+    case BB.Safety.epoch(context.robot_module) do
+      ^arming -> init_subscribed(init_arg, context)
+      _changed -> {:stop, :safety_state_changed}
     end
   end
 
@@ -294,6 +252,60 @@ defmodule BB.Command.Server do
     end
 
     :ok
+  end
+
+  defp init_subscribed(init_arg, context) do
+    callback_module = Keyword.fetch!(init_arg, :callback_module)
+    goal = Keyword.fetch!(init_arg, :goal)
+    execution_id = Keyword.fetch!(init_arg, :execution_id)
+    runtime_pid = Keyword.fetch!(init_arg, :runtime_pid)
+    raw_opts = Keyword.get(init_arg, :options, [])
+    timeout = Keyword.get(init_arg, :timeout)
+
+    # Resolve ParamRefs and subscribe to changes (use robot_state from context to avoid deadlock)
+    {param_subscriptions, resolved_opts} =
+      ParamResolution.resolve_and_subscribe(raw_opts, context.robot_state)
+
+    # Start timeout timer if specified
+    timeout_ref =
+      if timeout && timeout != :infinity do
+        Process.send_after(self(), :command_timeout, timeout)
+      end
+
+    case OptionsSchema.validate(callback_module, resolved_opts, []) do
+      {:error, error} ->
+        {:stop, error}
+
+      {:ok, resolved_opts} ->
+        user_opts =
+          Keyword.merge(resolved_opts,
+            bb: %{robot: context.robot_module},
+            goal: goal,
+            context: context
+          )
+
+        case wrap_callback(nil, callback_module, :init, [user_opts]) do
+          {:ok, user_state} ->
+            state = %__MODULE__{
+              callback_module: callback_module,
+              context: context,
+              goal: goal,
+              execution_id: execution_id,
+              runtime_pid: runtime_pid,
+              timeout_ref: timeout_ref,
+              resolved_opts: resolved_opts,
+              raw_opts: raw_opts,
+              param_subscriptions: param_subscriptions,
+              awaiting: [],
+              user_state: user_state
+            }
+
+            {:ok, state, {:continue, :execute}}
+
+          {:stop, reason} ->
+            {:stop, reason}
+        end
+    end
   end
 
   # A callback that raised never got to record a result, so `result/1` would

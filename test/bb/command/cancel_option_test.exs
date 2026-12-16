@@ -127,6 +127,10 @@ defmodule BB.Command.CancelOptionTest do
         handler Blocks
       end
 
+      command :reports_start do
+        handler ReportsStart
+      end
+
       command :redirect do
         handler ReportsStart
         cancel [:default]
@@ -353,6 +357,28 @@ defmodule BB.Command.CancelOptionTest do
       assert BB.Command.list(Robot) == []
     end
 
+    test "is refused if the robot is disarmed and re-armed while it tells the commands it cancels to stop" do
+      {:ok, moving} = Robot.moving()
+      runtime = BB.Process.whereis(Robot, Runtime)
+      task_supervisor = BB.Process.whereis(Robot, BB.TaskSupervisor)
+
+      :erlang.trace(task_supervisor, true, [:receive])
+      :sys.suspend(task_supervisor)
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:trace, ^task_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
+      :erlang.trace(task_supervisor, false, [:receive])
+
+      :ok = Controller.disarm(Robot, [])
+      :ok = Controller.arm(Robot)
+      assert_receive {:stopping, ^moving, _running}
+      send(moving, :finish)
+      :sys.resume(task_supervisor)
+
+      assert {:error, :safety_state_changed} = Task.await(redirecting)
+      refute_received {:started, _redirect}
+      assert BB.Command.list(Robot) == []
+    end
+
     test "gives up the slot of a command still stopping when a disarm drops it" do
       BB.subscribe(Robot, [:command, :moving])
       {:ok, stopping} = Robot.moving()
@@ -378,6 +404,60 @@ defmodule BB.Command.CancelOptionTest do
       :ok = BB.Safety.disarm(Robot)
       assert_receive {:stopping, ^moving, _running}
       send(moving, :finish)
+    end
+  end
+
+  describe "a command" do
+    setup do
+      start_robot()
+    end
+
+    test "is refused if the robot is disarmed and re-armed while it starts" do
+      runtime = BB.Process.whereis(Robot, Runtime)
+      command_supervisor = BB.Process.whereis(Robot, BB.CommandSupervisor)
+
+      :erlang.trace(command_supervisor, true, [:receive])
+      :sys.suspend(command_supervisor)
+      starting = Task.async(fn -> Robot.reports_start() end)
+      assert_receive {:trace, ^command_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
+      :erlang.trace(command_supervisor, false, [:receive])
+
+      :ok = Controller.disarm(Robot, [])
+      :ok = Controller.arm(Robot)
+      :sys.resume(command_supervisor)
+
+      assert {:error, :safety_state_changed} = Task.await(starting)
+      assert BB.Command.list(Robot) == []
+      refute_received {:started, _reports_start}
+    end
+  end
+
+  describe "a disarm command that drops running commands" do
+    setup do
+      start_robot()
+    end
+
+    test "is refused if the robot is disarmed and re-armed while it tells them to stop" do
+      {:ok, moving} = Robot.moving()
+      runtime = BB.Process.whereis(Robot, Runtime)
+      task_supervisor = BB.Process.whereis(Robot, BB.TaskSupervisor)
+
+      :erlang.trace(task_supervisor, true, [:receive])
+      :sys.suspend(task_supervisor)
+      disarming = Task.async(fn -> Robot.disarm() end)
+      assert_receive {:trace, ^task_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
+      :erlang.trace(task_supervisor, false, [:receive])
+
+      :ok = Controller.disarm(Robot, [])
+      :ok = Controller.arm(Robot)
+      assert_receive {:stopping, ^moving, _running}
+      send(moving, :finish)
+      :sys.resume(task_supervisor)
+
+      assert {:error, :safety_state_changed} = Task.await(disarming)
+      assert BB.Safety.state(Robot) == :armed
+      assert Runtime.operational_state(Robot) == :idle
+      assert BB.Command.list(Robot) == []
     end
   end
 
