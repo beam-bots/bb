@@ -76,6 +76,7 @@ defmodule BB.Actuator.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :command_topic,
     :command_payloads,
     :transmission,
@@ -91,7 +92,8 @@ defmodule BB.Actuator.Server do
           callback_module: module(),
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           command_topic: [atom()],
           command_payloads: [module()],
           transmission: Transmission.t() | nil,
@@ -123,6 +125,8 @@ defmodule BB.Actuator.Server do
 
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
+
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
 
     command_topic = [:actuator | bb.path]
 
@@ -157,6 +161,7 @@ defmodule BB.Actuator.Server do
           resolved_opts: resolved_opts,
           raw_opts: raw_opts,
           param_subscriptions: param_subscriptions,
+          param_values: param_values,
           command_topic: command_topic,
           command_payloads: command_payloads,
           transmission: transmission,
@@ -196,56 +201,36 @@ defmodule BB.Actuator.Server do
   end
 
   @impl GenServer
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
-    {transmission_changed?, state} =
-      case TransmissionResolver.handle_change(
-             param_path,
-             state.transmission,
-             state.transmission_subscriptions,
-             state.bb.robot,
-             :actuator,
-             state.actuator_name
-           ) do
-        {:changed, new_transmission} ->
-          {true, %{state | transmission: new_transmission}}
-
-        :ignored ->
-          {false, state}
-      end
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
+    transmission_result =
+      TransmissionResolver.handle_change(
+        param_path,
+        state.transmission,
+        state.transmission_subscriptions,
+        state.bb.robot,
+        :actuator,
+        state.actuator_name
+      )
 
     param_result =
       ParamResolution.handle_change(
         param_path,
         state.param_subscriptions,
-        state.raw_opts,
+        state.param_values,
         state.bb.robot
       )
 
-    if transmission_changed? or match?({:changed, _}, param_result) do
-      base_opts =
-        case param_result do
-          {:changed, opts} -> opts
-          :ignored -> Keyword.delete(state.resolved_opts, :motor_profile)
-        end
+    case {transmission_result, param_result} do
+      {:ignored, :ignored} ->
+        {:noreply, state}
 
-      new_resolved =
-        Keyword.put(
-          base_opts,
-          :motor_profile,
-          MotorProfile.from_joint(state.joint, state.transmission)
+      _ ->
+        apply_change(
+          state,
+          changed,
+          changed_or(transmission_result, state.transmission),
+          changed_or(param_result, state.param_values)
         )
-
-      with {:ok, new_resolved} <-
-             OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
-           {:ok, new_user_state} <-
-             state.callback_module.handle_options(new_resolved, state.user_state) do
-        {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
-      else
-        {:stop, reason} -> {:stop, reason, state}
-        {:error, error} -> {:stop, error, state}
-      end
-    else
-      {:noreply, state}
     end
   end
 
@@ -509,5 +494,49 @@ defmodule BB.Actuator.Server do
   @impl GenServer
   def terminate(reason, state) do
     state.callback_module.terminate(reason, state.user_state)
+  end
+
+  defp changed_or({:changed, value}, _current), do: value
+  defp changed_or(:ignored, current), do: current
+
+  # The transmission and parameter values only reach the state once the
+  # actuator has accepted them, so a refusal leaves it running on what it had.
+  defp apply_change(state, changed, transmission, param_values) do
+    new_resolved =
+      state.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:motor_profile, MotorProfile.from_joint(state.joint, transmission))
+
+    with {:ok, new_resolved} <-
+           OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
+         {:ok, new_user_state} <-
+           state.callback_module.handle_options(new_resolved, state.user_state) do
+      {:noreply,
+       %{
+         state
+         | resolved_opts: new_resolved,
+           param_values: param_values,
+           transmission: transmission,
+           user_state: new_user_state
+       }}
+    else
+      {:stop, reason} ->
+        {:stop, reason, state}
+
+      {:error, %Spark.Options.ValidationError{} = error} ->
+        {:stop, error, state}
+
+      {:error, reason} ->
+        ParamResolution.reject(
+          state.bb.robot,
+          state.bb.path,
+          changed,
+          state.param_values,
+          param_values,
+          reason
+        )
+
+        {:noreply, state}
+    end
   end
 end

@@ -66,7 +66,9 @@ defmodule BB.Controller do
       controller :i2c, {MyI2CController, bus: param([:hardware, :i2c_bus])}
 
   When the parameter changes, `handle_options/2` is called with the new resolved
-  options. Override it to update your state accordingly.
+  options. Override it to update your state accordingly, or return
+  `{:error, reason}` to refuse a value you can't use - see
+  `c:handle_options/2`.
 
   ### Auto-injected Options
 
@@ -138,10 +140,24 @@ defmodule BB.Controller do
   Called when a referenced parameter changes. The `new_opts` contain all options
   with the updated parameter value(s) resolved.
 
-  Return `{:ok, new_state}` to update state, or `{:stop, reason}` to shut down.
+  Return:
+
+  - `{:ok, new_state}` to accept the new options.
+  - `{:error, reason}` to refuse them. The controller keeps running on its previous
+    options and state, and the runtime puts the parameter back to the value
+    the controller kept and publishes `BB.Parameter.Rejected`. Leave the hardware
+    exactly as it was: refusing after applying part of a change is a bug.
+    Prefer a `BB.Error` for `reason`.
+  - `{:stop, reason}` to shut down.
+
+  Don't refuse a change that makes the hardware safer, such as a lower speed or
+  effort limit: refusing keeps the old, less safe value in force. Stop instead.
+  See "Refusing a value" in `BB.Parameter`.
   """
   @callback handle_options(new_opts :: keyword(), state :: term()) ::
-              {:ok, new_state :: term()} | {:stop, reason :: term()}
+              {:ok, new_state :: term()}
+              | {:error, reason :: term()}
+              | {:stop, reason :: term()}
 
   @doc """
   Handle synchronous calls.

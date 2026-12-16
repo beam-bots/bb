@@ -72,6 +72,40 @@ defmodule BB.Parameter do
 
       BB.PubSub.subscribe(MyRobot, [:param, :controller, :pid])
       # Receives: {:bb, [:param, :controller, :pid, :kp], %BB.Message{}}
+
+  ## Refusing a value
+
+  A value that passes the parameter's declared schema may still be one a
+  component can't use - a resolution a camera can't produce, a gain a servo's
+  register won't hold. A component that takes the parameter through
+  `param/1` refuses it by returning `{:error, reason}` from `handle_options/2`.
+  It keeps running on the options it had, and its server:
+
+  - logs a warning carrying a `BB.Error.Invalid.Parameter.Rejected`;
+  - emits `[:bb, :parameter, :rejected]` telemetry;
+  - asks the runtime to publish `BB.Parameter.Rejected` on
+    `[:param_rejected | path]` and to put the parameter back to the value the
+    component kept. The runtime persists that value and publishes it as a
+    `BB.Parameter.Changed` with `source: :rejected`, so every other component
+    and bridge sees the value go back.
+
+  The runtime only puts the value back while the parameter still holds the
+  refused one, so a newer `set/3` is never overwritten. A value that was
+  itself put back is never put back again when it is refused: it is reported
+  and left alone, so two components that disagree can't write it back and
+  forth.
+
+  Changes are applied asynchronously, so `set/3` has returned `:ok` long
+  before a component refuses. Subscribe to `[:param_rejected]` to hear about
+  every refusal, or to `[:param_rejected | path]` for one parameter:
+
+      BB.PubSub.subscribe(MyRobot, [:param_rejected])
+      # Receives: {:bb, [:param_rejected, :camera, :width], %BB.Message{
+      #   payload: %BB.Parameter.Rejected{}}}
+
+  A component should not refuse a change that makes its hardware safer, such
+  as a lower speed or effort limit: refusing keeps the old, less safe value in
+  force. It should stop instead, by returning `{:stop, reason}`.
   """
 
   alias BB.Robot.Runtime
@@ -123,7 +157,10 @@ defmodule BB.Parameter do
   The value is validated against the registered schema (if any) before being
   stored. On success, a change notification is published via PubSub.
 
-  Returns `:ok` on success, `{:error, reason}` on validation failure.
+  Returns `:ok` on success, `{:error, reason}` on validation failure. `:ok`
+  means the value was stored and published, not that every component has
+  taken it: one that can't use it refuses it afterwards, and the runtime puts
+  the previous value back. See "Refusing a value" above.
 
   ## Examples
 
@@ -140,6 +177,10 @@ defmodule BB.Parameter do
 
   All parameters are validated before any are written. If any validation fails,
   no parameters are changed.
+
+  Each parameter is published separately once written, and a component that
+  refuses one has only that one put back, so a batch can end up partly
+  reverted. See "Refusing a value" above.
 
   ## Examples
 

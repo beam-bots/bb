@@ -1,0 +1,151 @@
+# SPDX-FileCopyrightText: 2026 James Harton
+#
+# SPDX-License-Identifier: Apache-2.0
+
+defmodule BB.Test.Refusing do
+  @moduledoc false
+
+  # Test doubles for each component behaviour that refuse parameter values.
+  #
+  # Options, all static except `speed` and `gain`:
+  #
+  #   * `speed`, `gain` - the values under test
+  #   * `refuse` - `speed` values `handle_options/2` and `init/1` refuse
+  #   * `stop_on` - `speed` values `handle_options/2` stops on, as
+  #     `bb_sensor_bmi323` does to restart with new options
+  #
+  # The state records every `speed` the double has run on, newest first, in
+  # `speeds`.
+
+  @schema [
+    speed: [type: :integer, required: true],
+    gain: [type: :pos_integer, default: 1],
+    refuse: [type: {:list, :integer}, default: []],
+    stop_on: [type: {:list, :integer}, default: []]
+  ]
+
+  def schema, do: @schema
+
+  def init(opts) do
+    speed = Keyword.fetch!(opts, :speed)
+
+    if speed in Keyword.fetch!(opts, :refuse) do
+      {:error, :unsupported}
+    else
+      {:ok,
+       %{
+         speed: speed,
+         gain: Keyword.fetch!(opts, :gain),
+         speeds: [speed]
+       }}
+    end
+  end
+
+  def handle_options(opts, state) do
+    speed = Keyword.fetch!(opts, :speed)
+
+    cond do
+      speed in Keyword.fetch!(opts, :stop_on) ->
+        {:stop, :reconfigure}
+
+      speed in Keyword.fetch!(opts, :refuse) ->
+        {:error, :unsupported}
+
+      true ->
+        {:ok,
+         %{
+           state
+           | speed: speed,
+             gain: Keyword.fetch!(opts, :gain),
+             speeds: [speed | state.speeds]
+         }}
+    end
+  end
+end
+
+defmodule BB.Test.Refusing.Sensor do
+  @moduledoc false
+  alias BB.Test.Refusing
+
+  use BB.Sensor, options_schema: Refusing.schema()
+
+  @impl BB.Sensor
+  defdelegate init(opts), to: Refusing
+
+  @impl BB.Sensor
+  defdelegate handle_options(opts, state), to: Refusing
+end
+
+defmodule BB.Test.Refusing.Actuator do
+  @moduledoc false
+  alias BB.Test.Refusing
+
+  use BB.Actuator, options_schema: Refusing.schema()
+
+  @impl BB.Actuator
+  def init(opts) do
+    bb = Keyword.fetch!(opts, :bb)
+    BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path, opts: [])
+    Refusing.init(opts)
+  end
+
+  @impl BB.Actuator
+  defdelegate handle_options(opts, state), to: Refusing
+
+  @impl BB.Actuator
+  def disarm(_opts), do: :ok
+
+  @impl BB.Actuator
+  def capabilities(_opts), do: [:position_feedback]
+
+  @impl BB.Actuator
+  def handle_command(_message, state), do: {:noreply, state}
+end
+
+defmodule BB.Test.Refusing.Controller do
+  @moduledoc false
+  alias BB.Test.Refusing
+
+  use BB.Controller, options_schema: Refusing.schema()
+
+  @impl BB.Controller
+  defdelegate init(opts), to: Refusing
+
+  @impl BB.Controller
+  defdelegate handle_options(opts, state), to: Refusing
+end
+
+defmodule BB.Test.Refusing.Estimator do
+  @moduledoc false
+  alias BB.Test.Refusing
+
+  use BB.Estimator, options_schema: Refusing.schema()
+
+  @impl BB.Estimator
+  defdelegate init(opts), to: Refusing
+
+  @impl BB.Estimator
+  defdelegate handle_options(opts, state), to: Refusing
+
+  @impl BB.Estimator
+  def handle_input(_input, state), do: {:noreply, state}
+end
+
+defmodule BB.Test.Refusing.Command do
+  @moduledoc false
+  alias BB.Test.Refusing
+
+  use BB.Command, options_schema: Refusing.schema()
+
+  @impl BB.Command
+  defdelegate init(opts), to: Refusing
+
+  @impl BB.Command
+  defdelegate handle_options(opts, state), to: Refusing
+
+  @impl BB.Command
+  def handle_command(_goal, _context, state), do: {:noreply, state}
+
+  @impl BB.Command
+  def result(_state), do: {:ok, :done}
+end

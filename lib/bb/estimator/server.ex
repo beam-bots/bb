@@ -102,6 +102,7 @@ defmodule BB.Estimator.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :bb,
     :context,
     :mode,
@@ -148,7 +149,8 @@ defmodule BB.Estimator.Server do
           callback_module: module(),
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           bb: %{robot: module(), path: [atom()]},
           context: Context.t(),
           mode: :single | :multi,
@@ -209,6 +211,8 @@ defmodule BB.Estimator.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
 
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
     max_input_age_ns =
       Map.new(input_config.inputs, fn input ->
         {input.name, Map.get(input, :max_input_age_ns)}
@@ -228,6 +232,7 @@ defmodule BB.Estimator.Server do
         resolved_opts: resolved_opts,
         raw_opts: raw_opts,
         param_subscriptions: param_subscriptions,
+        param_values: param_values,
         bb: bb,
         context: context,
         mode: input_config.mode,
@@ -303,23 +308,46 @@ defmodule BB.Estimator.Server do
   # ----------------------------------------------------------------------------
 
   @impl GenServer
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
     case ParamResolution.handle_change(
            param_path,
            state.param_subscriptions,
-           state.raw_opts,
+           state.param_values,
            state.bb.robot
          ) do
-      {:changed, new_resolved} ->
+      {:changed, param_values} ->
+        new_resolved = ParamResolution.substitute(state.raw_opts, param_values)
+
         with {:ok, new_resolved} <-
                OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
              {:ok, new_user_state} <-
                state.callback_module.handle_options(new_resolved, state.user_state) do
-          state = %{state | resolved_opts: new_resolved, user_state: new_user_state}
+          state = %{
+            state
+            | resolved_opts: new_resolved,
+              param_values: param_values,
+              user_state: new_user_state
+          }
+
           {:noreply, change_rate(state, rate_interval_ns(state.callback_module, new_resolved))}
         else
-          {:stop, reason} -> {:stop, reason, state}
-          {:error, error} -> {:stop, error, state}
+          {:stop, reason} ->
+            {:stop, reason, state}
+
+          {:error, %Spark.Options.ValidationError{} = error} ->
+            {:stop, error, state}
+
+          {:error, reason} ->
+            ParamResolution.reject(
+              state.bb.robot,
+              state.bb.path,
+              changed,
+              state.param_values,
+              param_values,
+              reason
+            )
+
+            {:noreply, state}
         end
 
       :ignored ->

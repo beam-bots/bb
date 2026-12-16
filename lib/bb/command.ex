@@ -79,7 +79,8 @@ defmodule BB.Command do
       end
 
   ParamRefs are resolved before `init/1` is called. When parameters change,
-  `handle_options/2` is called with the new resolved options.
+  `handle_options/2` is called with the new resolved options, and can refuse
+  them by returning `{:error, reason}` - see `c:handle_options/2`.
   """
 
   alias BB.Command.Context
@@ -176,9 +177,24 @@ defmodule BB.Command do
   Called when a parameter that this command depends on changes. The new
   resolved options are passed in. The default implementation returns
   `{:ok, state}` unchanged.
+
+  Return:
+
+  - `{:ok, new_state}` to accept the new options.
+  - `{:error, reason}` to refuse them. The command keeps running on its previous
+    options and state, and the runtime puts the parameter back to the value
+    the command kept and publishes `BB.Parameter.Rejected`. Leave the hardware
+    exactly as it was: refusing after applying part of a change is a bug.
+    Prefer a `BB.Error` for `reason`.
+  - `{:stop, reason}` to shut down.
+
+  Don't refuse a change that makes the hardware safer, such as a lower speed or
+  effort limit: refusing keeps the old, less safe value in force. Stop instead.
+  See "Refusing a value" in `BB.Parameter`.
   """
   @callback handle_options(new_opts :: keyword(), state()) ::
               {:ok, state()}
+              | {:error, term()}
               | {:stop, term()}
 
   @doc """

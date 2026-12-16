@@ -6,13 +6,20 @@ defmodule BB.Server.ParamResolution do
   @moduledoc """
   Shared parameter resolution logic for wrapper servers.
 
-  This module provides functions for resolving `ParamRef` values in options
-  and subscribing to parameter change notifications. Used by:
+  Resolves `ParamRef` values in options, subscribes to their parameters'
+  changes, and reports a parameter value the component refuses. Used by:
 
   - `BB.Actuator.Server`
-  - `BB.Sensor.Server`
-  - `BB.Controller.Server`
   - `BB.Command.Server`
+  - `BB.Controller.Server`
+  - `BB.Estimator.Server`
+  - `BB.Sensor.Server`
+
+  A server keeps the values of the parameters its component is running on,
+  and takes a changed parameter's new value only. A value the component
+  refuses therefore stays out of its options even when a change to a
+  different parameter arrives before the runtime has put the refused one
+  back, as it can when `BB.Parameter.set_many/2` changes several at once.
 
   ## Usage
 
@@ -21,27 +28,35 @@ defmodule BB.Server.ParamResolution do
       {param_subscriptions, resolved_opts} =
         ParamResolution.resolve_and_subscribe(raw_opts, robot_module)
 
+      param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
   In `handle_info/2` for parameter changes:
 
-      def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
-        ParamResolution.handle_param_change(
-          param_path,
-          state.param_subscriptions,
-          state.raw_opts,
-          robot_module,
-          fn new_resolved ->
-            # Call user's handle_options callback
-          end
-        )
+      def handle_info({:bb, [:param | path], %{payload: %ParameterChanged{} = changed}}, state) do
+        case ParamResolution.handle_change(path, state.param_subscriptions, state.param_values, robot) do
+          {:changed, param_values} ->
+            new_opts = ParamResolution.substitute(state.raw_opts, param_values)
+            # validate and call the component's `handle_options/2`; on
+            # `{:error, reason}` call `reject/6` and keep the state as it was
+
+          :ignored ->
+            {:noreply, state}
+        end
       end
   """
 
+  require Logger
+
   alias BB.Dsl.ParamRef
+  alias BB.Error.Invalid.Parameter.Rejected, as: RejectedError
+  alias BB.Parameter.Changed, as: ParameterChanged
+  alias BB.Parameter.Rejected
   alias BB.PubSub
   alias BB.Robot.Runtime
   alias BB.Robot.State, as: RobotState
 
   @type subscriptions :: %{[atom()] => atom()}
+  @type values :: %{[atom()] => term()}
 
   @doc """
   Resolve ParamRefs in options and subscribe to parameter change topics.
@@ -56,9 +71,12 @@ defmodule BB.Server.ParamResolution do
           {subscriptions(), keyword()}
   def resolve_and_subscribe(opts, robot_module_or_state) do
     {robot_module, robot_state} = normalise_robot_arg(robot_module_or_state)
-    {subscriptions, resolved} = resolve(opts, robot_state)
-    subscribe(robot_module, subscriptions)
-    {subscriptions, resolved}
+
+    # Subscribed before resolving, so a change landing in between is still
+    # delivered: a server takes only the changed parameter's value from each
+    # change, and would otherwise run on the stale one until it changed again.
+    subscribe(robot_module, Map.new(for {key, %ParamRef{path: path}} <- opts, do: {path, key}))
+    resolve(opts, robot_state)
   end
 
   @doc """
@@ -104,24 +122,124 @@ defmodule BB.Server.ParamResolution do
   end
 
   @doc """
+  The value of each parameter in `subscriptions`, taken from options that
+  `resolve/2` has resolved and nothing has validated yet.
+  """
+  @spec values(subscriptions(), keyword()) :: values()
+  def values(subscriptions, resolved_opts) do
+    Map.new(subscriptions, fn {param_path, key} ->
+      {param_path, Keyword.fetch!(resolved_opts, key)}
+    end)
+  end
+
+  @doc """
+  Replace each `ParamRef` in `opts` with its parameter's value in `values`.
+  """
+  @spec substitute(keyword(), values()) :: keyword()
+  def substitute(opts, values) do
+    Enum.map(opts, fn
+      {key, %ParamRef{path: path}} -> {key, Map.fetch!(values, path)}
+      option -> option
+    end)
+  end
+
+  @doc """
   Handle a parameter change message.
 
-  Checks if the changed parameter is one we're subscribed to,
-  re-resolves all options, and calls the provided callback with the new options.
-
-  Returns `{:changed, new_resolved}` if the parameter was tracked,
-  or `:ignored` if not.
+  Returns `{:changed, values}` with the changed parameter's current value in
+  place, or `:ignored` if the parameter isn't one of `subscriptions` or its
+  value is the one in `values` already.
   """
-  @spec handle_change([atom()], subscriptions(), keyword(), module() | RobotState.t()) ::
-          {:changed, keyword()} | :ignored
-  def handle_change(param_path, subscriptions, raw_opts, robot_module_or_state) do
-    if Map.has_key?(subscriptions, param_path) do
-      {_subs, new_resolved} = resolve(raw_opts, robot_module_or_state)
-      {:changed, new_resolved}
-    else
-      :ignored
+  @spec handle_change([atom()], subscriptions(), values(), module() | RobotState.t()) ::
+          {:changed, values()} | :ignored
+  def handle_change(param_path, subscriptions, values, robot_module_or_state)
+      when is_map_key(subscriptions, param_path) do
+    {_robot_module, robot_state} = normalise_robot_arg(robot_module_or_state)
+    {:ok, value} = RobotState.get_parameter(robot_state, param_path)
+
+    case values do
+      %{^param_path => ^value} -> :ignored
+      _ -> {:changed, Map.put(values, param_path, value)}
     end
   end
+
+  def handle_change(_param_path, _subscriptions, _values, _robot_module_or_state), do: :ignored
+
+  @doc """
+  Report that a component refused the change in `changed`.
+
+  `kept` holds the parameter values the component keeps running on and
+  `refused` the ones it was offered. Logs a warning, emits
+  `[:bb, :parameter, :rejected]` telemetry, and asks the runtime to publish
+  `BB.Parameter.Rejected` and put the parameter back to the value the
+  component kept.
+
+  A change that was itself the runtime putting a value back is reported but
+  never reverted, so two components that can't agree on a value don't write
+  it back and forth.
+  """
+  @spec reject(
+          module() | RobotState.t(),
+          [atom()] | module(),
+          ParameterChanged.t(),
+          kept :: values(),
+          refused :: values(),
+          reason :: term()
+        ) :: :ok
+  def reject(
+        robot_module_or_state,
+        component,
+        %ParameterChanged{} = changed,
+        kept,
+        refused,
+        reason
+      ) do
+    value = Map.get(refused, changed.path, changed.new_value)
+    report(robot_module_or_state, component, changed.path, value, revert(changed, kept), reason)
+  end
+
+  defp revert(%ParameterChanged{source: :rejected}, _kept), do: :keep
+
+  defp revert(%ParameterChanged{path: path} = changed, kept) do
+    case Map.fetch(kept, path) do
+      {:ok, value} -> {:revert, value}
+      :error -> revert_to_old_value(changed)
+    end
+  end
+
+  # A parameter the component reads only through its transmission, whose value
+  # the server doesn't keep.
+  defp revert_to_old_value(%ParameterChanged{old_value: nil}), do: :keep
+  defp revert_to_old_value(%ParameterChanged{old_value: value}), do: {:revert, value}
+
+  defp report(robot_module_or_state, component, param_path, value, revert, reason) do
+    robot_module = robot_module(robot_module_or_state)
+
+    error =
+      RejectedError.exception(
+        param_path: param_path,
+        value: value,
+        component: component,
+        reason: reason
+      )
+
+    Logger.warning("#{inspect(robot_module)}: #{Exception.message(error)}")
+
+    :telemetry.execute(
+      [:bb, :parameter, :rejected],
+      %{count: 1},
+      %{robot: robot_module, path: param_path, component: component, reason: reason}
+    )
+
+    Runtime.reject_parameter(
+      robot_module,
+      %Rejected{path: param_path, value: value, component: component, error: error},
+      revert
+    )
+  end
+
+  defp robot_module(%RobotState{} = state), do: state.robot.name
+  defp robot_module(module) when is_atom(module), do: module
 
   defp normalise_robot_arg(%RobotState{} = state) do
     {state.robot.name, state}

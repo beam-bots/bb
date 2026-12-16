@@ -40,6 +40,7 @@ defmodule BB.Command.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :awaiting,
     :user_state
   ]
@@ -53,7 +54,8 @@ defmodule BB.Command.Server do
           timeout_ref: reference() | nil,
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           awaiting: [GenServer.from()],
           user_state: term()
         }
@@ -85,6 +87,8 @@ defmodule BB.Command.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, context.robot_state)
 
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
     # Start timeout timer if specified
     timeout_ref =
       if timeout && timeout != :infinity do
@@ -115,6 +119,7 @@ defmodule BB.Command.Server do
               resolved_opts: resolved_opts,
               raw_opts: raw_opts,
               param_subscriptions: param_subscriptions,
+              param_values: param_values,
               awaiting: [],
               user_state: user_state
             }
@@ -222,14 +227,16 @@ defmodule BB.Command.Server do
     end
   end
 
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
     case ParamResolution.handle_change(
            param_path,
            state.param_subscriptions,
-           state.raw_opts,
+           state.param_values,
            state.context.robot_state
          ) do
-      {:changed, new_resolved} ->
+      {:changed, param_values} ->
+        new_resolved = ParamResolution.substitute(state.raw_opts, param_values)
+
         with {:ok, new_resolved} <-
                OptionsSchema.validate(state.callback_module, new_resolved, []),
              {:ok, new_user_state} <-
@@ -237,10 +244,31 @@ defmodule BB.Command.Server do
                  new_resolved,
                  state.user_state
                ]) do
-          {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
+          {:noreply,
+           %{
+             state
+             | resolved_opts: new_resolved,
+               param_values: param_values,
+               user_state: new_user_state
+           }}
         else
-          {:stop, reason} -> {:stop, reason, state}
-          {:error, error} -> {:stop, error, state}
+          {:stop, reason} ->
+            {:stop, reason, state}
+
+          {:error, %Spark.Options.ValidationError{} = error} ->
+            {:stop, error, state}
+
+          {:error, reason} ->
+            ParamResolution.reject(
+              state.context.robot_state,
+              state.callback_module,
+              changed,
+              state.param_values,
+              param_values,
+              reason
+            )
+
+            {:noreply, state}
         end
 
       :ignored ->

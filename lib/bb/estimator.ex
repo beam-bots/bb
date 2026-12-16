@@ -182,11 +182,24 @@ defmodule BB.Estimator do
   Called when a referenced parameter changes. The `new_opts` contain all
   options with the updated parameter value(s) resolved.
 
-  Return `{:ok, new_state}` to update state, or `{:stop, reason}` to shut
-  down.
+  Return:
+
+  - `{:ok, new_state}` to accept the new options.
+  - `{:error, reason}` to refuse them. The estimator keeps running on its previous
+    options and state, and the runtime puts the parameter back to the value
+    the estimator kept and publishes `BB.Parameter.Rejected`. Leave the hardware
+    exactly as it was: refusing after applying part of a change is a bug.
+    Prefer a `BB.Error` for `reason`.
+  - `{:stop, reason}` to shut down.
+
+  Don't refuse a change that makes the hardware safer, such as a lower speed or
+  effort limit: refusing keeps the old, less safe value in force. Stop instead.
+  See "Refusing a value" in `BB.Parameter`.
   """
   @callback handle_options(new_opts :: keyword(), state :: term()) ::
-              {:ok, new_state :: term()} | {:stop, reason :: term()}
+              {:ok, new_state :: term()}
+              | {:error, reason :: term()}
+              | {:stop, reason :: term()}
 
   @doc """
   The most inputs a second the estimator wants handed to `handle_input/2`,
