@@ -418,6 +418,26 @@ defmodule BB.Controller.ThresholdTest do
       restarted = BB.Process.whereis(DisarmRobot, :over_current)
       assert is_pid(restarted) and restarted != controller
     end
+
+    # While the safety controller is suspended the disarm can't finish, so the
+    # robot only disarms if the disarm outlives the controller that started it.
+    test "carries on disarming after the controller has crashed" do
+      BB.subscribe(DisarmRobot, [:state_machine])
+      safety = BB.Process.whereis(DisarmRobot, BB.Safety.Controller)
+      controller = BB.Process.whereis(DisarmRobot, :over_current)
+      ref = Process.monitor(controller)
+      :sys.suspend(safety)
+
+      publish(DisarmRobot, :over_current, %Reading{supply: %{current: :error}})
+
+      assert_receive {:DOWN, ^ref, :process, ^controller, {%Invalid.Reading{}, _stacktrace}},
+                     @exit_timeout
+
+      :sys.resume(safety)
+
+      assert_receive {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :disarmed}}},
+                     @disarm_timeout
+    end
   end
 
   describe "a nil reading" do
