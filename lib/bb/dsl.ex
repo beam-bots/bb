@@ -560,17 +560,17 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       x: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The full length of the side along the X axis (not a half-extent)",
         required: true
       ],
       y: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The full length of the side along the Y axis (not a half-extent)",
         required: true
       ],
       z: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The full length of the side along the Z axis (not a half-extent)",
         required: true
       ]
@@ -589,12 +589,12 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The distance from the center to the circumference",
         required: true
       ],
       height: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The height of the cylinder",
         required: true
       ]
@@ -613,7 +613,7 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The distance from the center of the sphere to your edge",
         required: true
       ]
@@ -634,12 +634,12 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The radius of the capsule (cylinder and hemispherical caps)",
         required: true
       ],
       height: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The height of the cylindrical portion (between cap centres)",
         required: true
       ]
