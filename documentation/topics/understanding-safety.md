@@ -386,10 +386,14 @@ The disarm doesn't wait for the cancelled commands to stop. They are told to
 stop, and run their `terminate/2` and `result/1` while the disarm goes ahead,
 so a command can't hold the disarm up by blocking or by calling the runtime
 as it stops. One still running after the robot's `:cancel_timeout` (3
-seconds by default) is killed. Until then it
-may still be commanding actuators, so a custom disarm command's pre-disarm
-work can overlap with commands that are stopping, and so can a new arming if
-the robot is re-armed within that time.
+seconds by default) is killed. Until then it may still be commanding
+actuators, so a custom disarm command's pre-disarm work waits for it: a
+command started in the pre-disarm state (see below) starts only once every
+cancelled command has stopped. That covers pre-disarm work done through
+commands, which is the only way to do it. A disarm handler that drives
+actuators itself, rather than through such a command, is not held back and
+can overlap with commands that are stopping. So can a new arming, if the
+robot is re-armed before they have stopped.
 
 A command with an ordinary `cancel` option does wait for the commands it
 cancels to stop, but the runtime goes on answering meanwhile: only that
@@ -442,8 +446,17 @@ allows one command at a time unless you raise its `concurrency_limit`, so put
 the commands it runs in another one, such as `:motion`. A second disarm waits
 for the running one rather than starting another.
 
+`park` starts only once the commands the disarm cancelled have stopped, so it
+can't be overridden by a motion command's last position command. Its caller
+waits for that, for at most the robot's `:cancel_timeout`. If the robot is
+disarmed directly meanwhile, `park` is refused with
+`{:error, :safety_state_changed}`.
+
 `BB.Safety.disarm/2` waits for the disarm command for its `timeout` plus
-five seconds, or for 30 seconds if it has no timeout. A disarm command still
+five seconds, or for 30 seconds if it has no timeout. Pre-disarm work can
+spend up to the `:cancel_timeout` waiting for cancelled commands to stop
+before it starts, so leave room for that in a custom disarm command's
+`timeout`. A disarm command still
 running then is treated as failed (see below) and killed, so the next disarm
 starts it afresh.
 

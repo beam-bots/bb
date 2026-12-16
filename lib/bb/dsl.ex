@@ -1254,7 +1254,8 @@ defmodule BB.Dsl do
 
     The robot is in its pre-disarm state, named by `pre_disarm_state`, from
     when its disarm command starts until it ends. Only commands that
-    list it in `allowed_states` can run then.
+    list it in `allowed_states` can run then, and each starts only once the
+    commands the disarm cancelled have stopped.
     """,
     entities: [@state],
     schema: [

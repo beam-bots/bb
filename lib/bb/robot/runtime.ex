@@ -46,7 +46,8 @@ defmodule BB.Robot.Runtime do
   goes on answering meanwhile. A command the Runtime has dropped, for a
   `cancel` option or a disarm, is tracked until its process has gone, keeping
   its category slot while a `cancel` waits on it, and then gets a final
-  `:cancelled` `BB.Command.Event`.
+  `:cancelled` `BB.Command.Event`. A command started in the pre-disarm state
+  waits in the same way for every dropped command still stopping.
   """
 
   use GenServer
@@ -909,6 +910,7 @@ defmodule BB.Robot.Runtime do
     case check_state_allowed(command, state) do
       :ok ->
         {waiting_on, state} = stop_cancelled(command, state)
+        waiting_on = MapSet.union(waiting_on, awaited_by_pre_disarm_work(state))
         admit(command, goal, execution_id, from, waiting_on, state)
 
       {:error, _} = error ->
@@ -1197,6 +1199,17 @@ defmodule BB.Robot.Runtime do
 
     {stopping_in(state, categories), state}
   end
+
+  # The commands a disarm dropped can go on commanding actuators until they
+  # have stopped, and the robot is still armed, so pre-disarm work such as
+  # parking waits for every command still stopping, or the actuators would
+  # take commands from both.
+  defp awaited_by_pre_disarm_work(
+         %{operational_state: pre_disarm, pre_disarm_state: pre_disarm} = state
+       ),
+       do: MapSet.new(Map.keys(state.stopping_commands))
+
+  defp awaited_by_pre_disarm_work(_state), do: MapSet.new()
 
   defp stopping_in(state, categories) do
     for {ref, {_id, info, _holds_slot?}} <- state.stopping_commands,

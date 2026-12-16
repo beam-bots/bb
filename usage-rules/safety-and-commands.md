@@ -54,7 +54,11 @@ short-lived processes; call the generated function to start one, then
   custom disarm command runs pre-disarm work, such as a `park` command: allow
   `park` in that state. The disarm command takes a slot in its own category,
   so while that category allows one command at a time (the default), put
-  `park` in another. `:*` doesn't include the pre-disarm state, and
+  `park` in another. A command started in the pre-disarm state waits until
+  every command the disarm cancelled has stopped, so do pre-disarm motion
+  through such a command rather than driving actuators from the disarm
+  handler itself, which nothing holds back. `:*` doesn't include the
+  pre-disarm state, and
   no command can move the robot into or out of it. A disarm command that ends
   with the robot still armed - cancelled, killed, or claiming success -
   latches the robot in `:error`.
