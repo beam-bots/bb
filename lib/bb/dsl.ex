@@ -653,8 +653,12 @@ defmodule BB.Dsl do
 
     Collision checking reads STL files (binary or ASCII) only, and bounds the
     mesh by the axis-aligned box of its vertices in the mesh's own frame, so
-    the box turns with the link. A collision check raises
-    `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+    the box turns with the link. It resolves a relative `filename` against
+    the priv directory (`:code.priv_dir/1`) of the application that defines
+    the robot module, and uses an absolute one as it is. A collision check
+    raises `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
+    The URDF exporter writes `filename` exactly as declared.
     """,
     target: BB.Dsl.Mesh,
     identifier: {:auto, :unique_integer},
@@ -662,7 +666,8 @@ defmodule BB.Dsl do
     schema: [
       filename: [
         type: :string,
-        doc: "The path to the 3D model",
+        doc:
+          "The path to the 3D model. Collision checking resolves a relative path against the robot application's priv directory",
         required: true
       ],
       scale: [

@@ -7,8 +7,14 @@ defmodule BB.Error.Invalid.CollisionMesh do
   A collision mesh could not be loaded.
 
   Raised by collision checking when a `mesh` collision geometry's file is
-  missing, unreadable, not an STL, or has no vertices. `reason` is the error
+  missing, unreadable, not an STL, or has no vertices. `filename` is the
+  resolved path that was loaded and `reason` is the error
   `BB.Collision.Mesh.load_bounds/1` returned.
+
+  `reason` is `{:no_application, robot_module}` when the filename is relative
+  but the robot module doesn't belong to a loaded application, so there is
+  no priv directory to resolve it against; `filename` is then the filename
+  as declared.
   """
   use BB.Error, class: :invalid, fields: [:filename, :reason]
 
@@ -18,8 +24,14 @@ defmodule BB.Error.Invalid.CollisionMesh do
     def severity(_), do: :error
   end
 
+  def message(%{filename: filename, reason: {:no_application, robot_module}}) do
+    "Could not resolve collision mesh #{inspect(filename)}: relative mesh filenames are " <>
+      "resolved against the priv directory of the robot's application, and " <>
+      "#{inspect(robot_module)} doesn't belong to a loaded application. " <>
+      "Use an absolute filename."
+  end
+
   def message(%{filename: filename, reason: reason}) do
-    "Could not load collision mesh #{inspect(filename)} " <>
-      "(resolved to #{Path.expand(filename)}): #{inspect(reason)}"
+    "Could not load collision mesh #{inspect(filename)}: #{inspect(reason)}"
   end
 end

@@ -53,6 +53,9 @@ defmodule BB.Collision.BroadPhase do
     axis-aligned box of its vertices in its own frame, scaled and then
     transformed with it
 
+  A mesh's `filename` is loaded as given, so a relative one is read from the
+  working directory; `BB.Collision` resolves a robot's relative mesh
+  filenames against its application's priv directory before calling this.
   Raises `BB.Error.Invalid.CollisionMesh` if a mesh's file can't be loaded.
 
   ## Examples

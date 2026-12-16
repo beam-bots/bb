@@ -345,7 +345,9 @@ Invalid command definition.
 ### CollisionMesh
 
 A collision mesh could not be loaded: its file is missing, unreadable, not
-an STL, or has no vertices. Raised by `BB.Collision` checks and
+an STL, or has no vertices, or its filename is relative and the robot module
+doesn't belong to a loaded application whose priv directory it could be
+resolved against. Raised by `BB.Collision` checks and
 `BB.Collision.Mesh.load_bounds!/1`.
 
 **Module:** `BB.Error.Invalid.CollisionMesh`
@@ -354,8 +356,8 @@ an STL, or has no vertices. Raised by `BB.Collision` checks and
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `filename` | `String.t` | Path that was loaded |
-| `reason` | `term` | Error from `BB.Collision.Mesh.load_bounds/1` |
+| `filename` | `String.t` | Resolved path that was loaded |
+| `reason` | `term` | Error from `BB.Collision.Mesh.load_bounds/1`, or `{:no_application, robot_module}` |
 
 **Severity:** `:error`
 

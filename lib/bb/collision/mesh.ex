@@ -17,7 +17,10 @@ defmodule BB.Collision.Mesh do
 
   `load_bounds/1` returns an error tuple when a file can't be loaded;
   `load_bounds!/1`, which collision checking uses, raises
-  `BB.Error.Invalid.CollisionMesh`.
+  `BB.Error.Invalid.CollisionMesh`. Both take the path as given, so a
+  relative one is read from the working directory. `BB.Collision` first
+  resolves a robot's relative mesh filenames against its application's priv
+  directory with `resolve_path!/2`.
 
   ## Usage
 
@@ -75,6 +78,41 @@ defmodule BB.Collision.Mesh do
     case load_bounds(path) do
       {:ok, bounds} -> bounds
       {:error, reason} -> raise CollisionMesh, filename: path, reason: reason
+    end
+  end
+
+  @doc """
+  Resolve a robot's mesh filename to the path collision checking loads.
+
+  A relative filename is resolved against the priv directory
+  (`:code.priv_dir/1`) of the application that defines `robot_module`, so
+  it finds the same file under `mix`, in a release and on a Nerves device.
+  An absolute filename is returned unchanged.
+
+  Raises `BB.Error.Invalid.CollisionMesh` if the filename is relative and
+  `robot_module` doesn't belong to a loaded application.
+  """
+  @spec resolve_path!(String.t(), module()) :: String.t()
+  def resolve_path!(filename, robot_module) do
+    case Path.type(filename) do
+      :absolute -> filename
+      _relative -> Path.expand(filename, priv_dir!(filename, robot_module))
+    end
+  end
+
+  defp priv_dir!(filename, robot_module) do
+    case robot_module |> Application.get_application() |> priv_dir() do
+      {:ok, dir} -> dir
+      :error -> raise CollisionMesh, filename: filename, reason: {:no_application, robot_module}
+    end
+  end
+
+  defp priv_dir(nil), do: :error
+
+  defp priv_dir(app) do
+    case :code.priv_dir(app) do
+      {:error, :bad_name} -> :error
+      dir -> {:ok, List.to_string(dir)}
     end
   end
 

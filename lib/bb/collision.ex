@@ -43,7 +43,11 @@ defmodule BB.Collision do
     cylinder by its radius at each end.
   - `mesh` - the axis-aligned box of its vertices in the mesh's own frame,
     scaled, and oriented with the link, so it rotates as the link does.
-    Triangle-level checks are not supported. If a mesh's file can't be
+    Only STL files (binary or ASCII) are read, and triangle-level checks
+    are not supported. A relative `filename` is resolved against the priv
+    directory (`:code.priv_dir/1`) of the application that defines the
+    robot module, so ship collision meshes in your application's `priv`;
+    an absolute one is used as it is. If a mesh's file can't be
     loaded, the check raises `BB.Error.Invalid.CollisionMesh` rather than
     guess at its shape, so a caller that moves on a clear result moves
     nothing.
@@ -137,11 +141,7 @@ defmodule BB.Collision do
     # Build adjacency set (pairs of links that should not be checked)
     adjacent = build_adjacency_set(robot)
 
-    # Get all links with collision geometry
-    links_with_collisions =
-      robot.links
-      |> Map.values()
-      |> Enum.filter(fn link -> link.collisions != [] end)
+    links_with_collisions = links_with_collisions(robot)
 
     # Compute AABBs for all collision geometries
     link_aabbs = compute_link_aabbs(links_with_collisions, transforms, margin)
@@ -197,10 +197,7 @@ defmodule BB.Collision do
 
     transforms = Kinematics.all_link_transforms(robot, positions)
 
-    links_with_collisions =
-      robot.links
-      |> Map.values()
-      |> Enum.filter(fn link -> link.collisions != [] end)
+    links_with_collisions = links_with_collisions(robot)
 
     link_aabbs = compute_link_aabbs(links_with_collisions, transforms, margin)
 
@@ -291,6 +288,19 @@ defmodule BB.Collision do
   # ============================================================================
   # Private - Link Pair Checking
   # ============================================================================
+
+  defp links_with_collisions(%Robot{name: robot_module, links: links}) do
+    for link <- Map.values(links), link.collisions != [] do
+      %{link | collisions: Enum.map(link.collisions, &resolve_mesh_path(&1, robot_module))}
+    end
+  end
+
+  defp resolve_mesh_path(%{geometry: {:mesh, mesh}} = collision, robot_module) do
+    filename = Mesh.resolve_path!(mesh.filename, robot_module)
+    %{collision | geometry: {:mesh, %{mesh | filename: filename}}}
+  end
+
+  defp resolve_mesh_path(collision, _robot_module), do: collision
 
   defp generate_collision_pairs(links, adjacent) do
     for link_a <- links,

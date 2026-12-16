@@ -254,6 +254,16 @@ defmodule BB.CollisionTest do
       %{robot: CollisionMeshRobot.robot(), positions: %{}}
     end
 
+    test "resolves a relative filename against the robot application's priv directory", %{
+      robot: robot
+    } do
+      %{collisions: [%{geometry: {:mesh, %{filename: filename}}}]} = robot.links.cube
+
+      assert Path.type(filename) == :relative
+      refute File.exists?(filename)
+      assert File.exists?(Path.expand(filename, to_string(:code.priv_dir(:bb))))
+    end
+
     test "is bounded by the mesh's box, not its bounding sphere", %{
       robot: robot,
       positions: positions
@@ -286,8 +296,11 @@ defmodule BB.CollisionTest do
       error =
         assert_raise CollisionMesh, fn -> Collision.detect_collisions(robot, %{}, obstacles) end
 
-      assert error.filename =~ "does_not_exist.stl"
+      assert error.filename ==
+               Path.join(to_string(:code.priv_dir(:bb)), "meshes/does_not_exist.stl")
+
       assert error.reason == {:file_stat_error, :enoent}
+      assert Exception.message(error) =~ error.filename
 
       assert_raise CollisionMesh, fn -> Collision.collides_with?(robot, %{}, obstacles) end
       assert_raise CollisionMesh, fn -> Collision.detect_self_collisions(robot, %{}) end

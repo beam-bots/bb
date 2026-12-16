@@ -107,20 +107,29 @@ defmodule BB.ExampleRobots do
     `test/fixtures/cube.stl`.
 
     Structure:
-    - cube (mesh at the link origin)
+    - cube (mesh at the link origin, by a path relative to `bb`'s priv directory)
       - mount (fixed, 5 m along X)
-        - turned_cube (mesh turned 90 degrees about Z)
+        - turned_cube (mesh turned 90 degrees about Z, by an absolute path)
     """
     use BB
     import BB.Unit
 
     @cube_stl Path.expand("../fixtures/cube.stl", __DIR__)
 
+    # Relative mesh filenames resolve against the robot application's priv
+    # directory, and `bb` ships no fixtures there, so reach the fixture by
+    # climbing out of it.
+    @cube_stl_from_priv Path.relative_to(
+                          @cube_stl,
+                          Path.join(Mix.Project.app_path(), "priv"),
+                          force: true
+                        )
+
     topology do
       link :cube do
         collision do
           mesh do
-            filename(@cube_stl)
+            filename(@cube_stl_from_priv)
           end
         end
 
@@ -149,7 +158,8 @@ defmodule BB.ExampleRobots do
 
   defmodule MissingCollisionMeshRobot do
     @moduledoc """
-    A single link whose collision mesh file doesn't exist.
+    A single link whose collision mesh file, relative to `bb`'s priv
+    directory, doesn't exist.
     """
     use BB
 
@@ -157,7 +167,7 @@ defmodule BB.ExampleRobots do
       link :base do
         collision do
           mesh do
-            filename(Path.expand("../fixtures/does_not_exist.stl", __DIR__))
+            filename("meshes/does_not_exist.stl")
           end
         end
       end

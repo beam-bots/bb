@@ -82,6 +82,31 @@ defmodule BB.Collision.MeshTest do
     end
   end
 
+  describe "resolve_path!/2" do
+    test "resolves a relative filename against the robot application's priv directory" do
+      assert Mesh.resolve_path!("meshes/arm.stl", BB.ExampleRobots.CollisionTestArm) ==
+               Path.join(to_string(:code.priv_dir(:bb)), "meshes/arm.stl")
+    end
+
+    test "returns an absolute filename unchanged" do
+      assert Mesh.resolve_path!("/srv/meshes/arm.stl", BB.ExampleRobots.CollisionTestArm) ==
+               "/srv/meshes/arm.stl"
+    end
+
+    test "raises when a relative filename's robot module belongs to no application" do
+      error =
+        assert_raise BB.Error.Invalid.CollisionMesh, ~r/Use an absolute filename/, fn ->
+          Mesh.resolve_path!("meshes/arm.stl", __MODULE__)
+        end
+
+      assert %{filename: "meshes/arm.stl", reason: {:no_application, __MODULE__}} = error
+    end
+
+    test "returns an absolute filename unchanged when the robot module belongs to no application" do
+      assert Mesh.resolve_path!("/srv/meshes/arm.stl", __MODULE__) == "/srv/meshes/arm.stl"
+    end
+  end
+
   describe "compute_bounds/1" do
     test "computes AABB from vertices" do
       vertices = [
