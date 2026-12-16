@@ -67,9 +67,11 @@ A change is more than a stored value — it propagates two ways:
   `options_schema/0` is refused the same way. The runtime publishes
   `BB.Parameter.Rejected` on `[:param_rejected | path]` and puts the parameter
   back to the value the component kept; `set/3` has already returned `:ok` by
-  then. `init/1` can refuse the values it starts with too, and starts again on
-  the parameters' declared defaults, so give a parameter that limits the
-  hardware a conservative default. Never refuse a change that makes the
+  then. `init/1` can refuse the values it starts with too, on any start
+  including a restart while armed, and starts again on the parameters'
+  declared defaults. That changes the parameter for every component taking
+  it, so give a parameter that limits the hardware a conservative default.
+  Transmission parameters are reported but never put back. Never refuse a change that makes the
   hardware safer (a lower limit) - stop with `{:stop, reason}` instead.
 
   ```elixir

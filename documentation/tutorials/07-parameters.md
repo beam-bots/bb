@@ -339,9 +339,13 @@ A component started on a value it can't use - a stored one, say, written for
 different hardware - refuses it from `init/1` with `{:error, reason}`. Its
 parameters go back to their declared defaults and it starts on those. If it
 refuses the defaults too, it stops, as any component failing to start does.
+That happens whenever the component starts, including when its supervisor
+restarts it while the robot is armed. A parameter going back to its default
+goes back for every component that takes it, not just the one that refused.
 The defaults may be less conservative than the stored values - a higher speed
 limit, say - so give a parameter that limits the hardware a conservative
-default.
+default. A sensor's or actuator's transmission parameters are never put back,
+because the other components on the joint depend on them.
 
 Refusing keeps the old value in force, so a driver should never refuse a
 change that makes the hardware safer, such as a lower speed or effort limit.
