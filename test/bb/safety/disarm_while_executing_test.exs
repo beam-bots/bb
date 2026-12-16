@@ -856,6 +856,8 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     end
 
     test "is given up on, killed, and the robot latched in :error with its hardware disarmed" do
+      BB.subscribe(HangingRobot, [:command, :disarm])
+
       capture_log(fn ->
         assert {:error, {:disarm_command_failed, {:command_failed, :timeout}}} =
                  BB.Safety.disarm(HangingRobot)
@@ -864,9 +866,14 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert_receive {:hardware_disarmed, _}
       assert BB.Safety.state(HangingRobot) == :error
 
-      assert_received {:disarm_hanging, command}
-      ref = Process.monitor(command)
-      assert_receive {:DOWN, ^ref, :process, ^command, _}
+      assert_received {:disarm_hanging, _command}
+
+      # The runtime frees the command's slot once it has seen the command go,
+      # which can be after this process has seen it go.
+      assert_receive {:bb, [:command, :disarm, _execution_id],
+                      %Message{
+                        payload: %Event{status: :failed, data: %{reason: {:crashed, :killed}}}
+                      }}
 
       assert :ok = BB.Safety.force_disarm(HangingRobot)
       assert :ok = BB.Safety.arm(HangingRobot)
