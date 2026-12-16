@@ -71,6 +71,12 @@ defmodule BB.LoopTest do
       end
     end
 
+    test "rejects a label that is not an atom" do
+      assert_raise FunctionClauseError, fn ->
+        Loop.new(@bb, clock: :external, label: "capture")
+      end
+    end
+
     test "an external clock has no period" do
       loop = external_loop()
 
@@ -407,7 +413,8 @@ defmodule BB.LoopTest do
       assert metadata == %{
                robot: BB.LoopTest.Robot,
                path: [:base_link, :test_loop],
-               clock: {:rate, @rate_hz / 1}
+               clock: {:rate, @rate_hz / 1},
+               label: nil
              }
     end
 
@@ -427,6 +434,25 @@ defmodule BB.LoopTest do
 
       assert measurements == %{dt: 0.002, skipped: 0, deadline_error: 0}
       assert metadata.clock == :external
+    end
+
+    test "includes the loop's label in the metadata" do
+      loop = Loop.new(@bb, clock: :external, label: :capture)
+      {nil, 0, loop} = Loop.observe(loop, 1_000_000)
+      {_dt, 0, _loop} = Loop.observe(loop, 3_000_000)
+
+      assert_receive {:telemetry, [:bb, :loop, :tick], _measurements, %{label: :capture}}
+    end
+
+    test "tells apart loops under the same path" do
+      for label <- [:capture, :publish] do
+        loop = Loop.new(@bb, clock: :external, label: label)
+        {nil, 0, loop} = Loop.observe(loop, 1_000_000)
+        {_dt, 0, _loop} = Loop.observe(loop, 3_000_000)
+      end
+
+      assert_receive {:telemetry, [:bb, :loop, :tick], _, %{path: path, label: :capture}}
+      assert_receive {:telemetry, [:bb, :loop, :tick], _, %{path: ^path, label: :publish}}
     end
   end
 

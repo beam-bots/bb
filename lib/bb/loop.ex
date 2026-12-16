@@ -124,12 +124,16 @@ defmodule BB.Loop do
   Each tick with a valid `dt` emits `[:bb, :loop, :tick]`:
 
   - Measurements: `%{dt: float_seconds, skipped: integer, deadline_error: integer_ns}`
-  - Metadata: `%{robot: module, path: [atom], clock: {:rate, float} | :external}`
+  - Metadata: `%{robot: module, path: [atom], clock: {:rate, float} | :external, label: atom | nil}`
 
   `:deadline_error` is how late the tick was against its scheduled deadline. It
   and `:skipped` are always `0` for externally-clocked loops, which have no
   deadline of their own. No event is emitted when `dt` is `nil`, since there is
   no interval to report.
+
+  `:label` is whatever was given to `new/2`, or `nil`. Set it when a component
+  runs more than one loop, or when several processes run loops under the same
+  path, so that their events can be told apart.
 
   ## What this does not cover
 
@@ -159,6 +163,7 @@ defmodule BB.Loop do
           deadline_ns: integer(),
           last_ns: integer() | nil,
           tick_ref: reference() | nil,
+          label: atom() | nil,
           ticks: non_neg_integer(),
           skipped: non_neg_integer()
         }
@@ -171,6 +176,7 @@ defmodule BB.Loop do
     :deadline_ns,
     :last_ns,
     :tick_ref,
+    :label,
     ticks: 0,
     skipped: 0
   ]
@@ -189,6 +195,8 @@ defmodule BB.Loop do
   - `:clock` (required) - `{:rate, hertz}` or `:external`. A rate may be given
     as a `Localize.Unit` in any frequency unit (`~u(100 hertz)`) or as a plain
     positive number of hertz.
+  - `:label` - an atom added to the loop's telemetry metadata, to tell apart
+    loops that share a path. Defaults to `nil`.
 
   Building a loop does not start it; call `arm/1` once the component is ready to
   receive ticks.
@@ -198,6 +206,11 @@ defmodule BB.Loop do
       BB.Loop.new(bb, clock: {:rate, ~u(100 hertz)})
       BB.Loop.new(bb, clock: {:rate, 100})
       BB.Loop.new(bb, clock: :external)
+
+  Two loops in one component, distinguished in telemetry:
+
+      BB.Loop.new(bb, clock: {:rate, ~u(30 hertz)}, label: :capture)
+      BB.Loop.new(bb, clock: {:rate, ~u(1 hertz)}, label: :publish)
   """
   @spec new(bb(), keyword()) :: t()
   def new(%{robot: _, path: _} = bb, opts) do
@@ -207,7 +220,8 @@ defmodule BB.Loop do
       bb: bb,
       clock: normalise_clock(clock),
       period_ns: period_ns(clock),
-      deadline_ns: System.monotonic_time(:nanosecond)
+      deadline_ns: System.monotonic_time(:nanosecond),
+      label: label(Keyword.get(opts, :label))
     }
   end
 
@@ -356,9 +370,11 @@ defmodule BB.Loop do
     :telemetry.execute(
       [:bb, :loop, :tick],
       %{dt: dt, skipped: skipped, deadline_error: deadline_error},
-      %{robot: loop.bb.robot, path: loop.bb.path, clock: loop.clock}
+      %{robot: loop.bb.robot, path: loop.bb.path, clock: loop.clock, label: loop.label}
     )
   end
+
+  defp label(label) when is_atom(label), do: label
 
   defp normalise_clock(:external), do: :external
   defp normalise_clock({:rate, rate}), do: {:rate, hertz(rate)}
