@@ -237,7 +237,10 @@ and every call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`.
   `{:error, :safety_state_changed}`, and `handle_command/3` never runs. A
   command waiting to start, behind a `cancel` or as pre-disarm work, is also
   refused with `BB.Error.State.Preempted` if a disarm arrives or another
-  command cancels its category. Treat both as errors.
+  command cancels its category. Treat both as errors. A disarm command
+  refused this way through `BB.Safety.disarm/2` is followed by a direct
+  disarm; one you start yourself, such as with `MyRobot.disarm()`, only
+  returns the error, so disarm through `BB.Safety.disarm/2`.
 - **Pre-disarm work can start later.** It waits, for up to one
   `:cancel_timeout`, for the commands the disarm dropped to stop. A custom
   disarm command with a tight `timeout` may need more room. Do pre-disarm
@@ -269,12 +272,15 @@ it had:
   default is written to the store, and the component starts on it.
   `init/1` may also return `{:error, reason}` to refuse its stored values;
   then every parameter behind its options goes back to its default, and
-  `init/1` is called once more. Parameters behind a joint's transmission
-  are reported but never put back. If the defaults are refused too, or
-  nothing had a different default to go back to, the component stops as
-  before. This happens on every start, not only the robot's: a component
-  its supervisor restarts, which can happen while the robot is armed, falls
-  back in the same way.
+  `init/1` is called once more. A parameter the robot's topology reads - one
+  behind a joint's origin, axis, limits or dynamics, or a sensor's or
+  actuator's transmission - is reported but never put back, whichever
+  component refused it, including a controller, estimator, command or
+  sensor taking it as an option. If no parameter could be put back, as when
+  the stored value that fails the schema is one the topology reads, or the
+  defaults are refused too, the component stops as before. This happens on
+  every start, not only the robot's: a component its supervisor restarts,
+  which can happen while the robot is armed, falls back in the same way.
 - The server logs a warning, emits `[:bb, :parameter, :rejected]` telemetry,
   and the runtime publishes `BB.Parameter.Rejected` on
   `[:param_rejected | path]`, then puts the parameter back to the value the
@@ -299,12 +305,13 @@ don't constrain a limit in the schema in a way that rejects a safer value.
 Going back to the defaults at start-up isn't local to the component. The
 store holds one value per parameter, so every other component that takes a
 parameter put back is changed to the default too, through its
-`handle_options/2`, armed or not. And it can loosen a limit: if an operator
-stored a speed or effort limit below its default, and the component's
-`init/1` refuses some other stored value, it starts on the higher default,
-the store is changed to say so, and so is every component sharing that
-limit. Check that every parameter which limits the hardware has a
-conservative default.
+`handle_options/2`, armed or not. And it can loosen a limit a component
+takes as an option, though never one the topology reads, such as a joint's
+`limit`: if an operator stored such a speed or effort limit below its
+default, and the component's `init/1` refuses some other stored value, it
+starts on the higher default, the store is changed to say so, and so is
+every component sharing that limit. Check that every parameter which
+limits the hardware has a conservative default.
 
 ### Smaller changes
 
