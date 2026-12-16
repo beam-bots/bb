@@ -71,8 +71,9 @@ A change is more than a stored value — it propagates two ways:
   including a restart while armed, and starts again on the parameters'
   declared defaults. That changes the parameter for every component taking
   it, so give a parameter that limits the hardware a conservative default.
-  Transmission parameters are reported but never put back. Never refuse a change that makes the
-  hardware safer (a lower limit) - stop with `{:stop, reason}` instead.
+  Parameters the topology reads (joint limits, origins, transmissions) are reported but never put
+  back, whichever component refused them. Never refuse a change that makes the hardware safer (a
+  lower limit) - stop with `{:stop, reason}` instead.
 
   ```elixir
   def handle_options(new_opts, state) do

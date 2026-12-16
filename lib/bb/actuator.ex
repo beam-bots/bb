@@ -269,10 +269,10 @@ defmodule BB.Actuator do
   resolved from, before touching any hardware. The refusal is reported as one
   from `c:handle_options/2` is, every option taken from a parameter is put
   back to the parameter's declared default, and `init/1` is called once more
-  with the defaults. Parameters behind the joint's transmission are reported
-  too but never put back, because the other components on the joint use
-  them. The actuator stops if the defaults are refused too, or if none of its
-  options' parameters had a different default to go back to. This happens on
+  with the defaults. Parameters the robot's topology reads - the joint's
+  transmission or limits, say - are reported too but never put back, because
+  every other component depends on them. The actuator stops if the defaults
+  are refused too, or if no parameter could be put back. This happens on
   every start, including a restart while the robot is armed. Return
   `{:stop, reason}` for anything else, such as hardware that can't be
   reached. See "Refusing a value" in `BB.Parameter`.

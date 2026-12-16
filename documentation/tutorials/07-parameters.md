@@ -344,8 +344,9 @@ restarts it while the robot is armed. A parameter going back to its default
 goes back for every component that takes it, not just the one that refused.
 The defaults may be less conservative than the stored values - a higher speed
 limit, say - so give a parameter that limits the hardware a conservative
-default. A sensor's or actuator's transmission parameters are never put back,
-because the other components on the joint depend on them.
+default. A parameter the robot's topology reads - a joint's limits, say, or a
+transmission - is never put back, whichever component refused it, because
+every other component depends on it.
 
 Refusing keeps the old value in force, so a driver should never refuse a
 change that makes the hardware safer, such as a lower speed or effort limit.

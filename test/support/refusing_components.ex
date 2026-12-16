@@ -7,9 +7,11 @@ defmodule BB.Test.Refusing do
 
   # Test doubles for each component behaviour that refuse parameter values.
   #
-  # Options, all static except `speed` and `gain`:
+  # Options, all static except `speed`, `gain` and `reduction`:
   #
   #   * `speed`, `gain` - the values under test
+  #   * `reduction` - carried but never checked, so a component off a joint
+  #     can take a joint transmission's parameter
   #   * `refuse` - `speed` values `handle_options/2` and `init/1` refuse
   #   * `stop_on` - `speed` values `handle_options/2` stops on, as
   #     `bb_sensor_bmi323` does to restart with new options
@@ -25,6 +27,7 @@ defmodule BB.Test.Refusing do
   @schema [
     speed: [type: :integer, required: true],
     gain: [type: :pos_integer, default: 1],
+    reduction: [type: :float],
     refuse: [type: {:list, :integer}, default: []],
     stop_on: [type: {:list, :integer}, default: []],
     refuse_profile_change: [type: :boolean, default: false],

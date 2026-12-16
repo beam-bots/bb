@@ -38,7 +38,7 @@ defmodule BB.Server.ParamResolution do
       # `start/2` substitutes the values into the options, validates them and
       # calls the component's `init/1`, returning `{:error, reason}` on a
       # refusal. A sensor or actuator merges its transmission's raw values in
-      # too, and passes their paths as `held` so they are never put back.
+      # too.
       ParamResolution.init_with_fallback(
         robot_module,
         path,
@@ -195,10 +195,10 @@ defmodule BB.Server.ParamResolution do
   returned `{:error, reason}`, or the options failed its `options_schema/0`.
 
   The refused parameters are reported, and each one whose declared default
-  differs from its value is put back to that default, unless it is in
-  `held`. `attempt` is then called once more with those defaults. If no
-  parameter could be put back, or the defaults are refused too, the server
-  stops with the reason.
+  differs from its value is put back to that default, unless the robot's
+  topology reads it. `attempt` is then called once more with those defaults.
+  If no parameter could be put back, or the defaults are refused too, the
+  server stops with the reason.
 
   When `init/1` refuses, every parameter in `values` is taken to be refused,
   transmission parameters included. When `options_schema/0` fails, only the
@@ -206,41 +206,26 @@ defmodule BB.Server.ParamResolution do
   parameter sets is a configuration error, so the server stops with it
   straight away and leaves every parameter's value alone.
 
-  A sensor or actuator passes its joint's transmission parameters in `held`.
-  They are reported with the rest but never put back: a server can restart
-  while the robot is armed, and the transmission maps joint positions to
-  motor positions for every component on the joint, so putting it back would
-  move what the other components drive or measure without them refusing
-  anything.
+  The parameters the topology reads - those behind a joint's origin, axis,
+  limits or dynamics, or a sensor's or actuator's transmission - are reported
+  with the rest but never put back, whichever component refuses them. A
+  server can restart while the robot is armed, and those parameters shape
+  the robot for every component, so putting one back would move what the
+  others drive or measure, or the limits they are held to, without them
+  refusing anything.
   """
   @spec init_with_fallback(
           module() | RobotState.t(),
           [atom()] | module(),
           subscriptions(),
           values(),
-          (values() -> result),
-          held :: [[atom()]]
+          (values() -> result)
         ) :: result | {:stop, term()}
         when result: term()
-  def init_with_fallback(
-        robot_module_or_state,
-        component,
-        subscriptions,
-        values,
-        attempt,
-        held \\ []
-      ) do
+  def init_with_fallback(robot_module_or_state, component, subscriptions, values, attempt) do
     case attempt.(values) do
       {:error, reason} ->
-        fall_back(
-          robot_module_or_state,
-          component,
-          subscriptions,
-          values,
-          held,
-          reason,
-          attempt
-        )
+        fall_back(robot_module_or_state, component, subscriptions, values, reason, attempt)
 
       result ->
         result
@@ -282,24 +267,14 @@ defmodule BB.Server.ParamResolution do
     report(robot_module_or_state, component, changed.path, value, revert(changed, kept), reason)
   end
 
-  defp fall_back(
-         robot_module_or_state,
-         component,
-         subscriptions,
-         values,
-         held,
-         reason,
-         attempt
-       ) do
+  defp fall_back(robot_module_or_state, component, subscriptions, values, reason, attempt) do
     {_robot_module, robot_state} = normalise_robot_arg(robot_module_or_state)
     refused = refused_values(reason, subscriptions, values)
 
     defaults =
-      refused
-      |> Map.new(fn {param_path, value} ->
+      Map.new(refused, fn {param_path, value} ->
         {param_path, default_or(robot_state, param_path, value)}
       end)
-      |> Map.merge(Map.take(refused, held))
 
     for {param_path, value} <- refused do
       revert = revert_to_default(value, Map.fetch!(defaults, param_path))
@@ -323,6 +298,10 @@ defmodule BB.Server.ParamResolution do
   end
 
   defp refused_values(_reason, _subscriptions, values), do: values
+
+  defp default_or(%RobotState{robot: %{param_subscriptions: topology}}, param_path, value)
+       when is_map_key(topology, param_path),
+       do: value
 
   defp default_or(robot_state, param_path, value) do
     case RobotState.get_parameter_default(robot_state, param_path) do

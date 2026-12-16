@@ -132,12 +132,15 @@ defmodule BB.Parameter do
   failed on, and a failure on an option no parameter sets stops the component
   straight away, leaving every parameter's value as it was.
 
-  The parameters behind a sensor's or actuator's joint transmission are
-  reported with the rest but never put back. The transmission maps joint
-  positions to motor positions for every component on the joint, so putting
-  it back would move what the others drive or measure, armed or not. A
-  component that refuses because of its transmission therefore stops once
-  the defaults of its options are refused too.
+  The parameters the robot's topology reads - those behind a joint's origin,
+  axis, limits or dynamics, or a sensor's or actuator's transmission - are
+  reported with the rest but never put back, whichever component refuses
+  them: one taking a transmission parameter as an option is held to this
+  just as the sensor or actuator with the transmission is. They shape the
+  robot for every component, so putting one back would move what the others
+  drive or measure, or the limits they are held to, armed or not. A component
+  that refuses because of one of them therefore stops once the defaults of
+  its other parameters are refused too.
 
   Going back to the defaults is not local to the component. The store holds
   one value per parameter, so every other component taking a parameter that

@@ -161,8 +161,7 @@ defmodule BB.Actuator.Server do
       bb.path,
       param_subscriptions,
       Map.merge(transmission_values, param_values),
-      &start(base, &1),
-      Map.keys(transmission_values)
+      &start(base, &1)
     )
   end
 
