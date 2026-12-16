@@ -131,11 +131,13 @@ defmodule BB.Sensor do
 
   Return `{:error, reason}` to refuse the parameter values the options were
   resolved from, before touching any hardware. The refusal is reported as one
-  from `c:handle_options/2` is, every parameter the sensor takes - through an
-  option or its joint's transmission - is put back to its declared default,
-  and `init/1` is called once more with the options and `:sensor_profile`
-  those defaults give. The sensor stops if the defaults are refused too, or if
-  none of its parameters had a different default to go back to. Return
+  from `c:handle_options/2` is, every option taken from a parameter is put
+  back to the parameter's declared default, and `init/1` is called once more
+  with the defaults. Parameters behind the joint's transmission are reported
+  too but never put back, because the other components on the joint use
+  them. The sensor stops if the defaults are refused too, or if none of its
+  options' parameters had a different default to go back to. This happens on
+  every start, including a restart while the robot is armed. Return
   `{:stop, reason}` for anything else, such as hardware that can't be
   reached. See "Refusing a value" in `BB.Parameter`.
 

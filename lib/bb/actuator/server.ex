@@ -149,6 +149,7 @@ defmodule BB.Actuator.Server do
       command_topic: command_topic,
       transmission: transmission,
       transmission_subscriptions: transmission_subscriptions,
+      transmission_values: transmission_values,
       joint: joint,
       joint_name: joint_name,
       actuator_name: actuator_name,
@@ -160,7 +161,8 @@ defmodule BB.Actuator.Server do
       bb.path,
       param_subscriptions,
       Map.merge(transmission_values, param_values),
-      &start(base, &1)
+      &start(base, &1),
+      Map.keys(transmission_values)
     )
   end
 
@@ -475,22 +477,11 @@ defmodule BB.Actuator.Server do
 
   defp start(base, values) do
     param_values = Map.take(values, Map.keys(base.param_subscriptions))
-    transmission_values = Map.take(values, Map.values(base.transmission_subscriptions))
-
-    transmission =
-      TransmissionResolver.put_values(
-        base.transmission,
-        base.transmission_subscriptions,
-        transmission_values,
-        base.bb.robot,
-        :actuator,
-        base.actuator_name
-      )
 
     resolved_opts =
       base.raw_opts
       |> ParamResolution.substitute(param_values)
-      |> Keyword.put(:motor_profile, MotorProfile.from_joint(base.joint, transmission))
+      |> Keyword.put(:motor_profile, MotorProfile.from_joint(base.joint, base.transmission))
 
     with {:ok, resolved_opts} <-
            OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
@@ -506,8 +497,6 @@ defmodule BB.Actuator.Server do
         base
         | resolved_opts: resolved_opts,
           param_values: param_values,
-          transmission: transmission,
-          transmission_values: transmission_values,
           command_payloads: command_payloads
       }
 

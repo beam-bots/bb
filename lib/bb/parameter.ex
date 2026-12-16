@@ -116,7 +116,9 @@ defmodule BB.Parameter do
 
   A component can also be started on a value it can't use - one persisted by
   the parameter store, set while it wasn't running, or written for different
-  hardware. Its `init/1` refuses by returning `{:error, reason}`, and a value
+  hardware. This applies to every start, not just the robot's: a component
+  its supervisor restarts, which can happen while the robot is armed, falls
+  back in the same way. Its `init/1` refuses by returning `{:error, reason}`, and a value
   failing its `options_schema/0` is refused the same way. Each refused
   parameter is reported as above, every one whose declared default differs
   from its value is put back to that default (persisted, and published with
@@ -125,13 +127,22 @@ defmodule BB.Parameter do
   different default to go back to, the component stops as it would have
   before, and its supervisor restarts it or gives up.
 
-  A refusal from `init/1` covers every parameter the component takes,
-  including those behind a sensor's or actuator's joint transmission. A
+  A refusal from `init/1` covers every parameter the component takes. A
   failed `options_schema/0` covers only the parameter behind the option it
   failed on, and a failure on an option no parameter sets stops the component
   straight away, leaving every parameter's value as it was.
 
-  Going back to the defaults can loosen a limit. If an operator stored a
+  The parameters behind a sensor's or actuator's joint transmission are
+  reported with the rest but never put back. The transmission maps joint
+  positions to motor positions for every component on the joint, so putting
+  it back would move what the others drive or measure, armed or not. A
+  component that refuses because of its transmission therefore stops once
+  the defaults of its options are refused too.
+
+  Going back to the defaults is not local to the component. The store holds
+  one value per parameter, so every other component taking a parameter that
+  is put back is changed to the default too, through its
+  `handle_options/2`. And it can loosen a limit: if an operator stored a
   speed or effort limit below its declared default, and `init/1` refuses
   because of some other parameter, the component starts on the higher
   default and the store is changed to say so. Declare a parameter that limits

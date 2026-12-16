@@ -94,6 +94,7 @@ defmodule BB.Sensor.Server do
       param_subscriptions: param_subscriptions,
       transmission: transmission,
       transmission_subscriptions: transmission_subscriptions,
+      transmission_values: transmission_values,
       sensor_name: sensor_name,
       joint_name: joint_name,
       bb: bb
@@ -104,7 +105,8 @@ defmodule BB.Sensor.Server do
       bb.path,
       param_subscriptions,
       Map.merge(transmission_values, param_values),
-      &start(base, &1)
+      &start(base, &1),
+      Map.keys(transmission_values)
     )
   end
 
@@ -221,35 +223,18 @@ defmodule BB.Sensor.Server do
 
   defp start(base, values) do
     param_values = Map.take(values, Map.keys(base.param_subscriptions))
-    transmission_values = Map.take(values, Map.values(base.transmission_subscriptions))
-
-    transmission =
-      TransmissionResolver.put_values(
-        base.transmission,
-        base.transmission_subscriptions,
-        transmission_values,
-        base.bb.robot,
-        :sensor,
-        base.sensor_name
-      )
 
     resolved_opts =
       base.raw_opts
       |> ParamResolution.substitute(param_values)
       |> Keyword.put(:sensor_profile, %SensorProfile{
         joint_name: base.joint_name,
-        transmission: transmission
+        transmission: base.transmission
       })
 
     with {:ok, resolved_opts} <-
            OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
-      state = %{
-        base
-        | resolved_opts: resolved_opts,
-          param_values: param_values,
-          transmission: transmission,
-          transmission_values: transmission_values
-      }
+      state = %{base | resolved_opts: resolved_opts, param_values: param_values}
 
       case base.callback_module.init(resolved_opts) do
         {:ok, user_state} ->

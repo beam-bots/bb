@@ -120,6 +120,47 @@ defmodule BB.Parameter.StartRefusalTest do
     end
   end
 
+  defmodule SharedTransmissionRobot do
+    @moduledoc false
+    use BB
+
+    parameters do
+      group :shared do
+        param :sensor_speed, type: :integer, default: 1
+        param :reduction, type: :float, default: 50.0
+      end
+    end
+
+    topology do
+      link :base do
+        joint :shoulder do
+          type :revolute
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(180 degree_per_second))
+          end
+
+          sensor :encoder,
+                 {BB.Test.Refusing.Sensor,
+                  speed: param([:shared, :sensor_speed]), refuse: [13], stop_on: [13]} do
+            transmission do
+              reduction(param([:shared, :reduction]))
+            end
+          end
+
+          actuator :motor, {BB.Test.Refusing.Actuator, speed: 1} do
+            transmission do
+              reduction(param([:shared, :reduction]))
+            end
+          end
+
+          link :arm
+        end
+      end
+    end
+  end
+
   defmodule ParameterOnlyRobot do
     @moduledoc false
     use BB
@@ -225,31 +266,64 @@ defmodule BB.Parameter.StartRefusalTest do
           {:encoder, [:tx, :sensor_speed], [:tx, :sensor_reduction]},
           {:motor, [:tx, :actuator_speed], [:tx, :actuator_reduction]}
         ] do
-      test "starts #{name} on the transmission parameters' declared defaults" do
+      test "reports #{name}'s transmission parameters and stops without putting them back" do
         speed = unquote(speed)
         reduction = unquote(reduction)
         [_group, speed_key] = speed
         [_group, reduction_key] = reduction
 
-        start_supervised!(
-          {TransmissionRobot, params: [tx: [{speed_key, 7}, {reduction_key, 100.0}]]}
-        )
+        assert {:error, _reason} =
+                 start_supervised(
+                   {TransmissionRobot, params: [tx: [{speed_key, 7}, {reduction_key, 100.0}]]}
+                 )
 
         assert_receive {:rejected, %{path: ^reduction, component: component}}
         assert List.last(component) == unquote(name)
         assert_receive {:rejected, %{path: ^speed}}
-
-        state = :sys.get_state(BB.Process.whereis(TransmissionRobot, unquote(name)))
-        assert state.transmission.reduction == 50.0
-        assert state.transmission_values == %{reduction => 50.0}
-        assert state.param_values == %{speed => 1}
-        assert Parameter.get(TransmissionRobot, reduction) == {:ok, 50.0}
-        assert Parameter.get(TransmissionRobot, speed) == {:ok, 1}
+        assert_receive {:rejected, %{path: ^reduction, component: ^component}}
       end
     end
   end
 
-  describe "ParamResolution.init_with_fallback/5" do
+  describe "a sensor restarted while armed refusing an option" do
+    setup do
+      start_supervised!({SharedTransmissionRobot, params: [shared: [reduction: 100.0]]})
+      :ok = BB.Safety.arm(SharedTransmissionRobot)
+      BB.subscribe(SharedTransmissionRobot, [:param])
+      BB.subscribe(SharedTransmissionRobot, [:param_rejected])
+      :ok
+    end
+
+    test "leaves the transmission it shares with the actuator alone" do
+      reduction = [:shared, :reduction]
+      speed = [:shared, :sensor_speed]
+      encoder = BB.Process.whereis(SharedTransmissionRobot, :encoder)
+      ref = Process.monitor(encoder)
+
+      :ok = Parameter.set(SharedTransmissionRobot, speed, 13)
+
+      assert_receive {:DOWN, ^ref, :process, ^encoder, :reconfigure}
+
+      assert_receive {:bb, [:param_rejected | ^reduction],
+                      %Message{payload: %Rejected{value: 100.0}}}
+
+      assert_receive {:bb, [:param | ^speed],
+                      %Message{payload: %Changed{new_value: 1, source: :rejected}}}
+
+      :sys.get_state(Runtime.via(SharedTransmissionRobot))
+      refute_received {:bb, [:param | ^reduction], _}
+
+      assert BB.Safety.state(SharedTransmissionRobot) == :armed
+      assert Parameter.get(SharedTransmissionRobot, reduction) == {:ok, 100.0}
+
+      for name <- [:encoder, :motor] do
+        state = :sys.get_state(BB.Process.whereis(SharedTransmissionRobot, name))
+        assert state.transmission.reduction == 100.0
+      end
+    end
+  end
+
+  describe "ParamResolution.init_with_fallback/6" do
     setup do
       start_supervised!(ParameterOnlyRobot)
       BB.subscribe(ParameterOnlyRobot, [:param_rejected])
@@ -313,6 +387,48 @@ defmodule BB.Parameter.StartRefusalTest do
                       %Message{payload: %Rejected{value: 1, error: %{reason: :still_unsupported}}}}
 
       assert Parameter.get(ParameterOnlyRobot, @speed) == {:ok, 1}
+    end
+
+    test "reports a held value but never puts it back" do
+      :ok = Parameter.set(ParameterOnlyRobot, @speed, 13)
+      :ok = Parameter.set(ParameterOnlyRobot, @gain, 5)
+      values = %{@speed => 13, @gain => 5}
+
+      assert {:ok, :started} =
+               start(
+                 values,
+                 fn
+                   %{@speed => 13} -> {:error, :unsupported}
+                   _defaults -> {:ok, :started}
+                 end,
+                 [@gain]
+               )
+
+      assert_received {:attempt, ^values}
+      assert_received {:attempt, %{@speed => 1, @gain => 5}}
+
+      assert_receive {:bb, [:param_rejected | @gain], %Message{payload: %Rejected{value: 5}}}
+
+      assert_receive {:bb, [:param | @speed],
+                      %Message{payload: %Changed{new_value: 1, source: :rejected}}}
+
+      :sys.get_state(Runtime.via(ParameterOnlyRobot))
+      refute_received {:bb, [:param | @gain], %Message{payload: %Changed{source: :rejected}}}
+      assert Parameter.get(ParameterOnlyRobot, @gain) == {:ok, 5}
+    end
+
+    test "stops without trying again when only held values have another default" do
+      :ok = Parameter.set(ParameterOnlyRobot, @gain, 5)
+      values = %{@speed => 1, @gain => 5}
+
+      assert {:stop, :unsupported} =
+               start(values, fn _values -> {:error, :unsupported} end, [@gain])
+
+      assert_received {:attempt, ^values}
+      refute_received {:attempt, _}
+      assert_receive {:rejected, %{path: @gain}}
+      :sys.get_state(Runtime.via(ParameterOnlyRobot))
+      assert Parameter.get(ParameterOnlyRobot, @gain) == {:ok, 5}
     end
 
     test "stops without trying again when no value has another default" do
@@ -388,7 +504,7 @@ defmodule BB.Parameter.StartRefusalTest do
     do: limit > 75 * :math.pi()
 
   # Each parameter sets the option named after the last element of its path.
-  defp start(values, attempt) do
+  defp start(values, attempt, held \\ []) do
     test_pid = self()
     subscriptions = Map.new(values, fn {path, _value} -> {path, List.last(path)} end)
 
@@ -400,7 +516,8 @@ defmodule BB.Parameter.StartRefusalTest do
       fn values ->
         send(test_pid, {:attempt, values})
         attempt.(values)
-      end
+      end,
+      held
     )
   end
 

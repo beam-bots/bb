@@ -133,35 +133,12 @@ defmodule BB.Transmission.Resolver do
 
       _ ->
         values = Map.put(values, param_path, value)
-
-        {:changed,
-         put_values(current, subscriptions, values, robot_module, kind, attachment_name), values}
+        joint_type = joint_type_for_attachment(robot_module.robot(), kind, attachment_name)
+        {:changed, convert_fields(current, subscriptions, values, joint_type), values}
     end
   end
 
   def handle_change(_path, _current, _subscriptions, _values, _robot, _kind, _name), do: :ignored
-
-  @doc """
-  Resolve the parameterised fields of `transmission` from the raw parameter
-  values in `values` rather than from the store.
-
-  A server uses this to start a component on values other than the stored
-  ones, such as the parameters' declared defaults after the component refused
-  the stored values. `values` must hold every parameter in `subscriptions`.
-  Returns `nil` when `transmission` is `nil`.
-  """
-  @spec put_values(
-          BB.Transmission.t() | nil,
-          subscriptions(),
-          values(),
-          module(),
-          kind(),
-          atom()
-        ) :: BB.Transmission.t() | nil
-  def put_values(transmission, subscriptions, values, robot_module, kind, attachment_name) do
-    joint_type = joint_type_for_attachment(robot_module.robot(), kind, attachment_name)
-    convert_fields(transmission, subscriptions, values, joint_type)
-  end
 
   defp attachment_transmission(robot, :actuator, name) do
     case robot.actuators[name] do
