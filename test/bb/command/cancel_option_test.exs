@@ -335,6 +335,48 @@ defmodule BB.Command.CancelOptionTest do
       assert {:error, :safety_state_changed} = Task.await(redirecting)
       assert BB.Command.list(Robot) == []
     end
+
+    test "is refused if the robot is disarmed and re-armed while it waits" do
+      {:ok, _moving} = Robot.moving()
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, moving, _running}
+
+      :ok = Controller.disarm(Robot, [])
+      :ok = Controller.arm(Robot)
+      :sys.get_state(BB.Process.whereis(Robot, Runtime))
+      assert Runtime.operational_state(Robot) == :idle
+      send(moving, :finish)
+
+      assert {:error, :safety_state_changed} = Task.await(redirecting)
+      assert BB.Command.list(Robot) == []
+    end
+
+    test "gives up the slot of a command still stopping when a disarm drops it" do
+      BB.subscribe(Robot, [:command, :moving])
+      {:ok, stopping} = Robot.moving()
+
+      assert_receive {:bb, [:command, :moving, stopping_id],
+                      %Message{payload: %Event{status: :started}}}
+
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, ^stopping, _running}
+
+      :ok = BB.Safety.disarm(Robot)
+      assert {:error, %Preempted{}} = Task.await(redirecting)
+      :ok = BB.Safety.arm(Robot)
+
+      {:ok, moving} = Robot.moving()
+      send(stopping, :finish)
+
+      assert_receive {:bb, [:command, :moving, ^stopping_id],
+                      %Message{payload: %Event{status: :cancelled}}}
+
+      assert {:error, %CategoryFull{category: :default, limit: 1}} = Robot.moving()
+
+      :ok = BB.Safety.disarm(Robot)
+      assert_receive {:stopping, ^moving, _running}
+      send(moving, :finish)
+    end
   end
 
   describe "a command that cancels others, with a short cancel timeout" do
