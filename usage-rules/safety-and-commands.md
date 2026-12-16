@@ -59,13 +59,14 @@ short-lived processes; call the generated function to start one, then
   with the robot still armed - cancelled, killed, or claiming success -
   latches the robot in `:error`.
 - A command with `cancel` starts once the commands it cancels have stopped,
-  so their `terminate/2` can't land after its first actuator commands. It is
-  refused with `{:error, :safety_state_changed}` if the robot is disarmed or
-  re-armed while they stop. A disarm doesn't wait: their `terminate/2` and
-  `result/1` may run after it has started. A cancelled command still running after the robot's
-  `:cancel_timeout` (3 seconds by default) is killed without them. Don't call
-  the runtime from a command's `terminate/2` or `result/1`: while a `cancel`
-  is stopping it, the runtime can't answer.
+  so their `terminate/2` can't land after its first actuator commands. Its
+  caller waits meanwhile, but the runtime doesn't. It is refused with
+  `{:error, :safety_state_changed}` if the robot is disarmed or re-armed
+  while they stop, and with `BB.Error.State.Preempted` if a disarm, or
+  another command cancelling its category, arrives first. A disarm doesn't
+  wait: their `terminate/2` and `result/1` may run after it has started. A
+  cancelled command still running after the robot's `:cancel_timeout` (3
+  seconds by default, at most 4) is killed without them.
 - A command the runtime drops - for another command's `cancel` option, or a
   disarm - publishes a final `BB.Command.Event` with status `:cancelled` on
   `[:command, name, execution_id]` once its process has gone, with the exit

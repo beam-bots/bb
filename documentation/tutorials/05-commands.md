@@ -564,7 +564,7 @@ When a command with `cancel` starts:
 2. Cancelled commands' `terminate/2` and `result/1` run, and awaiting callers receive whatever `result/1` returns
 3. Once they have all stopped, the new command starts and its caller gets `{:ok, pid}`
 
-The runtime stops them together and waits while this happens. A cancelled command that is blocked in a callback and hasn't stopped within the robot's `:cancel_timeout` (3 seconds by default, see `BB.Supervisor.start_link/2`) is killed, without its `terminate/2` or `result/1` running, and the new command then starts. A cancelled command shouldn't call the runtime from `terminate/2` or `result/1`, because the runtime can't answer until it has stopped.
+The runtime stops them together, and the new command's caller waits while this happens; the runtime itself goes on answering. A cancelled command that is blocked in a callback and hasn't stopped within the robot's `:cancel_timeout` (3 seconds by default and at most 4, see `BB.Supervisor.start_link/2`) is killed, without its `terminate/2` or `result/1` running, and the new command then starts. If a disarm, or another command that cancels the same category, arrives while the new command waits, the new command is refused with `{:error, %BB.Error.State.Preempted{}}`, just as it would have been cancelled had it already started.
 
 The `cancel` option accepts:
 - `:*` - cancels all categories (expanded to all defined categories at compile time)

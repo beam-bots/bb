@@ -81,11 +81,15 @@ defmodule BB.Command.CancelOptionTest do
   @moduledoc """
   A command with `cancel` starts only once the commands it cancels have
   stopped, which they do together, and the runtime kills any that take longer
-  than its `:cancel_timeout`.
+  than its `:cancel_timeout`. The runtime goes on answering while it waits.
   """
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias BB.Command.Event
+  alias BB.Error.Category.Full, as: CategoryFull
+  alias BB.Error.State.Preempted
   alias BB.Message
   alias BB.Robot.Runtime
   alias BB.Safety.Controller
@@ -137,6 +141,12 @@ defmodule BB.Command.CancelOptionTest do
         handler ReportsStart
         cancel [:motion]
       end
+
+      command :redirect_within_motion do
+        handler ReportsStart
+        category :motion
+        cancel [:motion]
+      end
     end
 
     topology do
@@ -166,17 +176,117 @@ defmodule BB.Command.CancelOptionTest do
       start_robot()
     end
 
-    test "starts only once the command it cancels has stopped" do
+    test "starts only once the command it cancels has stopped, and the runtime answers meanwhile" do
       {:ok, _moving} = Robot.moving()
       redirecting = Task.async(fn -> Robot.redirect() end)
       assert_receive {:stopping, moving, running}
       refute :redirect in running
 
-      assert runtime_stopping_a_command?()
+      assert %{default: {2, 1}} = Runtime.category_availability(Robot)
+      refute_received {:started, _redirect}
       send(moving, :finish)
 
       assert {:ok, redirect} = Task.await(redirecting)
       assert_receive {:started, ^redirect}
+      assert %{default: {1, 1}} = Runtime.category_availability(Robot)
+    end
+
+    test "starts once a cancelled command that calls the runtime as it stops has stopped" do
+      {:ok, calls_runtime} = Robot.calls_runtime()
+      ref = Process.monitor(calls_runtime)
+
+      assert {:ok, redirect} = Robot.redirect()
+      assert_receive {:DOWN, ^ref, :process, ^calls_runtime, {:shutdown, :cancelled}}
+      assert_receive {:started, ^redirect}
+    end
+
+    test "is refused in favour of a disarm requested while it waits" do
+      {:ok, moving} = Robot.moving()
+      redirecting = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, ^moving, _running}
+
+      log = capture_log(fn -> assert :ok = BB.Safety.disarm(Robot) end)
+      refute log =~ "could not start"
+
+      assert {:error, %Preempted{preempted_operation: :redirect, preempting_operation: :disarm}} =
+               Task.await(redirecting)
+
+      assert BB.Safety.state(Robot) == :disarmed
+      send(moving, :finish)
+    end
+
+    test "is refused in favour of another command that cancels its category while it waits" do
+      {:ok, moving} = Robot.moving()
+      first = Task.async(fn -> Robot.redirect() end)
+      assert_receive {:stopping, ^moving, _running}
+
+      second = Task.async(fn -> Robot.redirect() end)
+
+      assert {:error, %Preempted{preempted_operation: :redirect, preempting_operation: :redirect}} =
+               Task.await(first)
+
+      refute_received {:started, _redirect}
+      send(moving, :finish)
+
+      assert {:ok, redirect} = Task.await(second)
+      assert_receive {:started, ^redirect}
+    end
+
+    test "leaves a command waiting to start in a category it doesn't cancel alone" do
+      runtime = BB.Process.whereis(Robot, Runtime)
+      {:ok, moving_together} = Robot.moving_together()
+      redirecting = Task.async(fn -> Robot.redirect_motion() end)
+      assert_receive {:stopping, ^moving_together, _running}
+
+      :erlang.trace(runtime, true, [:receive])
+      within_motion = Task.async(fn -> Robot.redirect_within_motion() end)
+      within_motion_pid = within_motion.pid
+
+      assert_receive {:trace, ^runtime, :receive,
+                      {:"$gen_call", {^within_motion_pid, _tag},
+                       {:execute, :redirect_within_motion, _goal, _execution_id}}}
+
+      :erlang.trace(runtime, false, [:receive])
+      assert %{default: {1, 1}, motion: {2, 2}} = Runtime.category_availability(Robot)
+      send(moving_together, :finish)
+
+      assert {:ok, redirect} = Task.await(redirecting)
+      assert {:ok, redirect_within_motion} = Task.await(within_motion)
+      assert_receive {:started, ^redirect}
+      assert_receive {:started, ^redirect_within_motion}
+    end
+
+    test "keeps the slots of the commands it cancels taken while they stop" do
+      {:ok, first} = Robot.moving_together()
+      {:ok, second} = Robot.moving_together()
+      redirecting = Task.async(fn -> Robot.redirect_motion() end)
+      assert_receive {:stopping, ^first, _running}
+      assert_receive {:stopping, ^second, _running}
+
+      assert {:error, %CategoryFull{category: :motion, limit: 2}} = Robot.moving_together()
+
+      send(first, :finish)
+      send(second, :finish)
+      assert {:ok, _redirect} = Task.await(redirecting)
+    end
+
+    test "isn't started if its caller has gone by the time it could start" do
+      BB.subscribe(Robot, [:command, :moving])
+      {:ok, moving} = Robot.moving()
+      caller = spawn(fn -> Robot.redirect() end)
+      caller_ref = Process.monitor(caller)
+      assert_receive {:stopping, ^moving, _running}
+
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}
+      send(moving, :finish)
+
+      assert_receive {:bb, [:command, :moving, _execution_id],
+                      %Message{payload: %Event{status: :cancelled}}}
+
+      assert %{default: {0, 1}} = Runtime.category_availability(Robot)
+      assert BB.Command.list(Robot) == []
+      refute_received {:started, _redirect}
     end
 
     test "stops every command it cancels together" do
@@ -245,22 +355,6 @@ defmodule BB.Command.CancelOptionTest do
       assert_receive {:bb, [:command, :blocked, _execution_id],
                       %Message{payload: %Event{status: :cancelled, data: %{reason: :killed}}}}
     end
-
-    test "starts once a cancelled command that calls the runtime as it stops has been killed" do
-      {:ok, calls_runtime} = Robot.calls_runtime()
-      ref = Process.monitor(calls_runtime)
-
-      assert {:ok, redirect} = Robot.redirect()
-      assert_receive {:DOWN, ^ref, :process, ^calls_runtime, :killed}
-      assert_receive {:started, ^redirect}
-    end
-  end
-
-  defp runtime_stopping_a_command? do
-    {:current_stacktrace, stacktrace} =
-      Robot |> BB.Process.whereis(Runtime) |> Process.info(:current_stacktrace)
-
-    Enum.any?(stacktrace, &match?({Task, :await_many, _arity, _location}, &1))
   end
 
   defp start_robot(opts \\ []) do

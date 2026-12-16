@@ -40,6 +40,13 @@ defmodule BB.Robot.Runtime do
   pid and can use `BB.Command.await/2` or `BB.Command.yield/2` to get the
   result. The Runtime monitors the command server and transitions back to
   `:idle` when it completes.
+
+  A command with a `cancel` option starts only once the commands it cancels
+  have stopped. Its caller's reply is deferred until then, and the Runtime
+  goes on answering meanwhile. A command the Runtime has dropped, for a
+  `cancel` option or a disarm, is tracked until its process has gone, keeping
+  its category slot while a `cancel` waits on it, and then gets a final
+  `:cancelled` `BB.Command.Event`.
   """
 
   use GenServer
@@ -53,6 +60,7 @@ defmodule BB.Robot.Runtime do
   alias BB.Error.State.CommandCrashed
   alias BB.Error.State.Invalid, as: StateInvalidError
   alias BB.Error.State.NotAllowed, as: StateError
+  alias BB.Error.State.Preempted
   alias BB.{Message, PubSub}
   alias BB.Message.Sensor.JointState
   alias BB.Parameter.Changed, as: ParameterChanged
@@ -73,6 +81,7 @@ defmodule BB.Robot.Runtime do
     :commands,
     :executing_commands,
     :stopping_commands,
+    :pending_starts,
     :category_counts,
     :category_limits,
     :valid_states,
@@ -90,6 +99,14 @@ defmodule BB.Robot.Runtime do
 
   @type robot_state :: :disarmed | :disarming | :idle | :executing | :error | atom()
   @type simulation_mode :: nil | :kinematic | :external
+  @typep pending_start :: %{
+           from: GenServer.from(),
+           command: BB.Dsl.Command.t(),
+           goal: map(),
+           category: atom(),
+           arming: {:ok, SafetyController.epoch()} | :error,
+           waiting_on: MapSet.t(reference())
+         }
   @type t :: %__MODULE__{
           robot_module: module(),
           robot: BB.Robot.t(),
@@ -100,6 +117,7 @@ defmodule BB.Robot.Runtime do
           stopping_commands: %{
             reference() => {BB.Command.execution_id(), CommandInfo.t(), holds_slot? :: boolean()}
           },
+          pending_starts: %{BB.Command.execution_id() => pending_start()},
           category_counts: %{atom() => non_neg_integer()},
           category_limits: %{atom() => pos_integer()},
           valid_states: [atom()],
@@ -214,7 +232,9 @@ defmodule BB.Robot.Runtime do
   @doc """
   Get the availability of each command category.
 
-  Returns a map of category names to `{current_count, limit}` tuples.
+  Returns a map of category names to `{current_count, limit}` tuples. The
+  count includes the slots of cancelled commands that are still stopping and
+  of commands waiting for them to start, so it can briefly exceed the limit.
   """
   @spec category_availability(module()) :: %{atom() => {non_neg_integer(), pos_integer()}}
   def category_availability(robot_module) do
@@ -356,6 +376,12 @@ defmodule BB.Robot.Runtime do
 
   - `{:error, %StateError{}}` - Robot not in allowed state
   - `{:error, {:unknown_command, name}}` - Command not found
+  - `{:error, %BB.Error.Category.Full{}}` - The command's category is at its limit
+  - `{:error, %BB.Error.State.Preempted{}}` - The command was waiting for the
+    commands it cancels to stop, and a disarm or another command cancelling
+    its category took its place
+  - `{:error, :safety_state_changed}` - The robot was disarmed or re-armed
+    while the command waited for the commands it cancels to stop
   - Other errors are returned through `BB.Command.await/2`
   """
   @spec execute(module(), atom(), map()) :: {:ok, pid()} | {:error, term()}
@@ -419,6 +445,7 @@ defmodule BB.Robot.Runtime do
       commands: commands,
       executing_commands: %{},
       stopping_commands: %{},
+      pending_starts: %{},
       category_counts: Map.new(Map.keys(category_limits), &{&1, 0}),
       category_limits: category_limits,
       valid_states: valid_states,
@@ -541,10 +568,10 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  def handle_call({:execute, command_name, goal, execution_id}, _from, state) do
+  def handle_call({:execute, command_name, goal, execution_id}, from, state) do
     case Map.fetch(state.commands, command_name) do
       {:ok, command} ->
-        handle_execute_command(command, goal, execution_id, state)
+        handle_execute_command(command, goal, execution_id, from, state)
 
       :error ->
         {:reply, {:error, {:unknown_command, command_name}}, state}
@@ -807,8 +834,10 @@ defmodule BB.Robot.Runtime do
       %{reason: reason}
     )
 
-    state = %{state | stopping_commands: stopping_commands}
-    {:noreply, release_held_slot(state, command_info.category, holds_slot?)}
+    %{state | stopping_commands: stopping_commands}
+    |> release_held_slot(command_info.category, holds_slot?)
+    |> start_released(ref)
+    |> then(&{:noreply, &1})
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
@@ -867,26 +896,114 @@ defmodule BB.Robot.Runtime do
 
   # A disarm already running is joined rather than cancelled: cancelling it
   # part-way through its pre-disarm work would leave the hardware armed.
-  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, state) do
+  defp handle_execute_command(%{disarm: true} = command, goal, execution_id, _from, state) do
     case active_disarm(state) do
       nil -> start_disarm(command, goal, execution_id, state)
       disarm -> {:reply, {:ok, disarm.pid}, state}
     end
   end
 
-  defp handle_execute_command(command, goal, execution_id, state) do
-    category = command.category || :default
+  defp handle_execute_command(command, goal, execution_id, from, state) do
     goal = coerce_goal(goal, command.arguments)
-    arming = BB.Safety.epoch(state.robot_module)
 
-    with :ok <- check_state_allowed(command, state),
-         state = cancel_categories(command, state),
-         :ok <- check_arming_unchanged(arming, state),
-         :ok <- check_capacity(category, state) do
-      reply_with_started(command, goal, execution_id, state, [])
-    else
-      {:error, _} = error -> {:reply, error, state}
+    case check_state_allowed(command, state) do
+      :ok ->
+        {waiting_on, state} = stop_cancelled(command, state)
+        admit(command, goal, execution_id, from, waiting_on, state)
+
+      {:error, _} = error ->
+        {:reply, error, state}
     end
+  end
+
+  # A command waiting for others to stop holds its slot from now on, and the
+  # caller's reply waits with it, so the runtime goes on answering meanwhile.
+  defp admit(command, goal, execution_id, from, waiting_on, state) do
+    category = command.category || :default
+
+    case check_capacity(category, waiting_on, state) do
+      :ok ->
+        if MapSet.size(waiting_on) == 0 do
+          {reply, state} = start_and_track(command, goal, execution_id, state, [])
+          {:reply, reply, state}
+        else
+          pending = %{
+            from: from,
+            command: command,
+            goal: goal,
+            category: category,
+            arming: BB.Safety.epoch(state.robot_module),
+            waiting_on: waiting_on
+          }
+
+          {:noreply,
+           %{
+             state
+             | pending_starts: Map.put(state.pending_starts, execution_id, pending),
+               category_counts: take_slot(state.category_counts, category)
+           }}
+        end
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  # The robot can be disarmed directly, and even re-armed, while a command
+  # waits for others to stop, and its caller may have given up. A command
+  # admitted under the old arming must not start in a new one, or on a
+  # disarmed robot, and one nobody is waiting for must not start at all.
+  defp start_pending(state, execution_id, pending) do
+    state = %{
+      state
+      | pending_starts: Map.delete(state.pending_starts, execution_id),
+        category_counts: release_slot(state.category_counts, pending.category)
+    }
+
+    {reply, state} =
+      with :ok <- check_caller_alive(pending.from),
+           :ok <- check_arming_unchanged(pending.arming, state),
+           :ok <- check_state_allowed(pending.command, state) do
+        start_and_track(pending.command, pending.goal, execution_id, state, [])
+      else
+        {:error, _} = error -> {error, state}
+      end
+
+    GenServer.reply(pending.from, reply)
+    state
+  end
+
+  defp start_released(state, ref) do
+    Enum.reduce(state.pending_starts, state, fn {execution_id, pending}, state ->
+      pending = %{pending | waiting_on: MapSet.delete(pending.waiting_on, ref)}
+
+      if MapSet.size(pending.waiting_on) == 0 do
+        start_pending(state, execution_id, pending)
+      else
+        %{state | pending_starts: Map.put(state.pending_starts, execution_id, pending)}
+      end
+    end)
+  end
+
+  defp check_caller_alive({caller, _tag}) do
+    if Process.alive?(caller), do: :ok, else: {:error, :caller_down}
+  end
+
+  # A pending start that loses to a disarm, or to another command cancelling
+  # its category, is refused as it would have been cancelled had it started.
+  defp preempt_pending_starts(state, preempted?, preempting_command) do
+    {preempted, kept} = Map.split_with(state.pending_starts, fn {_id, p} -> preempted?.(p) end)
+
+    Enum.reduce(preempted, %{state | pending_starts: kept}, fn {_id, pending}, state ->
+      error =
+        Preempted.exception(
+          preempted_operation: pending.command.name,
+          preempting_operation: preempting_command.name
+        )
+
+      GenServer.reply(pending.from, {:error, error})
+      %{state | category_counts: release_slot(state.category_counts, pending.category)}
+    end)
   end
 
   # The disarm command still ending the robot's current arming. One that has
@@ -907,9 +1024,9 @@ defmodule BB.Robot.Runtime do
     match?(%{disarm: true}, Map.get(state.commands, name))
   end
 
-  # A disarm must never wait: it tells every running command to stop, whatever
-  # its category, without waiting for them, and takes no notice of category
-  # limits.
+  # A disarm must never wait: it refuses every command waiting to start, tells
+  # every running command to stop, whatever its category, without waiting for
+  # them, and takes no notice of category limits.
   defp start_disarm(command, goal, execution_id, state) do
     goal = coerce_goal(goal, command.arguments)
 
@@ -917,12 +1034,18 @@ defmodule BB.Robot.Runtime do
       :ok ->
         arming = BB.Safety.epoch(state.robot_module)
         resume_state = resume_state(state)
-        state = enter_pre_disarm(drop_all_commands(state), arming)
+
+        state =
+          state
+          |> preempt_pending_starts(fn _pending -> true end, command)
+          |> drop_all_commands()
+          |> enter_pre_disarm(arming)
+
         info = [ending_arming: arming, resume_state: resume_state]
 
-        case reply_with_started(command, goal, execution_id, state, info) do
-          {:reply, {:ok, _pid}, _state} = reply -> reply
-          {:reply, error, state} -> {:reply, error, leave_pre_disarm(state, resume_state)}
+        case start_and_track(command, goal, execution_id, state, info) do
+          {{:ok, _pid} = started, state} -> {:reply, started, state}
+          {error, state} -> {:reply, error, leave_pre_disarm(state, resume_state)}
         end
 
       {:error, _} = error ->
@@ -969,18 +1092,16 @@ defmodule BB.Robot.Runtime do
     state
   end
 
-  defp reply_with_started(command, goal, execution_id, state, info) do
+  defp start_and_track(command, goal, execution_id, state, info) do
     category = command.category || :default
 
     case start_command_server(state, command, category, goal, execution_id) do
       {:ok, pid} ->
         state = %{state | category_counts: take_slot(state.category_counts, category)}
-
-        {:reply, {:ok, pid},
-         track_command(state, command, category, goal, execution_id, pid, info)}
+        {{:ok, pid}, track_command(state, command, category, goal, execution_id, pid, info)}
 
       {:error, _} = error ->
-        {:reply, error, state}
+        {error, state}
     end
   end
 
@@ -1050,32 +1171,40 @@ defmodule BB.Robot.Runtime do
 
   # The cancelled commands have stopped before the new command starts, so what
   # they do as they stop - sending an actuator a final hold, say - can't land
-  # after its first commands. They are stopped together, so the runtime waits
-  # at most the robot's `:cancel_timeout` however many there are, after which
-  # any still running are killed.
-  defp cancel_categories(%{cancel: []}, state), do: state
+  # after its first commands. They are stopped together, off this process, and
+  # each keeps its slot until it has gone, so the wait is at most the robot's
+  # `:cancel_timeout` however many there are. The new command also waits for
+  # any still stopping in those categories from earlier, and takes the place
+  # of any command waiting to start in one of them.
+  defp stop_cancelled(%{cancel: []}, state), do: {MapSet.new(), state}
 
-  defp cancel_categories(%{cancel: categories}, state) do
+  defp stop_cancelled(%{cancel: categories} = command, state) do
     {to_stop, to_keep} =
-      Enum.split_with(state.executing_commands, fn {_id, info} ->
+      Map.split_with(state.executing_commands, fn {_id, info} ->
         info.category in categories and not disarm_command?(state, info)
       end)
 
-    to_stop
-    |> Enum.map(fn {_id, info} ->
-      Task.async(BB.Command, :cancel, [info.pid, state.cancel_timeout])
-    end)
-    |> Task.await_many(:infinity)
+    state =
+      state
+      |> preempt_pending_starts(&(&1.category in categories), command)
+      |> Map.put(:executing_commands, to_keep)
 
-    Enum.reduce(to_stop, %{state | executing_commands: Map.new(to_keep)}, fn {id, info}, state ->
-      %{state | category_counts: release_slot(state.category_counts, info.category)}
-      |> track_stopping(id, info, false)
-    end)
+    state =
+      Enum.reduce(to_stop, state, fn {id, info}, state ->
+        stop_cancelled_command(state, info.pid, {:shutdown, :cancelled})
+        track_stopping(state, id, info, true)
+      end)
+
+    {stopping_in(state, categories), state}
   end
 
-  # The robot can be disarmed directly, and even re-armed, while the runtime
-  # waits for cancelled commands to stop. A command admitted under the old
-  # arming must not start in a new one, or on a disarmed robot.
+  defp stopping_in(state, categories) do
+    for {ref, {_id, info, _holds_slot?}} <- state.stopping_commands,
+        info.category in categories,
+        into: MapSet.new(),
+        do: ref
+  end
+
   defp check_arming_unchanged(arming, state) do
     case BB.Safety.epoch(state.robot_module) do
       ^arming -> :ok
@@ -1083,11 +1212,18 @@ defmodule BB.Robot.Runtime do
     end
   end
 
-  defp check_capacity(category, state) do
+  # The slots that the commands being waited for hold in this category are
+  # about to be freed, so they don't count against it.
+  defp check_capacity(category, waiting_on, state) do
     current = Map.get(state.category_counts, category, 0)
     limit = Map.get(state.category_limits, category, 1)
 
-    if current < limit do
+    freeing =
+      Enum.count(waiting_on, fn ref ->
+        match?({_id, %CommandInfo{category: ^category}, true}, state.stopping_commands[ref])
+      end)
+
+    if current - freeing < limit do
       :ok
     else
       {:error, CategoryFullError.exception(category: category, limit: limit, current: current)}
@@ -1095,15 +1231,22 @@ defmodule BB.Robot.Runtime do
   end
 
   # Nothing is waited for: every command is told to stop, and none holds a slot
-  # any longer, so the disarm's own work can take one. They stop with the
-  # reason a command gives itself on the safety transition, so callers see the
-  # same outcome whichever reaches the command first.
+  # any longer, including those already stopping, so the disarm's own work can
+  # take one. They stop with the reason a command gives itself on the safety
+  # transition, so callers see the same outcome whichever reaches the command
+  # first.
   defp drop_all_commands(state) do
+    stopping_commands =
+      Map.new(state.stopping_commands, fn {ref, {id, info, _holds_slot?}} ->
+        {ref, {id, info, false}}
+      end)
+
     Enum.reduce(
       state.executing_commands,
       %{
         state
         | executing_commands: %{},
+          stopping_commands: stopping_commands,
           category_counts:
             Map.new(state.category_counts, fn {category, _count} -> {category, 0} end)
       },
