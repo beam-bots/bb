@@ -212,7 +212,7 @@ defmodule BB.SensorTest do
     end
   end
 
-  describe "sensor profile of a robot-level sensor" do
+  describe "a running robot-level sensor" do
     defmodule ProfileReportingSensor do
       @moduledoc false
       use BB.Sensor
@@ -249,6 +249,20 @@ defmodule BB.SensorTest do
       start_supervised!(ProfileReportingRobot)
 
       assert_receive {:profile, %SensorProfile{joint_name: nil, transmission: nil}}
+    end
+
+    test "publishes joint state in its own frame, untransformed" do
+      start_supervised!(ProfileReportingRobot)
+      assert_receive {:profile, _profile}
+      BB.subscribe(ProfileReportingRobot, [:sensor, :overhead])
+
+      :ok = BB.Sensor.publish_joint_state(ProfileReportingRobot, [:overhead], positions: [1.5])
+
+      assert_receive {:bb, [:sensor, :overhead],
+                      %BB.Message{
+                        frame_id: :overhead,
+                        payload: %{names: [:overhead], positions: [1.5]}
+                      }}
     end
   end
 end
