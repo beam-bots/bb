@@ -127,10 +127,8 @@ defmodule BB.Dsl.ValidateStateRefsTransformer do
   end
 
   defp verify_set_state_target(command, opts, valid_states, module) do
-    target = Keyword.get(opts, :to)
-
-    cond do
-      is_nil(target) ->
+    case Keyword.get_values(opts, :to) do
+      targets when targets in [[], [nil]] ->
         {:halt,
          {:error,
           DslError.exception(
@@ -143,19 +141,33 @@ defmodule BB.Dsl.ValidateStateRefsTransformer do
             """
           )}}
 
-      target in valid_states ->
-        {:cont, :ok}
+      [target] ->
+        if target in valid_states do
+          {:cont, :ok}
+        else
+          {:halt,
+           {:error,
+            DslError.exception(
+              module: module,
+              path: [:commands, command.name, :handler],
+              message: """
+              BB.Command.SetState targets undefined state: #{inspect(target)}
 
-      true ->
+              Valid states: #{inspect(valid_states)}
+              """
+            )}}
+        end
+
+      targets ->
         {:halt,
          {:error,
           DslError.exception(
             module: module,
             path: [:commands, command.name, :handler],
             message: """
-            BB.Command.SetState targets undefined state: #{inspect(target)}
+            BB.Command.SetState takes a single :to option, got #{length(targets)}: #{inspect(targets)}
 
-            Valid states: #{inspect(valid_states)}
+            The command would target the last one, so name only that.
             """
           )}}
     end

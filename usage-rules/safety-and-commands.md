@@ -46,7 +46,7 @@ short-lived processes; call the generated function to start one, then
 - An undeclared state in `allowed_states`, `initial_state` or a `SetState`
   target, and an undeclared `category` or `cancel` category, are compile
   errors. So is an `initial_state` or `SetState` target of the pre-disarm
-  state, and a `SetState` handler without a `to:` target.
+  state, and a `SetState` handler without exactly one `to:` target.
 - The disarm command is the exception. While the robot is armed it always
   runs: it cancels every running command, in every category, and ignores its
   `allowed_states` and its category's limit. If it can't start at all,

@@ -914,6 +914,32 @@ defmodule BB.Robot.StateSystemTest do
       end
     end
 
+    test "rejects a SetState handler that repeats the :to option" do
+      assert_raise Spark.Error.DslError, ~r/a single :to option/, fn ->
+        Code.compile_string("""
+        defmodule SetStateWithRepeatedTarget#{System.unique_integer([:positive])} do
+          use BB
+
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
+            end
+
+            command :bad_transition do
+              handler {BB.Command.SetState, to: :idle, to: :nonexistent}
+              allowed_states [:idle]
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
+    end
+
     test "rejects an undefined initial_state" do
       assert_raise Spark.Error.DslError, ~r/Invalid initial_state: :nonexistent/, fn ->
         Code.compile_string("""
