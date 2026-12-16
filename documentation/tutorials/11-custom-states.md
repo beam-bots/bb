@@ -301,19 +301,25 @@ BB.Robot.Runtime.category_availability(MyRobot.Robot)
 
 ## Compile-Time Validation
 
-The DSL validates your state and category references at compile time:
+The DSL validates your state and category references at compile time, and a
+reference that doesn't resolve fails the compile:
 
 ```elixir
-# This will produce a warning:
+# This fails to compile: undefined state
 command :bad_cmd do
   handler MyHandler
-  allowed_states [:nonexistent_state]  # Warning: undefined state
+  allowed_states [:nonexistent_state]
 end
 
-# This will also produce a warning:
+# So does this: undefined category
 command :bad_cmd do
   handler MyHandler
-  category :nonexistent_category  # Warning: undefined category
+  category :nonexistent_category
+end
+
+# And this: the robot can't start in its pre-disarm state
+states do
+  initial_state :preparing_to_disarm
 end
 ```
 

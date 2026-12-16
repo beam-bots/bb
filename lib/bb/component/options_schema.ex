@@ -32,7 +32,7 @@ defmodule BB.Component.OptionsSchema do
   Assumes `module` implements the relevant component behaviour, so
   `options_schema/0` is defined (the `use BB.X` macros guarantee it).
   Behaviour conformance itself is enforced at compile time by
-  `BB.Dsl.Verifiers.ValidateChildSpecs`.
+  `BB.Dsl.ValidateChildSpecBehavioursTransformer`.
   """
   @spec validate(module(), keyword(), [atom()]) ::
           {:ok, keyword()} | {:error, Spark.Options.ValidationError.t()}

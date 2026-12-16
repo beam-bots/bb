@@ -43,6 +43,10 @@ short-lived processes; call the generated function to start one, then
   checks. Poking safety directly bypasses them.
 - `allowed_states` gates when a command may run. A command invoked from a
   disallowed state fails with a `BB.Error.State` error rather than executing.
+- An undeclared state in `allowed_states`, `initial_state` or a `SetState`
+  target, and an undeclared `category` or `cancel` category, are compile
+  errors. So is an `initial_state` or `SetState` target of the pre-disarm
+  state.
 - The disarm command is the exception. While the robot is armed it always
   runs: it cancels every running command, in every category, and ignores its
   `allowed_states` and its category's limit. If it can't start at all,

@@ -74,11 +74,31 @@ The DSL supports physical units via `~u` sigil (e.g., `~u(0.1 meter)`, `~u(90 de
 
 ### DSL Transformers (compile-time)
 
-Transformers run in sequence to process DSL at compile-time:
-1. `DefaultNameTransformer` - sets robot name to module name if unset
-2. `TopologyTransformer` - validates link hierarchy
-3. `SupervisorTransformer` - generates supervision tree specs
-4. `RobotTransformer` - builds optimised `BB.Robot` struct, injects `robot/0` function
+Transformers in `lib/bb/dsl/` process the DSL at compile time. Spark orders
+them by their `after?/1` and `before?/1` callbacks, not by the list in
+`BB.Dsl`. The main ones:
+- `DefaultNameTransformer` - sets robot name to module name if unset
+- `TopologyTransformer` - validates link hierarchy
+- `SupervisorTransformer` - generates supervision tree specs
+- `RobotTransformer` - builds optimised `BB.Robot` struct, injects `robot/0` function
+
+**Verifiers warn; transformers fail the build.** Spark runs verifiers in
+`@after_verify` and reports their errors as warnings, because the Elixir
+compiler doesn't tolerate errors raised there, so the module is compiled
+anyway. A check that must stop the build is therefore a transformer:
+`ValidateChildSpecBehavioursTransformer`, `ValidateLimitUnitsTransformer`,
+`ValidateEstimatorsTransformer`, `ValidateStateRefsTransformer`,
+`ValidateCategoryRefsTransformer` and `ValidateParamRefsTransformer`. Such a
+transformer should need only the DSL state (entities, options and what earlier
+transformers `persist`), not another module's compiled code, which creates
+compile-time dependencies between modules. `ValidateChildSpecBehavioursTransformer`
+is the deliberate exception: it asks `Code.ensure_compiled/1` for each
+component module and leaves one it can't find to the verifier. Order it with care: one
+that checks references to wildcard-expanded data (`allowed_states`, `cancel`)
+runs after `WildcardExpansionTransformer`. Use a verifier only for advice
+(`Verifiers.ValidatePositionFeedback`) or for what needs compiled modules
+(`Verifiers.ValidateChildSpecs`, which runs a component's `options_schema/0`
+and reports a module that doesn't exist).
 
 ### Runtime Components
 

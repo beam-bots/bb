@@ -45,7 +45,7 @@ end
 - **Input**: implicit — messages supplied by the parent sensor's estimator source, using PubSub by default.
 - **Output path**: `[:sensor, link_name, ..., sensor_name, estimator_name]`.
 
-The verifier rejects `input` blocks here because they'd be meaningless.
+Declaring `input` blocks here fails the compile, because they'd be meaningless.
 
 ### Link-nested
 
@@ -66,7 +66,7 @@ end
 - **Inputs**: explicitly declared. Multi-input estimators must mark exactly one input as the driver.
 - **Output path**: `[:estimator, link_name, ..., estimator_name]`. The `:estimator` prefix distinguishes link-level estimator outputs from sensor outputs.
 
-Same DSL keyword, two entity definitions in the underlying Spark extension. Trying to declare `input` inside a sensor-nested estimator is a compile error before the verifier even runs.
+Same DSL keyword, two entity definitions in the underlying Spark extension. Trying to declare `input` inside a sensor-nested estimator is a compile error before the estimator checks even run.
 
 ## Where inputs come from
 
