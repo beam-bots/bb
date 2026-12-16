@@ -1,0 +1,253 @@
+# SPDX-FileCopyrightText: 2026 James Harton
+#
+# SPDX-License-Identifier: Apache-2.0
+
+defmodule BB.Parameter.StartRefusalTest do
+  @moduledoc """
+  A component refusing the parameter values it is started with falls back on
+  the parameters' declared defaults, once.
+  """
+  use ExUnit.Case, async: false
+
+  alias BB.Message
+  alias BB.Parameter
+  alias BB.Parameter.Changed
+  alias BB.Parameter.Rejected
+  alias BB.Robot.Runtime
+  alias BB.Server.ParamResolution
+
+  @speed [:tuning, :speed]
+  @gain [:tuning, :gain]
+  @undefaulted [:tuning, :undefaulted]
+
+  defmodule Robot do
+    @moduledoc false
+    use BB
+
+    parameters do
+      group :tuning do
+        param :speed, type: :integer, default: 1
+        param :gain, type: :integer, default: 1
+        param :undefaulted, type: :integer
+      end
+    end
+
+    commands do
+      command :refusing do
+        handler {BB.Test.Refusing.Command, speed: param([:tuning, :speed]), refuse: [17]}
+        allowed_states [:disarmed]
+      end
+    end
+
+    topology do
+      link :base do
+        sensor :refusing_sensor,
+               {BB.Test.Refusing.Sensor,
+                speed: param([:tuning, :speed]), gain: param([:tuning, :gain]), refuse: [13]} do
+          estimator :refusing_estimator,
+                    {BB.Test.Refusing.Estimator, speed: param([:tuning, :speed]), refuse: [16]}
+        end
+
+        joint :shoulder do
+          type :revolute
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(180 degree_per_second))
+          end
+
+          actuator :refusing_actuator,
+                   {BB.Test.Refusing.Actuator, speed: param([:tuning, :speed]), refuse: [14]}
+
+          link :arm
+        end
+      end
+    end
+
+    controllers do
+      controller :refusing_controller,
+                 {BB.Test.Refusing.Controller, speed: param([:tuning, :speed]), refuse: [15]}
+    end
+  end
+
+  defmodule ParameterOnlyRobot do
+    @moduledoc false
+    use BB
+
+    parameters do
+      group :tuning do
+        param :speed, type: :integer, default: 1
+        param :gain, type: :integer, default: 1
+        param :undefaulted, type: :integer
+      end
+    end
+
+    topology do
+      link :base do
+      end
+    end
+  end
+
+  setup do
+    test_pid = self()
+    handler_id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler_id,
+      [:bb, :parameter, :rejected],
+      fn _event, _measurements, metadata, _ -> send(test_pid, {:rejected, metadata}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+  end
+
+  describe "a component refusing its start-up values" do
+    for {name, value} <- [
+          refusing_sensor: 13,
+          refusing_actuator: 14,
+          refusing_controller: 15,
+          refusing_estimator: 16
+        ] do
+      test "starts #{name} on the declared defaults" do
+        name = unquote(name)
+        value = unquote(value)
+
+        start_supervised!({Robot, params: [tuning: [speed: value]]})
+
+        assert_receive {:rejected, %{path: @speed, component: component, reason: :unsupported}}
+        assert List.last(component) == name
+
+        state = :sys.get_state(BB.Process.whereis(Robot, name))
+        assert state.user_state.speed == 1
+        assert state.user_state.speeds == [1]
+        assert Parameter.get(Robot, @speed) == {:ok, 1}
+      end
+    end
+
+    test "starts a command on the declared defaults" do
+      start_supervised!(Robot)
+      BB.subscribe(Robot, [:param_rejected])
+      BB.subscribe(Robot, [:param | @speed])
+      :ok = Parameter.set(Robot, @speed, 17)
+
+      {:ok, pid} = Runtime.execute(Robot, :refusing, %{})
+
+      assert_receive {:bb, _,
+                      %Message{payload: %Rejected{value: 17, component: BB.Test.Refusing.Command}}}
+
+      assert_receive {:bb, _, %Message{payload: %Changed{source: :rejected, new_value: 1}}}
+
+      state = :sys.get_state(pid)
+      assert state.user_state.speed == 1
+      assert Parameter.get(Robot, @speed) == {:ok, 1}
+    end
+
+    test "starts on the declared defaults when a value fails its options schema" do
+      start_supervised!({Robot, params: [tuning: [gain: -1]]})
+
+      assert_receive {:rejected,
+                      %{
+                        path: @gain,
+                        component: [:base, :refusing_sensor],
+                        reason: %Spark.Options.ValidationError{}
+                      }}
+
+      state = :sys.get_state(BB.Process.whereis(Robot, :refusing_sensor))
+      assert state.user_state.gain == 1
+      assert Parameter.get(Robot, @gain) == {:ok, 1}
+    end
+  end
+
+  describe "ParamResolution.init_with_fallback/4" do
+    setup do
+      start_supervised!(ParameterOnlyRobot)
+      BB.subscribe(ParameterOnlyRobot, [:param_rejected])
+      BB.subscribe(ParameterOnlyRobot, [:param])
+      :ok
+    end
+
+    test "starts once when the values are taken" do
+      values = %{@speed => 1}
+
+      assert {:ok, :started} = start(values, fn _values -> {:ok, :started} end)
+
+      assert_received {:attempt, ^values}
+      refute_received {:attempt, _}
+      refute_received {:rejected, _}
+    end
+
+    test "reports every value, puts back those with another default and starts on the defaults" do
+      :ok = Parameter.set(ParameterOnlyRobot, @speed, 13)
+      :ok = Parameter.set(ParameterOnlyRobot, @undefaulted, 7)
+      values = %{@speed => 13, @gain => 1, @undefaulted => 7}
+
+      assert {:ok, :started} =
+               start(values, fn
+                 %{@speed => 13} -> {:error, :unsupported}
+                 _defaults -> {:ok, :started}
+               end)
+
+      assert_received {:attempt, ^values}
+      assert_received {:attempt, %{@speed => 1, @gain => 1, @undefaulted => 7}}
+
+      for {path, value} <- values do
+        assert_receive {:bb, [:param_rejected | ^path],
+                        %Message{payload: %Rejected{value: ^value}}}
+      end
+
+      assert_receive {:bb, [:param | @speed],
+                      %Message{payload: %Changed{old_value: 13, new_value: 1, source: :rejected}}}
+
+      assert Parameter.get(ParameterOnlyRobot, @speed) == {:ok, 1}
+      assert Parameter.get(ParameterOnlyRobot, @undefaulted) == {:ok, 7}
+      refute_received {:bb, [:param | @gain], %Message{payload: %Changed{source: :rejected}}}
+
+      refute_received {:bb, [:param | @undefaulted],
+                       %Message{payload: %Changed{source: :rejected}}}
+    end
+
+    test "stops when the defaults are refused too" do
+      :ok = Parameter.set(ParameterOnlyRobot, @speed, 13)
+
+      assert {:stop, :still_unsupported} =
+               start(%{@speed => 13}, fn
+                 %{@speed => 13} -> {:error, :unsupported}
+                 _defaults -> {:error, :still_unsupported}
+               end)
+
+      assert_receive {:rejected, %{path: @speed, reason: :unsupported}}
+      assert_receive {:rejected, %{path: @speed, reason: :still_unsupported}}
+
+      assert_receive {:bb, [:param_rejected | @speed],
+                      %Message{payload: %Rejected{value: 1, error: %{reason: :still_unsupported}}}}
+
+      assert Parameter.get(ParameterOnlyRobot, @speed) == {:ok, 1}
+    end
+
+    test "stops without trying again when no value has another default" do
+      values = %{@speed => 1, @undefaulted => nil}
+
+      assert {:stop, :unsupported} = start(values, fn _values -> {:error, :unsupported} end)
+
+      assert_received {:attempt, ^values}
+      refute_received {:attempt, _}
+      assert_receive {:rejected, %{path: @speed}}
+      assert_receive {:rejected, %{path: @undefaulted}}
+    end
+
+    test "stops with the reason when the component takes no parameters" do
+      assert {:stop, :unsupported} = start(%{}, fn _values -> {:error, :unsupported} end)
+      refute_received {:rejected, _}
+    end
+  end
+
+  defp start(values, attempt) do
+    test_pid = self()
+
+    ParamResolution.init_with_fallback(ParameterOnlyRobot, [:base, :fake], values, fn values ->
+      send(test_pid, {:attempt, values})
+      attempt.(values)
+    end)
+  end
+end

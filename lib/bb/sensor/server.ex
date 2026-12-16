@@ -86,41 +86,18 @@ defmodule BB.Sensor.Server do
         {nil, %{}}
       end
 
-    sensor_profile = %SensorProfile{joint_name: joint_name, transmission: transmission}
-    resolved_opts = Keyword.put(resolved_opts, :sensor_profile, sensor_profile)
+    base = %__MODULE__{
+      callback_module: callback_module,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      transmission: transmission,
+      transmission_subscriptions: transmission_subscriptions,
+      sensor_name: sensor_name,
+      joint_name: joint_name,
+      bb: bb
+    }
 
-    case OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      {:error, error} ->
-        {:stop, error}
-
-      {:ok, resolved_opts} ->
-        base = %__MODULE__{
-          callback_module: callback_module,
-          resolved_opts: resolved_opts,
-          raw_opts: raw_opts,
-          param_subscriptions: param_subscriptions,
-          param_values: param_values,
-          transmission: transmission,
-          transmission_subscriptions: transmission_subscriptions,
-          sensor_name: sensor_name,
-          joint_name: joint_name,
-          bb: bb
-        }
-
-        case callback_module.init(resolved_opts) do
-          {:ok, user_state} ->
-            {:ok, %{base | user_state: user_state}}
-
-          {:ok, user_state, timeout_or_continue} ->
-            {:ok, %{base | user_state: user_state}, timeout_or_continue}
-
-          {:stop, reason} ->
-            {:stop, reason}
-
-          :ignore ->
-            :ignore
-        end
-    end
+    ParamResolution.init_with_fallback(bb.robot, bb.path, param_values, &start(base, &1))
   end
 
   defp joint_name_for_sensor(%{robot: robot_module}, sensor_name) do
@@ -231,6 +208,38 @@ defmodule BB.Sensor.Server do
   @impl GenServer
   def terminate(reason, state) do
     state.callback_module.terminate(reason, state.user_state)
+  end
+
+  defp start(base, param_values) do
+    resolved_opts =
+      base.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:sensor_profile, %SensorProfile{
+        joint_name: base.joint_name,
+        transmission: base.transmission
+      })
+
+    with {:ok, resolved_opts} <-
+           OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
+      state = %{base | resolved_opts: resolved_opts, param_values: param_values}
+
+      case base.callback_module.init(resolved_opts) do
+        {:ok, user_state} ->
+          {:ok, %{state | user_state: user_state}}
+
+        {:ok, user_state, timeout_or_continue} ->
+          {:ok, %{state | user_state: user_state}, timeout_or_continue}
+
+        {:error, reason} ->
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+
+        :ignore ->
+          :ignore
+      end
+    end
   end
 
   defp changed_or({:changed, value}, _current), do: value

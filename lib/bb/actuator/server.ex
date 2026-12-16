@@ -140,52 +140,20 @@ defmodule BB.Actuator.Server do
         {nil, %{}}
       end
 
-    motor_profile = MotorProfile.from_joint(joint, transmission)
-    resolved_opts = Keyword.put(resolved_opts, :motor_profile, motor_profile)
+    base = %__MODULE__{
+      callback_module: callback_module,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      command_topic: command_topic,
+      transmission: transmission,
+      transmission_subscriptions: transmission_subscriptions,
+      joint: joint,
+      joint_name: joint_name,
+      actuator_name: actuator_name,
+      bb: bb
+    }
 
-    case OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      {:error, error} ->
-        {:stop, error}
-
-      {:ok, resolved_opts} ->
-        # Asked after validation, because a driver may derive its accepted
-        # payloads from its own options. The same list gates every transport,
-        # so narrowing holds for cast and call too, not just the published path.
-        #
-        command_payloads = callback_module.command_payloads(resolved_opts)
-
-        BB.PubSub.subscribe(bb.robot, command_topic, message_types: command_payloads)
-
-        base = %__MODULE__{
-          callback_module: callback_module,
-          resolved_opts: resolved_opts,
-          raw_opts: raw_opts,
-          param_subscriptions: param_subscriptions,
-          param_values: param_values,
-          command_topic: command_topic,
-          command_payloads: command_payloads,
-          transmission: transmission,
-          transmission_subscriptions: transmission_subscriptions,
-          joint: joint,
-          joint_name: joint_name,
-          actuator_name: actuator_name,
-          bb: bb
-        }
-
-        case callback_module.init(resolved_opts) do
-          {:ok, user_state} ->
-            {:ok, %{base | user_state: user_state}}
-
-          {:ok, user_state, timeout_or_continue} ->
-            {:ok, %{base | user_state: user_state}, timeout_or_continue}
-
-          {:stop, reason} ->
-            {:stop, reason}
-
-          :ignore ->
-            :ignore
-        end
-    end
+    ParamResolution.init_with_fallback(bb.robot, bb.path, param_values, &start(base, &1))
   end
 
   defp joint_for_actuator(%{robot: robot_module, path: path}) do
@@ -494,6 +462,50 @@ defmodule BB.Actuator.Server do
   @impl GenServer
   def terminate(reason, state) do
     state.callback_module.terminate(reason, state.user_state)
+  end
+
+  defp start(base, param_values) do
+    resolved_opts =
+      base.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:motor_profile, MotorProfile.from_joint(base.joint, base.transmission))
+
+    with {:ok, resolved_opts} <-
+           OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
+      # Asked after validation, because a driver may derive its accepted
+      # payloads from its own options. The same list gates every transport,
+      # so narrowing holds for cast and call too, not just the published path.
+      #
+      command_payloads = base.callback_module.command_payloads(resolved_opts)
+
+      BB.PubSub.subscribe(base.bb.robot, base.command_topic, message_types: command_payloads)
+
+      state = %{
+        base
+        | resolved_opts: resolved_opts,
+          param_values: param_values,
+          command_payloads: command_payloads
+      }
+
+      case base.callback_module.init(resolved_opts) do
+        {:ok, user_state} ->
+          {:ok, %{state | user_state: user_state}}
+
+        {:ok, user_state, timeout_or_continue} ->
+          {:ok, %{state | user_state: user_state}, timeout_or_continue}
+
+        {:error, reason} ->
+          # Starting again on other options may accept other payloads.
+          BB.PubSub.unsubscribe(base.bb.robot, base.command_topic)
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+
+        :ignore ->
+          :ignore
+      end
+    end
   end
 
   defp changed_or({:changed, value}, _current), do: value

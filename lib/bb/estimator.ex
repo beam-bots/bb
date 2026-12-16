@@ -149,10 +149,20 @@ defmodule BB.Estimator do
 
   Return `{:ok, state}` or `{:ok, state, timeout_or_continue}` on success,
   `{:stop, reason}` to abort startup, or `:ignore` to skip this estimator.
+
+  Return `{:error, reason}` to refuse the parameter values the options were
+  resolved from, before touching any hardware. The refusal is reported as one
+  from `c:handle_options/2` is, every option taken from a parameter is put
+  back to the parameter's declared default, and `init/1` is called once more
+  with the defaults. The estimator stops if the defaults are refused too, or if
+  none of its parameters had a different default to go back to. Return
+  `{:stop, reason}` for anything else, such as hardware that can't be
+  reached. See "Refusing a value" in `BB.Parameter`.
   """
   @callback init(opts :: keyword()) ::
               {:ok, state :: term()}
               | {:ok, state :: term(), timeout() | :hibernate | {:continue, term()}}
+              | {:error, reason :: term()}
               | {:stop, reason :: term()}
               | :ignore
 

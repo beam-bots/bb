@@ -115,8 +115,17 @@ defmodule BB.Command do
   - `:context` - The command context
 
   The default implementation returns `{:ok, Map.new(opts)}`.
+
+  Return `{:error, reason}` to refuse the parameter values the options were
+  resolved from, before touching any hardware. The refusal is reported as one
+  from `c:handle_options/2` is, every option taken from a parameter is put
+  back to the parameter's declared default, and `init/1` is called once more
+  with the defaults. The command stops if the defaults are refused too, or if
+  none of its parameters had a different default to go back to. Return
+  `{:stop, reason}` for anything else, such as hardware that can't be
+  reached. See "Refusing a value" in `BB.Parameter`.
   """
-  @callback init(opts :: keyword()) :: {:ok, state()} | {:stop, term()}
+  @callback init(opts :: keyword()) :: {:ok, state()} | {:error, term()} | {:stop, term()}
 
   @doc """
   Execute the command with the given goal.

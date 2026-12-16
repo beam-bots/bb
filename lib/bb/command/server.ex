@@ -95,41 +95,24 @@ defmodule BB.Command.Server do
         Process.send_after(self(), :command_timeout, timeout)
       end
 
-    case OptionsSchema.validate(callback_module, resolved_opts, []) do
-      {:error, error} ->
-        {:stop, error}
+    base = %__MODULE__{
+      callback_module: callback_module,
+      context: context,
+      goal: goal,
+      execution_id: execution_id,
+      runtime_pid: runtime_pid,
+      timeout_ref: timeout_ref,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      awaiting: []
+    }
 
-      {:ok, resolved_opts} ->
-        user_opts =
-          Keyword.merge(resolved_opts,
-            bb: %{robot: context.robot_module},
-            goal: goal,
-            context: context
-          )
-
-        case wrap_callback(nil, callback_module, :init, [user_opts]) do
-          {:ok, user_state} ->
-            state = %__MODULE__{
-              callback_module: callback_module,
-              context: context,
-              goal: goal,
-              execution_id: execution_id,
-              runtime_pid: runtime_pid,
-              timeout_ref: timeout_ref,
-              resolved_opts: resolved_opts,
-              raw_opts: raw_opts,
-              param_subscriptions: param_subscriptions,
-              param_values: param_values,
-              awaiting: [],
-              user_state: user_state
-            }
-
-            {:ok, state, {:continue, :execute}}
-
-          {:stop, reason} ->
-            {:stop, reason}
-        end
-    end
+    ParamResolution.init_with_fallback(
+      context.robot_state,
+      callback_module,
+      param_values,
+      &start(base, &1)
+    )
   end
 
   @impl GenServer
@@ -379,5 +362,36 @@ defmodule BB.Command.Server do
 
       # Re-raise to trigger normal GenServer crash handling
       reraise exception, stacktrace
+  end
+
+  defp start(base, param_values) do
+    resolved_opts = ParamResolution.substitute(base.raw_opts, param_values)
+
+    with {:ok, resolved_opts} <- OptionsSchema.validate(base.callback_module, resolved_opts, []) do
+      user_opts =
+        Keyword.merge(resolved_opts,
+          bb: %{robot: base.context.robot_module},
+          goal: base.goal,
+          context: base.context
+        )
+
+      case wrap_callback(nil, base.callback_module, :init, [user_opts]) do
+        {:ok, user_state} ->
+          state = %{
+            base
+            | resolved_opts: resolved_opts,
+              param_values: param_values,
+              user_state: user_state
+          }
+
+          {:ok, state, {:continue, :execute}}
+
+        {:error, reason} ->
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+      end
+    end
   end
 end

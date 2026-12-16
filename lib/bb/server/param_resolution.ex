@@ -166,6 +166,35 @@ defmodule BB.Server.ParamResolution do
   def handle_change(_param_path, _subscriptions, _values, _robot_module_or_state), do: :ignored
 
   @doc """
+  Start a component, falling back on its parameters' declared defaults if it
+  refuses the values it was started with.
+
+  `attempt` is called with parameter values and returns what the server's
+  `init/1` returns, or `{:error, reason}` when the component refuses them -
+  its `init/1` returned `{:error, reason}`, or the options failed its
+  `options_schema/0`.
+
+  On a refusal every parameter in `values` is reported, and each one whose
+  declared default differs from its value is put back to that default.
+  `attempt` is then called once more with the defaults. If no parameter could
+  be put back, or the defaults are refused too, the server stops with the
+  reason.
+  """
+  @spec init_with_fallback(
+          module() | RobotState.t(),
+          [atom()] | module(),
+          values(),
+          (values() -> result)
+        ) :: result | {:stop, term()}
+        when result: term()
+  def init_with_fallback(robot_module_or_state, component, values, attempt) do
+    case attempt.(values) do
+      {:error, reason} -> fall_back(robot_module_or_state, component, values, reason, attempt)
+      result -> result
+    end
+  end
+
+  @doc """
   Report that a component refused the change in `changed`.
 
   `kept` holds the parameter values the component keeps running on and
@@ -196,6 +225,49 @@ defmodule BB.Server.ParamResolution do
       ) do
     value = Map.get(refused, changed.path, changed.new_value)
     report(robot_module_or_state, component, changed.path, value, revert(changed, kept), reason)
+  end
+
+  defp fall_back(robot_module_or_state, component, values, reason, attempt) do
+    {_robot_module, robot_state} = normalise_robot_arg(robot_module_or_state)
+
+    defaults =
+      Map.new(values, fn {param_path, value} ->
+        {param_path, default_or(robot_state, param_path, value)}
+      end)
+
+    for {param_path, value} <- values do
+      revert = revert_to_default(value, Map.fetch!(defaults, param_path))
+      report(robot_module_or_state, component, param_path, value, revert, reason)
+    end
+
+    retry(robot_module_or_state, component, values, defaults, reason, attempt)
+  end
+
+  defp default_or(robot_state, param_path, value) do
+    case RobotState.get_parameter_default(robot_state, param_path) do
+      {:ok, default} -> default
+      {:error, :not_found} -> value
+    end
+  end
+
+  defp revert_to_default(value, value), do: :keep
+  defp revert_to_default(_value, default), do: {:revert, default}
+
+  defp retry(_robot_module_or_state, _component, values, values, reason, _attempt),
+    do: {:stop, reason}
+
+  defp retry(robot_module_or_state, component, _values, defaults, _reason, attempt) do
+    case attempt.(defaults) do
+      {:error, reason} ->
+        for {param_path, value} <- defaults do
+          report(robot_module_or_state, component, param_path, value, :keep, reason)
+        end
+
+        {:stop, reason}
+
+      result ->
+        result
+    end
   end
 
   defp revert(%ParameterChanged{source: :rejected}, _kept), do: :keep

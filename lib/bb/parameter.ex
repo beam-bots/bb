@@ -108,6 +108,19 @@ defmodule BB.Parameter do
   A component should not refuse a change that makes its hardware safer, such
   as a lower speed or effort limit: refusing keeps the old, less safe value in
   force. It should stop instead, by returning `{:stop, reason}`.
+
+  ### At start-up
+
+  A component can also be started on a value it can't use - one persisted by
+  the parameter store, set while it wasn't running, or written for different
+  hardware. Its `init/1` refuses by returning `{:error, reason}`, and a value
+  failing its `options_schema/0` is refused the same way. Each of its
+  parameters is reported as above, every one whose declared default differs
+  from its value is put back to that default (persisted, and published with
+  `source: :rejected`), and `init/1` is called once more with the defaults. If
+  the defaults are refused too, or none of its parameters had a different
+  default to go back to, the component stops as it would have before, and
+  its supervisor restarts it or gives up.
   """
 
   alias BB.Robot.Runtime
