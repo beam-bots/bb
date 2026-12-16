@@ -244,7 +244,12 @@ defmodule BB.CollisionTest do
       clear_of_base = [Collision.obstacle(:sphere, Vec3.new(0.07, 0.0, 0.0), 0.01)]
       touching_base = [Collision.obstacle(:sphere, Vec3.new(0.045, 0.0, 0.0), 0.01)]
 
+      # This sphere's AABB overlaps the base's, so it reaches the narrow phase,
+      # but it is 0.0141 m from the base's vertical edge at (0.05, 0.05).
+      past_base_edge = [Collision.obstacle(:sphere, Vec3.new(0.06, 0.06, 0.0), 0.012)]
+
       assert [] = Collision.detect_collisions(robot, positions, clear_of_base)
+      assert [] = Collision.detect_collisions(robot, positions, past_base_edge)
       assert [%{link_a: :base}] = Collision.detect_collisions(robot, positions, touching_base)
     end
   end
@@ -273,7 +278,13 @@ defmodule BB.CollisionTest do
       above_cube = [Collision.obstacle(:sphere, Vec3.new(0.5, 0.5, 1.2), 0.05)]
       inside_cube = [Collision.obstacle(:sphere, Vec3.new(0.9, 0.9, 0.9), 0.05)]
 
+      # This sphere's AABB overlaps the cube's, so it reaches the narrow phase,
+      # but it is 0.085 m from the cube's vertical edge at (1, 1) - inside the
+      # bounding sphere, outside the box.
+      past_cube_edge = [Collision.obstacle(:sphere, Vec3.new(1.06, 1.06, 0.5), 0.07)]
+
       assert [] = Collision.detect_collisions(robot, positions, above_cube)
+      assert [] = Collision.detect_collisions(robot, positions, past_cube_edge)
       assert [%{link_a: :cube}] = Collision.detect_collisions(robot, positions, inside_cube)
     end
 
