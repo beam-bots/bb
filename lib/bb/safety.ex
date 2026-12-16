@@ -242,9 +242,6 @@ defmodule BB.Safety do
         Controller.disarm(robot_module, opts)
 
       command_name ->
-        # The command may be refused - while an arm command is still running,
-        # the robot is `:disarmed` - and must not leave that arm to go ahead.
-        Controller.fence_arming(robot_module)
         route_disarm(robot_module, command_name, opts)
     end
   end

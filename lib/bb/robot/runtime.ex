@@ -1046,10 +1046,11 @@ defmodule BB.Robot.Runtime do
   # A disarm must never wait: it refuses every command waiting to start, tells
   # every running command to stop, whatever its category, without waiting for
   # them, and takes no notice of category limits. A disarm command refused on a
-  # disarmed robot still refuses those waiting, since one may be an arm
-  # command.
+  # disarmed robot still refuses those waiting, and fences off those running,
+  # since one may be an arm command.
   defp start_disarm(command, goal, execution_id, state) do
     goal = coerce_goal(goal, command.arguments)
+    fence_arming_if_disarmed(state.robot_module)
     arming = SafetyController.arming(state.robot_module)
     state = preempt_pending_starts(state, fn _pending -> true end, command)
 
@@ -1064,6 +1065,18 @@ defmodule BB.Robot.Runtime do
       {:error, _} = error ->
         {:reply, error, state}
     end
+  end
+
+  # Only a disarmed robot: an armed one's disarm is fenced by the controller's
+  # own disarm, and the controller can be busy in that for seconds. A fence
+  # that times out is still queued ahead of any arm requested after it, so the
+  # runtime carries on rather than crash.
+  defp fence_arming_if_disarmed(robot_module) do
+    if BB.Safety.state(robot_module) == :disarmed do
+      SafetyController.fence_arming(robot_module)
+    end
+  catch
+    :exit, {:timeout, _call} -> :ok
   end
 
   # Telling the running commands to stop can block, and the robot can be

@@ -357,8 +357,9 @@ defmodule BB.Safety.Controller do
   end
 
   @doc false
-  # For a disarm request that never reaches `disarm/2` - one routed to a
-  # command that is refused - so it still stops running commands from arming.
+  # Called by the runtime for every disarm command requested on a disarmed
+  # robot, since one that is refused never reaches `disarm/2` and must still
+  # stop running commands from arming.
   @spec fence_arming(module()) :: :ok | {:error, :not_registered}
   def fence_arming(robot_module), do: call(robot_module, :fence_arming)
 

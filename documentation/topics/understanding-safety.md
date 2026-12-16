@@ -491,8 +491,8 @@ generated `MyRobot.disarm()`, or a reactive controller's
   command, and whether or not that command was allowed to run. An arm
   command that hadn't started yet, because it was waiting for the commands
   it cancels to stop, is refused too: with `BB.Error.State.Preempted` when
-  the disarm goes through `BB.Safety.disarm/2` and the robot has a
-  `disarm`-flagged command, and otherwise with
+  the robot has a `disarm`-flagged command, whether the disarm goes through
+  `BB.Safety.disarm/2` or `MyRobot.disarm()`, and otherwise with
   `{:error, :safety_state_changed}`, since every disarm request on a
   disarmed robot counts as a safety transition. Commands requested after the
   disarm arm as normal. The command is identified by its
