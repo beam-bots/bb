@@ -122,12 +122,12 @@ defmodule BB.MessageTypesReferenceTest do
     end
   end
 
-  defp documented_fields(rows), do: Map.new(rows, &{&1.field, &1.required})
+  defp documented_fields(rows), do: rows |> Enum.map(&{&1.field, &1.required}) |> Enum.sort()
 
   defp schema_fields(module) do
-    Map.new(module.schema().schema, fn {field, opts} ->
-      {field, if(opts[:required], do: "Yes", else: "No")}
-    end)
+    module.schema().schema
+    |> Enum.map(fn {field, opts} -> {field, if(opts[:required], do: "Yes", else: "No")} end)
+    |> Enum.sort()
   end
 
   defp expected_rows(module) do
