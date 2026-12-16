@@ -8,6 +8,7 @@ defmodule BB.Robot.StateSystemTest do
   alias BB.Dsl.Info
   alias BB.Dsl.State
   alias BB.Robot.Runtime
+  alias Spark.Dsl.Extension
 
   describe "states DSL" do
     defmodule RobotWithCustomStates do
@@ -807,8 +808,6 @@ defmodule BB.Robot.StateSystemTest do
   end
 
   describe "compile-time validation" do
-    import ExUnit.CaptureIO
-
     test "rejects an undefined state in allowed_states" do
       assert_raise Spark.Error.DslError,
                    ~r/references undefined states: \[:nonexistent_state\]/,
@@ -888,35 +887,99 @@ defmodule BB.Robot.StateSystemTest do
       end
     end
 
-    test "verifier warns about undefined category reference" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidCategoryRef#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects an undefined category" do
+      assert_raise Spark.Error.DslError,
+                   ~r/references undefined category: :nonexistent_category/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule InvalidCategoryRef#{System.unique_integer([:positive])} do
+                       use BB
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
+                       commands do
+                         command :arm do
+                           handler BB.Command.Arm
+                           allowed_states [:disarmed]
+                         end
 
-              command :bad_cmd do
-                handler BB.Test.ImmediateSuccessCommand
-                category :nonexistent_category
-                allowed_states [:idle]
-              end
+                         command :bad_cmd do
+                           handler BB.Test.ImmediateSuccessCommand
+                           category :nonexistent_category
+                           allowed_states [:idle]
+                         end
+                       end
+
+                       topology do
+                         link :base_link
+                       end
+                     end
+                     """)
+                   end
+    end
+
+    test "rejects an undefined category in cancel" do
+      assert_raise Spark.Error.DslError,
+                   ~r/cancel option references undefined categories: \[:nonexistent_category\]/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule InvalidCancelRef#{System.unique_integer([:positive])} do
+                       use BB
+
+                       commands do
+                         category :motion
+
+                         command :arm do
+                           handler BB.Command.Arm
+                           allowed_states [:disarmed]
+                         end
+
+                         command :bad_cmd do
+                           handler BB.Test.ImmediateSuccessCommand
+                           cancel [:motion, :nonexistent_category]
+                           allowed_states [:idle]
+                         end
+                       end
+
+                       topology do
+                         link :base_link
+                       end
+                     end
+                     """)
+                   end
+    end
+
+    test "accepts cancel :* across declared categories" do
+      [{robot, _} | _] =
+        Code.compile_string("""
+        defmodule WildcardCancel#{System.unique_integer([:positive])} do
+          use BB
+
+          commands do
+            category :motion
+
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
             end
 
-            topology do
-              link :base_link
+            command :stop_all do
+              handler BB.Test.ImmediateSuccessCommand
+              cancel :*
+              allowed_states [:idle]
             end
           end
-          """)
-        end)
 
-      assert output =~ "references undefined category"
-      assert output =~ ":nonexistent_category"
+          topology do
+            link :base_link
+          end
+        end
+        """)
+
+      stop_all =
+        robot
+        |> Extension.get_entities([:commands])
+        |> Enum.find(&(Map.get(&1, :name) == :stop_all))
+
+      assert Enum.sort(stop_all.cancel) == [:default, :motion]
     end
   end
 end
