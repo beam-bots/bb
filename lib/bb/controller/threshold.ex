@@ -45,6 +45,21 @@ defmodule BB.Controller.Threshold do
 
   For a nested `:field`, a `nil` anywhere along the path counts as a `nil`
   reading, and a map that lacks the next key is ignored.
+
+  ## Non-numeric readings
+
+  A field that holds anything other than a number or `nil` - `:error`, a
+  string, a list, a map - can't be checked against a limit. Either the publisher
+  reports a failed read as something other than `nil`, or `:field` points at the
+  wrong part of the message, such as `JointState`'s `:positions` list. Rather
+  than compare it by term order, under which every non-number is above every
+  number, the controller raises `BB.Error.Invalid.Reading` and crashes.
+
+  The action does not fire. The controller's supervisor restarts it, so:
+
+  - a one-off non-numeric reading costs a restart, and is otherwise lost;
+  - readings that keep arriving non-numeric crash it again and again, until
+    the restarts escalate through supervision and the robot latches `:error`.
   """
 
   use BB.Controller,
@@ -77,6 +92,7 @@ defmodule BB.Controller.Threshold do
     ]
 
   alias BB.Controller.PatternMatch
+  alias BB.Error.Invalid
 
   @impl BB.Controller
   def init(opts) do
@@ -87,20 +103,34 @@ defmodule BB.Controller.Threshold do
       raise ArgumentError, "BB.Controller.Threshold requires at least one of :min or :max"
     end
 
-    match_fn = build_match_fn(List.wrap(opts[:field]), min, max, opts[:allow_nil?])
-    pattern_opts = Keyword.put(opts, :match, match_fn)
+    pattern_opts = Keyword.put(opts, :match, build_match_fn(opts))
 
     PatternMatch.init(pattern_opts)
   end
 
   defdelegate handle_info(msg, state), to: PatternMatch
 
-  defp build_match_fn(path, min, max, allow_nil?) do
+  defp build_match_fn(opts) do
+    controller = List.last(opts[:bb].path)
+    field = opts[:field]
+    path = List.wrap(field)
+    min = opts[:min]
+    max = opts[:max]
+    allow_nil? = opts[:allow_nil?]
+
     fn msg ->
       case fetch_field(msg.payload, path) do
-        {:ok, nil} -> not allow_nil?
-        {:ok, value} -> threshold_exceeded?(value, min, max)
-        :error -> false
+        {:ok, nil} ->
+          not allow_nil?
+
+        {:ok, value} when is_number(value) ->
+          threshold_exceeded?(value, min, max)
+
+        {:ok, value} ->
+          raise Invalid.Reading, controller: controller, field: field, value: value
+
+        :error ->
+          false
       end
     end
   end

@@ -126,6 +126,32 @@ A message without the field at all is a different kind of message, and is
 ignored. For a nested `:field`, a `nil` anywhere along the path counts as a
 `nil` reading, and a map that lacks the next key is ignored.
 
+### Non-numeric Readings
+
+A field that holds anything other than a number or `nil` - `:error`, a
+string, a list, a map - can't be checked against a limit. It means either the
+publisher reports a failed read as something other than `nil`, or `:field`
+points at the wrong part of the message: `field: :positions` on a `JointState`
+finds a list of positions, not one reading.
+
+A Threshold doesn't compare such a value. Under Elixir's term ordering every
+atom, string, list and map sorts above every number, so the comparison would
+trip every `:max` and never trip a `:min`. Instead the controller raises
+`BB.Error.Invalid.Reading`, naming itself, the field and the value, and
+crashes. The action does not fire.
+
+Its supervisor restarts it, which has consequences you should plan for:
+
+- A one-off non-numeric reading costs a restart and is otherwise lost. The
+  limit isn't checked for that message.
+- Readings that keep arriving non-numeric crash the controller again and
+  again. Once the restarts exceed the controller supervisor's budget the
+  failure escalates through supervision, the safety system disarms the robot,
+  and it latches `:error` until `BB.Safety.force_disarm/1`.
+
+If your publisher can't help reporting failures as something other than `nil`,
+use a PatternMatch with a predicate that decides what those values mean.
+
 ## Examples
 
 ### Current Limiting

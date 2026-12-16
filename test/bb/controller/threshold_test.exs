@@ -42,6 +42,7 @@ defmodule BB.Controller.ThresholdTest do
   alias BB.Controller.Action
   alias BB.Controller.Threshold
   alias BB.Controller.ThresholdTest.{Notify, OtherReading, Reading, Unrelated}
+  alias BB.Error.Invalid
 
   defmodule Robot do
     @moduledoc false
@@ -117,6 +118,14 @@ defmodule BB.Controller.ThresholdTest do
                   min: 11.0,
                   cooldown_ms: 0,
                   action: handle_event(&Notify.triggered/2)}
+
+      controller :whole_supply,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :whole_supply],
+                  field: :supply,
+                  max: 13.0,
+                  cooldown_ms: 0,
+                  action: handle_event(&Notify.triggered/2)}
     end
 
     topology do
@@ -182,6 +191,48 @@ defmodule BB.Controller.ThresholdTest do
       assert_receive {:triggered, :supply, %Reading{supply: %{voltage: 10.5}}}
 
       publish(:supply, %Reading{supply: %{voltage: 12.0}})
+      refute_triggered(:supply)
+    end
+  end
+
+  describe "a non-numeric reading" do
+    setup :start_robot
+
+    test "crashes a min threshold rather than passing it" do
+      error = assert_crashes_on(:supply, %Reading{supply: %{voltage: :error}})
+
+      assert %Invalid.Reading{controller: :supply, field: [:supply, :voltage], value: :error} =
+               error
+
+      assert Exception.message(error) =~ ":supply"
+      assert Exception.message(error) =~ ":error"
+    end
+
+    test "crashes a max threshold rather than tripping it" do
+      assert %Invalid.Reading{value: "timeout"} =
+               assert_crashes_on(:whole_supply, %Reading{supply: "timeout"})
+    end
+
+    test "crashes when the field holds a list" do
+      assert %Invalid.Reading{value: [12.0]} =
+               assert_crashes_on(:whole_supply, %Reading{supply: [12.0]})
+    end
+
+    test "crashes when the field holds a map" do
+      assert %Invalid.Reading{controller: :whole_supply, field: :supply, value: %{voltage: 12.0}} =
+               assert_crashes_on(:whole_supply, %Reading{supply: %{voltage: 12.0}})
+    end
+
+    test "crashes with allow_nil?: true, which only covers nil" do
+      assert %Invalid.Reading{value: :error} =
+               assert_crashes_on(:lenient_supply, %Reading{supply: %{voltage: :error}})
+    end
+
+    test "an integer reading is compared as a number" do
+      publish(:supply, %Reading{supply: %{voltage: 10}})
+      assert_receive {:triggered, :supply, %Reading{supply: %{voltage: 10}}}
+
+      publish(:supply, %Reading{supply: %{voltage: 12}})
       refute_triggered(:supply)
     end
   end
@@ -276,6 +327,17 @@ defmodule BB.Controller.ThresholdTest do
       BB.Message.new!(payload.__struct__, controller, Map.to_list(Map.from_struct(payload)))
 
     BB.publish(Robot, [:sensor, controller], message)
+  end
+
+  defp assert_crashes_on(controller, payload) do
+    pid = BB.Process.whereis(Robot, controller)
+    ref = Process.monitor(pid)
+
+    publish(controller, payload)
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, {%Invalid.Reading{} = error, _stacktrace}}
+    refute_received {:triggered, ^controller, _}
+    error
   end
 
   defp refute_triggered(controller) do
