@@ -999,6 +999,10 @@ defmodule BB.Robot.Runtime do
     end)
   end
 
+  # `Process.alive?/1` raises for a pid on another node, so a remote caller is
+  # taken to be still waiting.
+  defp check_caller_alive({caller, _tag}) when node(caller) != node(), do: :ok
+
   defp check_caller_alive({caller, _tag}) do
     if Process.alive?(caller), do: :ok, else: {:error, :caller_down}
   end
@@ -1352,14 +1356,17 @@ defmodule BB.Robot.Runtime do
 
   # Stopping runs the command's own callbacks, which can block or call back
   # into the runtime, so when nothing waits for it, it is done off this
-  # process.
+  # process. The task supervisor has no child limit, so a task that can't be
+  # started means something is badly wrong, and a command never told to stop
+  # would hold its slot for good.
   defp stop_cancelled_command(state, pid, reason) do
-    Task.Supervisor.start_child(
-      BB.Process.via(state.robot_module, BB.TaskSupervisor),
-      BB.Command,
-      :stop,
-      [pid, reason, state.cancel_timeout]
-    )
+    {:ok, _task} =
+      Task.Supervisor.start_child(
+        BB.Process.via(state.robot_module, BB.TaskSupervisor),
+        BB.Command,
+        :stop,
+        [pid, reason, state.cancel_timeout]
+      )
   end
 
   defp spawn_command_server(state, command, category, goal, execution_id, arming) do
