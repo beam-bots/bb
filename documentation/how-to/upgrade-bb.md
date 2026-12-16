@@ -170,7 +170,7 @@ The upgrader warns about every `transmission` inside a sensor that isn't in a
 ### Disarming and commands
 
 The upgrader warns about every `cancel_timeout:` it can't show is in range,
-and every call to `BB.Command.cancel`.
+and every call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`.
 
 - **A disarm cancels every running command,** in every category, with
   `{:shutdown, :disarmed}`. It used to be refused while another command was

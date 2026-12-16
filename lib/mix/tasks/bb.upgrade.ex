@@ -35,9 +35,11 @@ if Code.ensure_loaded?(Igniter) do
     In every file, it warns about each `cancel_timeout:` that isn't a literal
     integer from 1 to 4000, which a robot now refuses to start with, and each
     other mention of `:cancel_timeout`, whose value it can't check. It also
-    warns about each call to `BB.Command.cancel`, written in full or as
-    `Command.cancel`, since a cancelled command that doesn't stop in time is
-    now killed without running its `terminate/2`.
+    warns about each call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`,
+    written in full or through an alias (`Command`, `Robot.Runtime`,
+    `Runtime`), since a cancelled command that doesn't stop in time is now
+    killed without running its `terminate/2`. A `cancel` called after
+    `import` isn't found.
     """
 
     use Igniter.Mix.Task
@@ -205,7 +207,13 @@ if Code.ensure_loaded?(Igniter) do
       {_ast, findings} =
         Macro.prewalk(ast, [], fn
           {{:., _, [{:__aliases__, _, aliases}, :cancel]}, meta, _args} = node, findings
-          when aliases in [[:BB, :Command], [:Command]] ->
+          when aliases in [
+                 [:BB, :Command],
+                 [:Command],
+                 [:BB, :Robot, :Runtime],
+                 [:Robot, :Runtime],
+                 [:Runtime]
+               ] ->
             {node, [{:command_cancel, meta[:line]} | findings]}
 
           node, findings ->
@@ -279,8 +287,9 @@ if Code.ensure_loaded?(Igniter) do
     defp warning(:command_cancel, locations) do
       """
       bb 0.39.0 kills a command that hasn't stopped within 3000 milliseconds of
-      `BB.Command.cancel/1`, or of `cancel/2`'s timeout, where it used to wait
-      for as long as the command took. A killed command's `terminate/2` and
+      `BB.Command.cancel/1`, or of `cancel/2`'s timeout, and one stopped with
+      `BB.Robot.Runtime.cancel/1` after the robot's `:cancel_timeout`, where it
+      used to wait for as long as the command took. A killed command's `terminate/2` and
       `result/1` don't run, so a command that makes its hardware safe in
       `terminate/2`, and takes longer than that, now skips it. Check the
       commands each of these cancels:
