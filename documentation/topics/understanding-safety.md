@@ -406,10 +406,14 @@ re-armed, while the command waits, it is refused with
 `{:error, :safety_state_changed}` rather than started.
 
 The same goes for every command, the disarm command included: the runtime
-notes the robot's arming when a command is requested, before it tells any
-other command to stop, and a command refuses to start under any other. So a
-command never runs under an arming it wasn't requested in, however long
-stopping other commands or starting its process takes. A disarm command
+notes the robot's arming and safety state when a command is requested,
+before it tells any other command to stop, and a command refuses to start
+under any other. So a command never runs under an arming it wasn't requested
+in, or one allowed while disarmed on a robot latched in `:error`, however
+long stopping other commands, starting its process or its own `init/1`
+takes. If the change comes while its `init/1` runs, it has already been
+started, so `execute/3` returns its pid and `BB.Command.await/2` returns
+`{:error, :safety_state_changed}`; `handle_command/3` never runs. A disarm command
 refused this way through `BB.Safety.disarm/2` is followed by a direct disarm,
 as for any disarm command that can't start.
 

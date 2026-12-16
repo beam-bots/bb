@@ -36,6 +36,7 @@ defmodule BB.Command.Server do
     :goal,
     :execution_id,
     :runtime_pid,
+    :arming,
     :timeout_ref,
     :resolved_opts,
     :raw_opts,
@@ -50,6 +51,7 @@ defmodule BB.Command.Server do
           goal: BB.Command.goal(),
           execution_id: reference(),
           runtime_pid: pid(),
+          arming: arming(),
           timeout_ref: reference() | nil,
           resolved_opts: keyword(),
           raw_opts: keyword(),
@@ -57,6 +59,17 @@ defmodule BB.Command.Server do
           awaiting: [GenServer.from()],
           user_state: term()
         }
+
+  @typedoc """
+  The robot's safety state and arm epoch together. The epoch alone can't tell
+  `:disarmed` from `:error`, as neither has one.
+  """
+  @type arming ::
+          {BB.Safety.Controller.safety_state(), {:ok, BB.Safety.Controller.epoch()} | :error}
+
+  @doc false
+  @spec arming(module()) :: arming()
+  def arming(robot_module), do: {BB.Safety.state(robot_module), BB.Safety.epoch(robot_module)}
 
   @doc false
   def start_link(init_arg) do
@@ -75,31 +88,24 @@ defmodule BB.Command.Server do
 
     # Subscribed before the arming the runtime admitted this command under is
     # compared, so a safety transition the runtime didn't see is caught either
-    # here or as a message once the command runs, and the command never runs
-    # under a different arming.
+    # here, before the command's own `init/1`, or as a message once the command
+    # runs.
     PubSub.subscribe(context.robot_module, [:state_machine])
 
-    case BB.Safety.epoch(context.robot_module) do
+    case arming(context.robot_module) do
       ^arming -> init_subscribed(init_arg, context)
       _changed -> {:stop, :safety_state_changed}
     end
   end
 
+  # The command's own `init/1` can block, and the robot can be disarmed and
+  # re-armed meanwhile. The transition waits in the mailbox behind this
+  # continue, so the arming is compared again before the command runs.
   @impl GenServer
-  def handle_continue(:execute, state) do
-    case wrap_callback(state, state.callback_module, :handle_command, [
-           state.goal,
-           state.context,
-           state.user_state
-         ]) do
-      {:noreply, user_state} ->
-        {:noreply, %{state | user_state: user_state}}
-
-      {:noreply, user_state, action} ->
-        {:noreply, %{state | user_state: user_state}, action}
-
-      {:stop, reason, user_state} ->
-        {:stop, reason, %{state | user_state: user_state}}
+  def handle_continue(:execute, %{arming: arming} = state) do
+    case arming(state.context.robot_module) do
+      ^arming -> execute(state)
+      _changed -> {:stop, {:shutdown, :safety_state_changed}, state}
     end
   end
 
@@ -254,6 +260,23 @@ defmodule BB.Command.Server do
     :ok
   end
 
+  defp execute(state) do
+    case wrap_callback(state, state.callback_module, :handle_command, [
+           state.goal,
+           state.context,
+           state.user_state
+         ]) do
+      {:noreply, user_state} ->
+        {:noreply, %{state | user_state: user_state}}
+
+      {:noreply, user_state, action} ->
+        {:noreply, %{state | user_state: user_state}, action}
+
+      {:stop, reason, user_state} ->
+        {:stop, reason, %{state | user_state: user_state}}
+    end
+  end
+
   defp init_subscribed(init_arg, context) do
     callback_module = Keyword.fetch!(init_arg, :callback_module)
     goal = Keyword.fetch!(init_arg, :goal)
@@ -292,6 +315,7 @@ defmodule BB.Command.Server do
               goal: goal,
               execution_id: execution_id,
               runtime_pid: runtime_pid,
+              arming: Keyword.fetch!(init_arg, :arming),
               timeout_ref: timeout_ref,
               resolved_opts: resolved_opts,
               raw_opts: raw_opts,
@@ -307,6 +331,9 @@ defmodule BB.Command.Server do
         end
     end
   end
+
+  defp extract_result({:shutdown, :safety_state_changed}, _state),
+    do: {:error, :safety_state_changed}
 
   # A callback that raised never got to record a result, so `result/1` would
   # describe a command that hadn't finished rather than the crash.
