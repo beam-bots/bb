@@ -180,7 +180,9 @@ end
 
 `BB.Message` wraps payloads with timestamp/frame_id. Payload types use `use BB.Message` with a schema for validation via Spark.Options.
 
-**Payload physical quantities are SI** (metres, radians, kelvin, volts), converted by the publisher. Schemas carry no units, so subscribers depend on it. Known exceptions: times (envelope nanoseconds; actuator `duration`/`time_from_start`/`expected_arrival` in integer milliseconds; `LaserScan` seconds) and `BatteryState` charge/capacity in ampere-hours, following ROS.
+Every `use BB.Message` payload in `lib/` needs a section in `documentation/reference/message-types.md` whose field table matches its schema's fields and required flags - `test/message_types_reference_test.exs` enforces it. Each schema field's `doc` states its unit, and the table's description repeats it.
+
+**Payload physical quantities are SI** (metres, radians, kelvin, volts), converted by the publisher. Schema types carry no units, so subscribers depend on it. Known exceptions: times (envelope nanoseconds; actuator `duration`/`time_from_start`/`expected_arrival` in integer milliseconds; `LaserScan` seconds) and `BatteryState` charge/capacity in ampere-hours, following ROS.
 
 **Payload naming conventions** under `BB.Message.Sensor.*` and `BB.Message.Actuator.*`:
 
