@@ -386,14 +386,14 @@ defmodule BB.Controller.ThresholdTest do
     end
   end
 
-  describe "a non-numeric reading on an armed robot wired to disarm" do
+  describe "an armed robot wired to disarm" do
     setup do
       start_supervised!(DisarmRobot)
       :ok = BB.Safety.arm(DisarmRobot)
       :ok
     end
 
-    test "disarms the robot, then crashes the controller, which is restarted" do
+    test "disarms on a non-numeric reading, then the controller crashes and is restarted" do
       BB.subscribe(DisarmRobot, [:state_machine])
       controller = BB.Process.whereis(DisarmRobot, :over_current)
       controllers = BB.Process.whereis(DisarmRobot, BB.ControllerSupervisor)
@@ -421,7 +421,7 @@ defmodule BB.Controller.ThresholdTest do
 
     # While the safety controller is suspended the disarm can't finish, so the
     # robot only disarms if the disarm outlives the controller that started it.
-    test "carries on disarming after the controller has crashed" do
+    test "carries on disarming after a non-numeric reading has crashed the controller" do
       BB.subscribe(DisarmRobot, [:state_machine])
       safety = BB.Process.whereis(DisarmRobot, BB.Safety.Controller)
       controller = BB.Process.whereis(DisarmRobot, :over_current)
@@ -437,6 +437,21 @@ defmodule BB.Controller.ThresholdTest do
 
       assert_receive {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :disarmed}}},
                      @disarm_timeout
+    end
+
+    # The runtime's calls time out after five seconds, and the disarm then falls
+    # back to the safety controller.
+    test "disarms while the runtime is unresponsive" do
+      BB.subscribe(DisarmRobot, [:state_machine])
+      runtime = BB.Process.whereis(DisarmRobot, BB.Robot.Runtime)
+      :sys.suspend(runtime)
+
+      publish(DisarmRobot, :over_current, %Reading{supply: %{current: 5.0}})
+
+      assert_receive {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :disarmed}}},
+                     @disarm_timeout + 5_000
+
+      :sys.resume(runtime)
     end
   end
 

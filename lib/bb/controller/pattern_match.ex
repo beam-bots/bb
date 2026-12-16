@@ -69,7 +69,7 @@ defmodule BB.Controller.PatternMatch do
     ]
 
   alias BB.Controller.Action
-  alias BB.Controller.Action.Context
+  alias BB.Controller.Action.{Callback, Command, Context}
   alias BB.Robot.Runtime
 
   @impl BB.Controller
@@ -115,8 +115,14 @@ defmodule BB.Controller.PatternMatch do
     %Context{
       robot_module: bb.robot,
       robot: bb.robot.robot(),
-      robot_state: Runtime.state(bb.robot),
+      robot_state: robot_state(opts[:action], bb.robot),
       controller_name: bb.path |> List.last()
     }
   end
+
+  # Only a callback reads the robot's state, so only a callback waits on the
+  # runtime for it. A `command(:disarm)` must get through while the runtime is
+  # busy or stuck, which is what its fallback to the safety controller is for.
+  defp robot_state(%Callback{}, robot), do: Runtime.state(robot)
+  defp robot_state(%Command{}, _robot), do: nil
 end
