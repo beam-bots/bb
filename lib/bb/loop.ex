@@ -63,10 +63,23 @@ defmodule BB.Loop do
   `arm/1` and `cancel/1` are no-ops on an externally-clocked loop, so components
   supporting both clocks don't need to branch on which they were given.
 
+  ## Pausing and resuming
+
+  A loop that stops and later starts again is starting a new run, and should
+  say so with `reset/1` before it is armed again:
+
+      loop = state.loop |> BB.Loop.cancel() |> BB.Loop.reset() |> BB.Loop.arm()
+
+  Without the reset the loop carries on from the previous run: its first `dt`
+  spans the whole time it was stopped, and a rate-clocked loop counts every
+  period it sat idle as skipped. `reset/1` works the same on both clocks, so
+  this is also the idiom for an externally-clocked loop whose input stops and
+  restarts.
+
   ## The first delta, and deltas that don't advance
 
   `dt` is `nil` on a loop's first tick, because there is no previous tick to
-  measure from. It is also `nil` when an `observe/2` timestamp doesn't advance
+  measure from, and likewise on the first tick after `reset/1`. It is also `nil` when an `observe/2` timestamp doesn't advance
   the clock, which is what a duplicate or reordered message looks like; the loop
   keeps its previous timestamp in that case so the *next* message still measures
   a correct interval.
@@ -201,8 +214,9 @@ defmodule BB.Loop do
   @doc """
   Schedule the loop's first tick.
 
-  Call once from `init/1`. Subsequent ticks are armed by `tick/1`. A no-op on an
-  externally-clocked loop.
+  Call once from `init/1`. Subsequent ticks are armed by `tick/1`. To resume a
+  loop stopped with `cancel/1`, call `reset/1` before arming it again. A no-op
+  on an externally-clocked loop.
   """
   @spec arm(t()) :: t()
   def arm(%__MODULE__{clock: :external} = loop), do: loop
@@ -275,6 +289,9 @@ defmodule BB.Loop do
   a delta of roughly zero - the exact thing this module exists to keep out of a
   control loop - and would leave a second timer in flight that a later
   `cancel/1` could not clean up.
+
+  To pause a loop and resume it later, follow with `reset/1` before the next
+  `arm/1`.
   """
   @spec cancel(t()) :: t()
   def cancel(%__MODULE__{tick_ref: nil} = loop), do: loop
@@ -290,6 +307,27 @@ defmodule BB.Loop do
 
     %{loop | tick_ref: nil}
   end
+
+  @doc """
+  Start a new run, forgetting the timing of the previous one.
+
+  Call between `cancel/1` and `arm/1` when resuming a stopped loop:
+
+      loop |> BB.Loop.cancel() |> BB.Loop.reset() |> BB.Loop.arm()
+
+  The first `dt` after a reset is `nil`, as on a new loop, so no interval is
+  measured or emitted across the time the loop was stopped. A rate-clocked loop
+  schedules its next deadline one period after it is armed, so the periods it
+  sat idle aren't counted as skipped. `ticks` and `skipped` are lifetime totals
+  and are kept.
+
+  Only a loop with no tick pending can be reset; an armed rate-clocked loop
+  raises `FunctionClauseError`. Its timer would still fire against the old
+  schedule, so `cancel/1` it first.
+  """
+  @spec reset(t()) :: t()
+  def reset(%__MODULE__{tick_ref: nil} = loop),
+    do: %{loop | last_ns: nil, deadline_ns: System.monotonic_time(:nanosecond)}
 
   defp schedule(%__MODULE__{period_ns: period_ns} = loop, now) do
     {deadline_ns, skipped} = next_deadline(loop.deadline_ns + period_ns, now, period_ns, 0)

@@ -319,6 +319,73 @@ defmodule BB.LoopTest do
     end
   end
 
+  describe "reset/1" do
+    setup :attach_telemetry
+
+    test "an externally-clocked loop measures nothing across the gap" do
+      {nil, 0, loop} = Loop.observe(external_loop(), 1_000)
+      loop = loop |> Loop.cancel() |> Loop.reset() |> Loop.arm()
+
+      assert loop.last_ns == nil
+      assert {nil, 0, loop} = Loop.observe(loop, 3_600_000_001_000)
+      assert {dt, 0, _loop} = Loop.observe(loop, 3_600_002_001_000)
+      assert dt == 0.002
+    end
+
+    test "an externally-clocked loop emits nothing for the gap" do
+      {nil, 0, loop} = Loop.observe(external_loop(), 1_000)
+      {_dt, 0, loop} = Loop.observe(loop, 2_000)
+      assert_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+
+      loop = loop |> Loop.cancel() |> Loop.reset() |> Loop.arm()
+      {nil, 0, _loop} = Loop.observe(loop, 3_600_000_001_000)
+
+      # Telemetry handlers run in the calling process, so the mailbox is final
+      # once observe/2 has returned.
+      refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+    end
+
+    test "a rate-clocked loop measures and skips nothing across the gap" do
+      loop = Loop.arm(rate_loop())
+      assert_receive :tick, @receive_timeout
+      {nil, _skipped, loop} = Loop.tick(loop)
+
+      idle = loop |> Loop.cancel() |> overrun(180_000)
+      skipped_before = idle.skipped
+
+      resumed = idle |> Loop.reset() |> Loop.arm()
+
+      assert resumed.last_ns == nil
+      assert resumed.skipped == skipped_before
+      assert resumed.deadline_ns > System.monotonic_time(:nanosecond)
+
+      assert_receive :tick, @receive_timeout
+      assert {nil, _skipped, _loop} = Loop.tick(resumed)
+      refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+    end
+
+    test "a late first arm counts no skips" do
+      loop = rate_loop()
+      stale = %{loop | deadline_ns: loop.deadline_ns - 100 * loop.period_ns}
+
+      assert Loop.arm(Loop.reset(stale)).skipped == 0
+    end
+
+    test "keeps the lifetime totals" do
+      {nil, 0, loop} = Loop.observe(external_loop(), 1_000)
+      {_dt, 0, loop} = Loop.observe(loop, 2_000)
+      loop = %{loop | skipped: 7}
+
+      assert %{ticks: 2, skipped: 7} = Loop.reset(loop)
+    end
+
+    test "refuses an armed loop" do
+      loop = Loop.arm(rate_loop(1))
+
+      assert_raise FunctionClauseError, fn -> Loop.reset(loop) end
+    end
+  end
+
   describe "telemetry" do
     setup :attach_telemetry
 
