@@ -315,7 +315,7 @@ end
 # Collect readings, publish batch
 def handle_info(:flush, state) do
   if length(state.buffer) > 0 do
-    message = JointState.new!(
+    message = JointState.new!(:batch,
       names: Enum.map(state.buffer, & &1.name),
       positions: Enum.map(state.buffer, & &1.position)
     )

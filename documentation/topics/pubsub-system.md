@@ -105,7 +105,7 @@ Messages are created using the payload module's `new!/2` function, which returns
 
 ```elixir
 # Create a message (returns %BB.Message{payload: %JointState{...}, ...})
-message = JointState.new!(:shoulder, name: :shoulder, positions: [0.5])
+message = JointState.new!(:shoulder, names: [:shoulder], positions: [0.5])
 
 # Publish the message
 BB.publish(MyRobot.Robot, [:sensor, :shoulder], message)
