@@ -261,7 +261,7 @@ defmodule BB.Collision.BroadPhaseTest do
       assert_in_delta Vec3.z(max_pt), 2.0, 0.001
     end
 
-    test "mesh with a negative scale is mirrored" do
+    test "mesh with a negative scale is inverted through its origin" do
       path = Path.join(@fixtures_dir, "cube.stl")
       geometry = {:mesh, %{filename: path, scale: -2.0}}
 

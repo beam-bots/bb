@@ -300,7 +300,10 @@ defmodule BB.CollisionTest do
       assert [] = Collision.detect_collisions(robot, positions, turned_away_from)
     end
 
-    test "mirrors the box with a negative scale", %{robot: robot, positions: positions} do
+    test "inverts the box through the mesh origin with a negative scale", %{
+      robot: robot,
+      positions: positions
+    } do
       # mirrored_cube sits at y = 10 with scale -1, so the cube occupies
       # x -1..0, y 9..10 and z -1..0.
       inside_mirrored = [Collision.obstacle(:sphere, Vec3.new(-0.5, 9.5, -0.5), 0.05)]

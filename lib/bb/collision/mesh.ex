@@ -159,8 +159,9 @@ defmodule BB.Collision.Mesh do
   @doc """
   Scale a mesh's axis-aligned box about the mesh's origin.
 
-  A negative scale mirrors the mesh through its origin, as URDF does, so the
-  box's corners are swapped back into order and its extents stay
+  The scale is uniform, so a negative one inverts the mesh through its
+  origin, negating every axis, rather than mirroring it in one plane. The
+  box's corners are swapped back into order so its extents stay
   non-negative.
   """
   @spec scale_aabb({Vec3.t(), Vec3.t()}, number()) :: {Vec3.t(), Vec3.t()}

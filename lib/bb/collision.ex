@@ -42,7 +42,7 @@ defmodule BB.Collision do
   - `cylinder` - the capsule that encloses it, which is longer than the
     cylinder by its radius at each end.
   - `mesh` - the axis-aligned box of its vertices in the mesh's own frame,
-    scaled (a negative scale mirrors it), and oriented with the link, so it
+    scaled (a negative scale inverts it through its origin), and oriented with the link, so it
     rotates as the link does.
     Only STL files (binary or ASCII) are read, and triangle-level checks
     are not supported. A relative `filename` is resolved against the priv

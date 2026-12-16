@@ -51,7 +51,7 @@ defmodule BB.Collision.BroadPhase do
     the full side lengths (not half-extents), as declared in the DSL
   - `{:mesh, %{filename: String.t(), scale: float()}}` - Mesh, bounded by the
     axis-aligned box of its vertices in its own frame, scaled (a negative
-    scale mirrors it) and then transformed with it
+    scale inverts it through its origin) and then transformed with it
 
   A mesh's `filename` is loaded as given, so a relative one is read from the
   working directory; `BB.Collision` resolves a robot's relative mesh
