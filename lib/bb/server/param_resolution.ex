@@ -36,7 +36,9 @@ defmodule BB.Server.ParamResolution do
       param_values = ParamResolution.values(param_subscriptions, resolved_opts)
 
       # `start/2` substitutes the values into the options, validates them and
-      # calls the component's `init/1`, returning `{:error, reason}` on a refusal
+      # calls the component's `init/1`, returning `{:error, reason}` on a
+      # refusal. A sensor or actuator merges its transmission's raw values in
+      # too, and resolves its transmission from them in `start/2`.
       ParamResolution.init_with_fallback(
         robot_module,
         path,
@@ -185,21 +187,23 @@ defmodule BB.Server.ParamResolution do
   Start a component, falling back on its parameters' declared defaults if it
   refuses the values it was started with.
 
-  `attempt` is called with parameter values and returns what the server's
-  `init/1` returns, or `{:error, reason}` when the component refuses them -
-  its `init/1` returned `{:error, reason}`, or the options failed its
-  `options_schema/0`.
+  `values` holds the raw value of every parameter the component takes:
+  those behind its options, which `subscriptions` maps to option keys, and,
+  for a sensor or actuator, those behind its joint's transmission. `attempt`
+  is called with such values and returns what the server's `init/1` returns,
+  or `{:error, reason}` when the component refuses them - its `init/1`
+  returned `{:error, reason}`, or the options failed its `options_schema/0`.
 
   The refused parameters are reported, and each one whose declared default
   differs from its value is put back to that default. `attempt` is then
   called once more with those defaults. If no parameter could be put back, or
   the defaults are refused too, the server stops with the reason.
 
-  When `init/1` refuses, every parameter in `values` is taken to be refused.
-  When `options_schema/0` fails, only the parameter behind the option it
-  failed on is; a failure on an option no parameter sets is a configuration
-  error, so the server stops with it straight away and leaves every
-  parameter's value alone.
+  When `init/1` refuses, every parameter in `values` is taken to be refused,
+  transmission parameters included. When `options_schema/0` fails, only the
+  parameter behind the option it failed on is; a failure on an option no
+  parameter sets is a configuration error, so the server stops with it
+  straight away and leaves every parameter's value alone.
   """
   @spec init_with_fallback(
           module() | RobotState.t(),

@@ -16,6 +16,8 @@ defmodule BB.Test.Refusing do
   #   * `refuse_profile_change` - whether `handle_options/2` refuses a change
   #     to the `:sensor_profile` or `:motor_profile` it is running on, which
   #     follows the joint's transmission
+  #   * `refuse_profile` - a predicate on the `:sensor_profile` or
+  #     `:motor_profile` that `init/1` refuses when it returns `true`
   #
   # The state records every `speed` the double has run on, newest first, in
   # `speeds`.
@@ -25,15 +27,17 @@ defmodule BB.Test.Refusing do
     gain: [type: :pos_integer, default: 1],
     refuse: [type: {:list, :integer}, default: []],
     stop_on: [type: {:list, :integer}, default: []],
-    refuse_profile_change: [type: :boolean, default: false]
+    refuse_profile_change: [type: :boolean, default: false],
+    refuse_profile: [type: {:fun, 1}]
   ]
 
   def schema, do: @schema
 
   def init(opts) do
     speed = Keyword.fetch!(opts, :speed)
+    refuse_profile? = Keyword.get(opts, :refuse_profile, fn _profile -> false end)
 
-    if speed in Keyword.fetch!(opts, :refuse) do
+    if speed in Keyword.fetch!(opts, :refuse) or refuse_profile?.(profile(opts)) do
       {:error, :unsupported}
     else
       {:ok,

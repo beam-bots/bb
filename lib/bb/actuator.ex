@@ -267,9 +267,10 @@ defmodule BB.Actuator do
 
   Return `{:error, reason}` to refuse the parameter values the options were
   resolved from, before touching any hardware. The refusal is reported as one
-  from `c:handle_options/2` is, every option taken from a parameter is put
-  back to the parameter's declared default, and `init/1` is called once more
-  with the defaults. The actuator stops if the defaults are refused too, or if
+  from `c:handle_options/2` is, every parameter the actuator takes - through
+  an option or its joint's transmission - is put back to its declared
+  default, and `init/1` is called once more with the options and
+  `:motor_profile` those defaults give. The actuator stops if the defaults are refused too, or if
   none of its parameters had a different default to go back to. Return
   `{:stop, reason}` for anything else, such as hardware that can't be
   reached. See "Refusing a value" in `BB.Parameter`.

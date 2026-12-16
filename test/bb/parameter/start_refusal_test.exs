@@ -71,6 +71,53 @@ defmodule BB.Parameter.StartRefusalTest do
     end
   end
 
+  defmodule TransmissionRobot do
+    @moduledoc false
+    use BB
+
+    parameters do
+      group :tx do
+        param :sensor_speed, type: :integer, default: 1
+        param :sensor_reduction, type: :float, default: 50.0
+        param :actuator_speed, type: :integer, default: 1
+        param :actuator_reduction, type: :float, default: 50.0
+      end
+    end
+
+    topology do
+      link :base do
+        joint :shoulder do
+          type :revolute
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(180 degree_per_second))
+          end
+
+          sensor :encoder,
+                 {BB.Test.Refusing.Sensor,
+                  speed: param([:tx, :sensor_speed]),
+                  refuse_profile: &BB.Parameter.StartRefusalTest.large_reduction?/1} do
+            transmission do
+              reduction(param([:tx, :sensor_reduction]))
+            end
+          end
+
+          actuator :motor,
+                   {BB.Test.Refusing.Actuator,
+                    speed: param([:tx, :actuator_speed]),
+                    refuse_profile: &BB.Parameter.StartRefusalTest.large_reduction?/1} do
+            transmission do
+              reduction(param([:tx, :actuator_reduction]))
+            end
+          end
+
+          link :arm
+        end
+      end
+    end
+  end
+
   defmodule ParameterOnlyRobot do
     @moduledoc false
     use BB
@@ -168,6 +215,35 @@ defmodule BB.Parameter.StartRefusalTest do
       state = :sys.get_state(BB.Process.whereis(Robot, :refusing_sensor))
       assert state.user_state.gain == 1
       assert Parameter.get(Robot, @gain) == {:ok, 1}
+    end
+  end
+
+  describe "a sensor or actuator refusing its start-up transmission" do
+    for {name, speed, reduction} <- [
+          {:encoder, [:tx, :sensor_speed], [:tx, :sensor_reduction]},
+          {:motor, [:tx, :actuator_speed], [:tx, :actuator_reduction]}
+        ] do
+      test "starts #{name} on the transmission parameters' declared defaults" do
+        speed = unquote(speed)
+        reduction = unquote(reduction)
+        [_group, speed_key] = speed
+        [_group, reduction_key] = reduction
+
+        start_supervised!(
+          {TransmissionRobot, params: [tx: [{speed_key, 7}, {reduction_key, 100.0}]]}
+        )
+
+        assert_receive {:rejected, %{path: ^reduction, component: component}}
+        assert List.last(component) == unquote(name)
+        assert_receive {:rejected, %{path: ^speed}}
+
+        state = :sys.get_state(BB.Process.whereis(TransmissionRobot, unquote(name)))
+        assert state.transmission.reduction == 50.0
+        assert state.transmission_values == %{reduction => 50.0}
+        assert state.param_values == %{speed => 1}
+        assert Parameter.get(TransmissionRobot, reduction) == {:ok, 50.0}
+        assert Parameter.get(TransmissionRobot, speed) == {:ok, 1}
+      end
     end
   end
 
@@ -300,6 +376,14 @@ defmodule BB.Parameter.StartRefusalTest do
       refute_received {:rejected, _}
     end
   end
+
+  # The joint's velocity limit is half a turn a second, which the transmission
+  # multiplies by its reduction.
+  def large_reduction?(%BB.Sensor.SensorProfile{transmission: %{reduction: reduction}}),
+    do: reduction > 75
+
+  def large_reduction?(%BB.Actuator.MotorProfile{motor_velocity_limit: limit}),
+    do: limit > 75 * :math.pi()
 
   # Each parameter sets the option named after the last element of its path.
   defp start(values, attempt) do

@@ -125,7 +125,8 @@ defmodule BB.Parameter do
   different default to go back to, the component stops as it would have
   before, and its supervisor restarts it or gives up.
 
-  A refusal from `init/1` covers every parameter the component takes. A
+  A refusal from `init/1` covers every parameter the component takes,
+  including those behind a sensor's or actuator's joint transmission. A
   failed `options_schema/0` covers only the parameter behind the option it
   failed on, and a failure on an option no parameter sets stops the component
   straight away, leaving every parameter's value as it was.
