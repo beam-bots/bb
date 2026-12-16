@@ -158,8 +158,8 @@ defmodule BB.Urdf.ParserTest do
       {:ok, robot} = Parser.parse_string(xml)
 
       assert [
-               "mesh \"/left.stl\" has scale \"1 -1 1\"" <> left,
-               "mesh \"/right.stl\" has scale \"-1 1 1\"" <> right
+               ~s(mesh "/left.stl" has scale "1 -1 1") <> left,
+               ~s(mesh "/right.stl" has scale "-1 1 1") <> right
              ] = robot.warnings
 
       assert left =~ "imported as 1.0"
