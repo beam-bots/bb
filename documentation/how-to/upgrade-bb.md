@@ -1,0 +1,253 @@
+<!--
+SPDX-FileCopyrightText: 2026 James Harton
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# How to Upgrade BB
+
+Move a project to a newer BB release, release by release. Each section lists
+what changed in that release, what to look for in your project, and what to do
+about it. Read every section between the version you're on and the one you're
+moving to, before you run the upgraded robot on hardware.
+
+## Run the upgrader first
+
+```bash
+mix igniter.upgrade bb
+```
+
+This updates the dependency and runs `mix bb.upgrade` with the versions you
+are upgrading from and to. It changes no files: almost nothing in these
+releases can be fixed by a machine without knowing what the robot is meant to
+do. Instead it warns about each place in `config/`, `lib/` and `test/` that
+needs a decision, with its file and line. A warning names a place to look,
+not necessarily a bug.
+
+The upgrader can only find what is written in source. Most of the changes
+below are in behaviour, so read the sections even when it has nothing to say.
+
+## Upgrading to 0.39.0
+
+Several of these changes move a robot in the less safe direction if you do
+nothing, so start at the top.
+
+### Collision boxes are checked at their declared size
+
+The upgrader warns about every collision `box`, and every collision `mesh`
+whose `filename` is relative or isn't written out literally.
+
+A collision `box`'s `x`, `y` and `z` are full side lengths, which is how the
+DSL documents them, how the URDF exporter writes them and how `bb_liveview`
+draws them. Collision checking used to read them as half-extents, so every box
+was checked at twice its size along each axis. It now uses the declared size.
+
+A robot that only stayed clear of itself or its surroundings because of the
+doubled boxes will now get closer before a check trips. For each box:
+
+- Check its dimensions against the part it encloses.
+- If you halved them to make up for the old behaviour, double them.
+- For a deliberate buffer, pass `margin:` to the collision checks rather than
+  inflating the geometry.
+
+Collision meshes changed too:
+
+- A mesh is checked as the axis-aligned box of its vertices in its own frame,
+  scaled and turned with the link. It used to be its bounding sphere, which is
+  looser for most meshes. A negative `scale` mirrors the mesh, as in URDF.
+- A mesh that can't be loaded, or whose geometry is malformed, raises
+  `BB.Error.Invalid.CollisionMesh` from the collision check. It used to become
+  a 1 m sphere without a word. Code that assumed collision checks never raise,
+  such as an IK solve with `check_collisions: true`, now fails instead of
+  moving, which is the intent.
+- A relative `filename` resolves against the `priv` directory of the
+  application that defines the robot module, not the working directory. Move
+  mesh files under `priv/` and make the filename relative to it, or use an
+  absolute path. `Mesh.load_bounds!/1` raises `CollisionMesh` instead of a
+  `RuntimeError`.
+- A robot defined outside an OTP application (a Livebook or `bb_kino`
+  notebook, `iex`, a script) can't use a relative filename at all. The check
+  raises `CollisionMesh` with reason `{:no_application, module}`. Use absolute
+  paths.
+- A `package://` filename, as `mix bb.from_urdf` can import, can't be loaded
+  and raises. Replace it with a path BB can read.
+
+Capsule-against-box checks are now exact. Before, a long capsule passing
+straight through a box could be reported clear. Nothing needs changing for
+this, but a robot may now find collisions it used to miss.
+
+A `cylinder` is still checked as the capsule that encloses it, which is
+longer than declared by its radius at each end.
+
+### `Threshold` controllers and non-numeric readings
+
+Nothing in source shows this; check every `BB.Controller.Threshold` and
+`BB.Controller.PatternMatch` on your robot.
+
+A `Threshold` used to compare any reading with `<` and `>`. In Elixir's term
+order every atom, string, list and map sorts above every number, so a reading
+of `:error`, `"timeout"`, or a `field` pointing at a list tripped every `max`
+and never tripped a `min`. Now:
+
+- A non-numeric reading runs the controller's action exactly as a trip would,
+  cooldown included, then raises `BB.Error.Invalid.Reading`, naming the
+  controller, the field and the value. The controller restarts. A disarm
+  action has disarmed the robot before the controller goes down. Readings
+  that keep arriving non-numeric keep crashing it, and repeated crashes
+  escalate through its supervisor.
+- A `nil` reading trips the controller unless it has `allow_nil?: true`. A
+  failed read is `nil` in `bb_servo_feetech` 0.8.0 and `bb_servo_robotis`
+  0.7.0 onwards, so an over-temperature threshold now trips on a failing
+  sensor instead of staying silent. A message without the field at all is
+  still ignored.
+- Publish `nil` for a failed read rather than an atom or a string. Point a
+  `field` at a number. Use `message_types` to pick the payload when several
+  share a path.
+
+Threshold and PatternMatch now follow parameter changes. `min`, `max`,
+`allow_nil?`, `field` and `cooldown_ms` can come from `param/1` and take
+effect when the parameter changes; they used to look as if they had and do
+nothing. `topic`, `message_types`, `match` and `action` are fixed when the
+controller starts.
+
+Some configurations no longer start:
+
+- A Threshold whose literal `min` is above its `max`. Correct the bounds.
+- A Threshold with neither `min` nor `max`. It now stops with a
+  `Spark.Options.ValidationError` rather than raising `ArgumentError`.
+- An `action` that isn't built with `command/1,2` or `handle_event/1`. It
+  could never have run.
+
+A parameter change that would leave `min` above `max` is refused, and the
+controller keeps its old limits (see the parameter section below). Each
+change is checked on its own, so widen a band before narrowing it: to move it
+up, raise `max` before `min`; to move it down, lower `min` before `max`.
+
+### DSL mistakes fail the compile
+
+Nothing to look for: the compiler finds these. A robot that built without DSL
+warnings is unaffected.
+
+Some DSL checks used to print a warning and compile the robot anyway. They now
+stop the compile with the same message:
+
+- an `initial_state` that isn't declared, or names the pre-disarm state;
+- an `allowed_states` entry that isn't declared;
+- a `BB.Command.SetState` target that isn't declared or is the pre-disarm
+  state, and a bare `BB.Command.SetState` handler with no `to:`;
+- a command `category`, or a category in `cancel`, that isn't declared;
+- a topology `param()` pointing at a parameter that doesn't exist, or a
+  non-unit parameter used where a unit is expected;
+- an invalid estimator: bad inputs, a cycle, or an `on_degraded`, `on_lost` or
+  `on_recovered` that names a command the robot doesn't have.
+
+The last one mattered most: the estimator server discards the result of its
+health commands, so a misspelt `on_lost` meant the health reaction silently
+never ran. Fix the reference each error names.
+
+### Robot-level sensors appear in `robot.sensors`
+
+The upgrader warns about every `transmission` inside a sensor that isn't in a
+`joint`.
+
+- Sensors in the robot-level `sensors` section are now in `MyRobot.robot().sensors`,
+  with `attached_to: :robot`. Code that treated "missing from
+  `robot.sensors`" as "robot-level", or matches every `attached_to` value,
+  needs a clause for `:robot`.
+- A `transmission` on a robot-level sensor, or on a sensor attached to a link,
+  fails the compile. It never had any effect. Remove it, or move the sensor
+  into the joint whose motion it measures if the transmission was meant to
+  apply.
+- `BB.Robot.Builder.build_from_dsl/2` is now `build_from_dsl/3`, taking the
+  robot-level sensors. There is no `/2` left, since it would reproduce the bug.
+
+### Disarming and commands
+
+The upgrader warns about every `cancel_timeout:` it can't show is in range.
+
+- **Pre-disarm state.** While a disarm command runs on an armed robot, the
+  robot is in a pre-disarm state, `:preparing_to_disarm` unless the `states`
+  section's `pre_disarm_state` renames it. Subscribers to `[:state_machine]`
+  see `:idle → :preparing_to_disarm → :disarmed`. A command refused meanwhile
+  gets `BB.Error.State.NotAllowed` with `current_state: :preparing_to_disarm`,
+  instead of `{:error, :disarming}`. A custom disarm command whose work runs
+  other commands, such as `park`, must list the pre-disarm state in their
+  `allowed_states`; `:*` doesn't include it. A robot that declares its own
+  `:preparing_to_disarm` state must rename it or set `pre_disarm_state`.
+- **Unfinished disarms.** A disarm command that ends with the robot still
+  armed, whether cancelled, killed, crashed or reporting success without
+  disarming, latches the robot in `:error`. Recover with
+  `BB.Safety.force_disarm/1`.
+- **`:cancel_timeout`.** This robot start option, new in this release, bounds
+  how long a cancelled command has to stop before it is killed. It must be an
+  integer from 1 to 4000 milliseconds (default 3000); `:infinity` or anything
+  larger raises `ArgumentError` as the robot starts. If you have been tracking
+  `main`, check where you set it.
+- **`:cancelled` events.** A command the runtime drops, because a disarm or
+  another command's `cancel` replaced it, publishes a final `BB.Command.Event`
+  with status `:cancelled` once its process has gone, with the exit reason in
+  `data.reason`. It can arrive after the replacing command's `:started`. Code
+  that matches every status needs a clause for it. A command stopped with
+  `BB.Command.cancel/1,2` still ends with `:succeeded` or `:failed`.
+- **Waiting starts can be refused.** A command waiting to start, behind a
+  `cancel` or as pre-disarm work, is refused with `BB.Error.State.Preempted`
+  if a disarm arrives or another command cancels its category, and with
+  `{:error, :safety_state_changed}` if the robot is disarmed directly or
+  re-armed while it waits. Treat both as errors.
+- **Pre-disarm work can start later.** It waits, for up to one
+  `:cancel_timeout`, for the commands the disarm dropped to stop. A custom
+  disarm command with a tight `timeout` may need more room. Do pre-disarm
+  motion through such a command, not by driving actuators from the disarm
+  handler, which nothing holds back.
+- **Slots stay taken while dropped commands stop.**
+  `BB.Robot.Runtime.category_availability/1` can briefly report more running
+  than the limit allows, such as `{2, 1}`.
+
+### Components can refuse a parameter change
+
+Nothing in source shows this; review your drivers and anything that watches
+parameters.
+
+A component can now refuse a value it can't use and keep running on the one
+it had:
+
+- `handle_options/2` may return `{:error, reason}`, before touching the
+  hardware. `init/1` may too, to refuse its stored values at start-up; the
+  refused parameters are put back to their declared defaults and `init/1` is
+  called once more with them.
+- A new value that fails the component's `options_schema/0` is refused the
+  same way. It used to stop the component. If you relied on that restart,
+  return `{:stop, reason}` from `handle_options/2` yourself.
+- The server logs a warning, emits `[:bb, :parameter, :rejected]` telemetry,
+  and the runtime publishes `BB.Parameter.Rejected` on
+  `[:param_rejected | path]`, then puts the parameter back to the value the
+  component kept. That revert is published on `[:param | path]` as a
+  `BB.Parameter.Changed` with the new `source: :rejected`. Code that matches
+  every `source` needs a clause for it.
+- `BB.Parameter.set/3` returns `:ok` once the value is stored, before any
+  component has seen it. To know a value was refused, subscribe to
+  `[:param_rejected]`.
+
+Never refuse a value that makes the hardware safer, such as a lower speed or
+effort limit: refusing keeps the old, less safe value in force. Stop instead.
+
+### Smaller changes
+
+- **Driver refusals reach `reply_on_reject?` callers.** A `delivery: :direct`
+  caller with `reply_on_reject?: true` now gets
+  `{:bb, :command_rejected, actuator, command_id, reason}` when the driver
+  answers `handle_command/2` with `{:reply, {:error, reason}, ...}`, as well as
+  when the framework refuses. `reason` is whatever the driver replied, so use
+  `inspect/1` rather than `Exception.message/1` on it.
+- **`new!/2` on message payloads.** Every `use BB.Message` payload gains
+  `new!/2`, which raises where `new/2` returns an error.
+- **`BB.Loop`.** `reset/1` starts a fresh run after `cancel/1`, so the next
+  `arm/1` doesn't report the idle gap as one long `dt`: use
+  `cancel |> reset |> arm`. `new/2` takes an optional `:label`, and
+  `[:bb, :loop, :tick]` metadata always carries a `label` key, so a handler
+  that matches the metadata map exactly needs updating.
+- **`BB.Diagnostic` is deprecated.** It still works, and will be removed in a
+  later release. Report live readings in status messages instead. Upgrade
+  servo drivers that still call it before that release.
+- **`BB.Robot.Units.to_kelvin/1`** is new. Message values are SI, so
+  temperatures are in kelvin.

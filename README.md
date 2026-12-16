@@ -120,6 +120,7 @@ Task-oriented guides for common operations:
 - [Implement Safety Callbacks](https://hexdocs.pm/bb/implement-safety-callbacks.html) - safe hardware shutdown
 - [Deploy to Nerves](https://hexdocs.pm/bb/deploy-to-nerves.html) - embedded deployment
 - [Write a Custom Sensor](https://hexdocs.pm/bb/write-custom-sensor.html) - creating sensor modules
+- [Upgrade BB](https://hexdocs.pm/bb/upgrade-bb.html) - what to change by hand between releases, alongside `mix igniter.upgrade bb`
 
 ### Explanation
 
