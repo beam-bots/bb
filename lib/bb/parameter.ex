@@ -87,7 +87,10 @@ defmodule BB.Parameter do
   - emits `[:bb, :parameter, :rejected]` telemetry;
   - asks the runtime to publish `BB.Parameter.Rejected` on
     `[:param_rejected | path]` and to put the parameter back to the value the
-    component kept. The runtime persists that value and publishes it as a
+    component kept - the one it is running on, through its options or its
+    joint's transmission. That is not necessarily the value the change
+    replaced: when several changes queue up behind each other, the component
+    may never have taken it. The runtime persists that value and publishes it as a
     `BB.Parameter.Changed` with `source: :rejected`, so every other component
     and bridge sees the value go back.
 
@@ -180,7 +183,7 @@ defmodule BB.Parameter do
   Returns `:ok` on success, `{:error, reason}` on validation failure. `:ok`
   means the value was stored and published, not that every component has
   taken it: one that can't use it refuses it afterwards, and the runtime puts
-  the previous value back. See "Refusing a value" above.
+  back the value that component is running on. See "Refusing a value" above.
 
   ## Examples
 
