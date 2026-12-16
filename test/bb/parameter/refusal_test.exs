@@ -277,6 +277,7 @@ defmodule BB.Parameter.RefusalTest do
       :ok = Parameter.set(Robot, @speed, 99)
 
       assert_receive {:DOWN, ^ref, :process, ^pid, :reconfigure}
+      :sys.get_state(Runtime.via(Robot))
       refute_received {:bb, [:param_rejected | _], _}
     end
   end
