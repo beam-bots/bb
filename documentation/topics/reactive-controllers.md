@@ -178,18 +178,23 @@ finds a list of positions, not one reading.
 
 A Threshold doesn't compare such a value. Under Elixir's term ordering every
 atom, string, list and map sorts above every number, so the comparison would
-trip every `:max` and never trip a `:min`. Instead the controller raises
+trip every `:max` and never trip a `:min`. Instead the controller treats the
+reading as a trip and fires its action, subject to `:cooldown_ms`, then raises
 `BB.Error.Invalid.Reading`, naming itself, the field and the value, and
-crashes. The action does not fire.
+crashes. A `command(:disarm)` action has already started disarming the robot
+by then, in a task that doesn't depend on the controller, so the robot is not
+left armed while the controller restarts.
 
 Its supervisor restarts it, which has consequences you should plan for:
 
-- A one-off non-numeric reading costs a restart and is otherwise lost. The
-  limit isn't checked for that message.
-- Readings that keep arriving non-numeric crash the controller again and
-  again. Once the restarts exceed the controller supervisor's budget the
-  failure escalates through supervision, the safety system disarms the robot,
-  and it latches `:error` until `BB.Safety.force_disarm/1`.
+- A one-off non-numeric reading fires the action once and costs a restart.
+- The restarted controller has forgotten its last trigger, so its cooldown
+  starts again.
+- Readings that keep arriving non-numeric fire the action and crash the
+  controller again and again. Once the restarts exceed the controller
+  supervisor's budget the failure escalates through supervision, the safety
+  system disarms the robot, and it latches `:error` until
+  `BB.Safety.force_disarm/1`.
 
 If your publisher can't help reporting failures as something other than `nil`,
 use a PatternMatch with a predicate that decides what those values mean.

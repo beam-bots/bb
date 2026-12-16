@@ -43,7 +43,13 @@ defmodule BB.Controller.ThresholdTest do
   alias BB.Controller.Threshold
   alias BB.Controller.ThresholdTest.{Notify, OtherReading, Reading, Unrelated}
   alias BB.Error.Invalid
+  alias BB.StateMachine.Transition
   alias Spark.Options.ValidationError
+
+  # Upper bounds on events that must happen. A crashing controller logs its
+  # state on the way down, which can be slow on a loaded machine.
+  @exit_timeout 5_000
+  @disarm_timeout 5_000
 
   defmodule Robot do
     @moduledoc false
@@ -100,6 +106,14 @@ defmodule BB.Controller.ThresholdTest do
                   topic: [:sensor, :slow],
                   field: :temperature,
                   max: 318.15,
+                  cooldown_ms: :timer.minutes(1),
+                  action: handle_event(&Notify.triggered/2)}
+
+      controller :slow_supply,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :slow_supply],
+                  field: :supply,
+                  max: 13.0,
                   cooldown_ms: :timer.minutes(1),
                   action: handle_event(&Notify.triggered/2)}
 
@@ -194,6 +208,49 @@ defmodule BB.Controller.ThresholdTest do
     end
   end
 
+  defmodule DisarmRobot do
+    @moduledoc false
+    use BB
+    import BB.Unit
+
+    commands do
+      command :arm do
+        handler BB.Command.Arm
+        allowed_states [:disarmed]
+      end
+
+      command :disarm do
+        handler BB.Command.Disarm
+        allowed_states [:idle]
+      end
+    end
+
+    controllers do
+      controller :over_current,
+                 {BB.Controller.Threshold,
+                  topic: [:sensor, :over_current],
+                  field: [:supply, :current],
+                  max: 1.21,
+                  action: command(:disarm)}
+    end
+
+    topology do
+      link :base do
+        joint :j1 do
+          type :revolute
+          actuator :servo, BB.Test.MockActuator
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(100 degree_per_second))
+          end
+
+          link :child
+        end
+      end
+    end
+  end
+
   describe "init/1 validation" do
     test "stops when neither min nor max is provided" do
       assert {:stop, %ValidationError{key: :min, value: nil} = error} =
@@ -275,8 +332,8 @@ defmodule BB.Controller.ThresholdTest do
   describe "a non-numeric reading" do
     setup :start_robot
 
-    test "crashes a min threshold rather than passing it" do
-      error = assert_crashes_on(:supply, %Reading{supply: %{voltage: :error}})
+    test "trips a min threshold, then crashes it" do
+      error = assert_trips_then_crashes_on(:supply, %Reading{supply: %{voltage: :error}})
 
       assert %Invalid.Reading{controller: :supply, field: [:supply, :voltage], value: :error} =
                error
@@ -285,24 +342,39 @@ defmodule BB.Controller.ThresholdTest do
       assert Exception.message(error) =~ ":error"
     end
 
-    test "crashes a max threshold rather than tripping it" do
+    test "trips a max threshold, then crashes it" do
       assert %Invalid.Reading{value: "timeout"} =
-               assert_crashes_on(:whole_supply, %Reading{supply: "timeout"})
+               assert_trips_then_crashes_on(:whole_supply, %Reading{supply: "timeout"})
     end
 
-    test "crashes when the field holds a list" do
+    test "trips and crashes when the field holds a list" do
       assert %Invalid.Reading{value: [12.0]} =
-               assert_crashes_on(:whole_supply, %Reading{supply: [12.0]})
+               assert_trips_then_crashes_on(:whole_supply, %Reading{supply: [12.0]})
     end
 
-    test "crashes when the field holds a map" do
+    test "trips and crashes when the field holds a map" do
       assert %Invalid.Reading{controller: :whole_supply, field: :supply, value: %{voltage: 12.0}} =
-               assert_crashes_on(:whole_supply, %Reading{supply: %{voltage: 12.0}})
+               assert_trips_then_crashes_on(:whole_supply, %Reading{supply: %{voltage: 12.0}})
     end
 
-    test "crashes with allow_nil?: true, which only covers nil" do
+    test "trips and crashes with allow_nil?: true, which only covers nil" do
       assert %Invalid.Reading{value: :error} =
-               assert_crashes_on(:lenient_supply, %Reading{supply: %{voltage: :error}})
+               assert_trips_then_crashes_on(:lenient_supply, %Reading{supply: %{voltage: :error}})
+    end
+
+    test "does not fire the action again inside the cooldown" do
+      publish(:slow_supply, %Reading{supply: 14.0})
+      assert_receive {:triggered, :slow_supply, %Reading{supply: 14.0}}
+
+      pid = BB.Process.whereis(Robot, :slow_supply)
+      ref = Process.monitor(pid)
+      publish(:slow_supply, %Reading{supply: :error})
+
+      assert_receive {:DOWN, ^ref, :process, ^pid,
+                      {%Invalid.Reading{controller: :slow_supply, value: :error}, _stacktrace}},
+                     @exit_timeout
+
+      refute_received {:triggered, :slow_supply, _}
     end
 
     test "an integer reading is compared as a number" do
@@ -311,6 +383,40 @@ defmodule BB.Controller.ThresholdTest do
 
       publish(:supply, %Reading{supply: %{voltage: 12}})
       refute_triggered(:supply)
+    end
+  end
+
+  describe "a non-numeric reading on an armed robot wired to disarm" do
+    setup do
+      start_supervised!(DisarmRobot)
+      :ok = BB.Safety.arm(DisarmRobot)
+      :ok
+    end
+
+    test "disarms the robot, then crashes the controller, which is restarted" do
+      BB.subscribe(DisarmRobot, [:state_machine])
+      controller = BB.Process.whereis(DisarmRobot, :over_current)
+      controllers = BB.Process.whereis(DisarmRobot, BB.ControllerSupervisor)
+      ref = Process.monitor(controller)
+      :erlang.trace(controllers, true, [:receive])
+
+      publish(DisarmRobot, :over_current, %Reading{supply: %{current: :error}})
+
+      assert_receive {:DOWN, ^ref, :process, ^controller,
+                      {%Invalid.Reading{controller: :over_current, value: :error}, _stacktrace}},
+                     @exit_timeout
+
+      assert_receive {:bb, [:state_machine], %BB.Message{payload: %Transition{to: :disarmed}}},
+                     @disarm_timeout
+
+      assert BB.Safety.state(DisarmRobot) == :disarmed
+
+      assert_receive {:trace, ^controllers, :receive, {:EXIT, ^controller, _reason}},
+                     @exit_timeout
+
+      :sys.get_state(controllers)
+      restarted = BB.Process.whereis(DisarmRobot, :over_current)
+      assert is_pid(restarted) and restarted != controller
     end
   end
 
@@ -457,7 +563,7 @@ defmodule BB.Controller.ThresholdTest do
       :ok = BB.Parameter.set(ParamRobot, [:limits, :min], 14.0)
 
       assert_receive {:DOWN, ^ref, :process, ^pid, %ValidationError{key: :min, value: 14.0}},
-                     1_000
+                     @exit_timeout
     end
   end
 
@@ -498,16 +604,16 @@ defmodule BB.Controller.ThresholdTest do
     BB.publish(robot, [:sensor, controller], message)
   end
 
-  defp assert_crashes_on(controller, payload) do
+  defp assert_trips_then_crashes_on(controller, payload) do
     pid = BB.Process.whereis(Robot, controller)
     ref = Process.monitor(pid)
 
     publish(controller, payload)
 
     assert_receive {:DOWN, ^ref, :process, ^pid, {%Invalid.Reading{} = error, _stacktrace}},
-                   1_000
+                   @exit_timeout
 
-    refute_received {:triggered, ^controller, _}
+    assert_received {:triggered, ^controller, _}
     error
   end
 

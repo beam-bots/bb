@@ -54,13 +54,18 @@ defmodule BB.Controller.Threshold do
   reports a failed read as something other than `nil`, or `:field` points at the
   wrong part of the message, such as `JointState`'s `:positions` list. Rather
   than compare it by term order, under which every non-number is above every
-  number, the controller raises `BB.Error.Invalid.Reading` and crashes.
+  number, the controller fires its action as a trip would, subject to
+  `:cooldown_ms`, then raises `BB.Error.Invalid.Reading` and crashes. A
+  `command(:disarm)` action has started disarming the robot before the
+  controller goes down, and carries on without it.
 
-  The action does not fire. The controller's supervisor restarts it, so:
+  The controller's supervisor restarts it, so:
 
-  - a one-off non-numeric reading costs a restart, and is otherwise lost;
-  - readings that keep arriving non-numeric crash it again and again, until
-    the restarts escalate through supervision and the robot latches `:error`.
+  - a one-off non-numeric reading trips the action once and costs a restart;
+  - the restart forgets the last trigger, so the cooldown starts again;
+  - readings that keep arriving non-numeric fire the action and crash it again
+    and again, until the restarts escalate through supervision and the robot
+    latches `:error`.
 
   ## Parameters
 
@@ -135,7 +140,17 @@ defmodule BB.Controller.Threshold do
     end
   end
 
-  defdelegate handle_info(msg, state), to: PatternMatch
+  # The action runs before the raise, so a reading that can't be checked still
+  # gets the safety response a trip would, rather than none while the
+  # controller restarts.
+  @impl BB.Controller
+  def handle_info({:bb, _path, %BB.Message{} = msg} = info, state) do
+    reply = PatternMatch.handle_info(info, state)
+    raise_unless_checkable!(msg, state.opts)
+    reply
+  end
+
+  def handle_info(msg, state), do: PatternMatch.handle_info(msg, state)
 
   @spec pattern_match_opts(keyword()) :: {:ok, keyword()} | {:error, ValidationError.t()}
   defp pattern_match_opts(opts) do
@@ -172,27 +187,33 @@ defmodule BB.Controller.Threshold do
   defp validate_bounds(_min, _max), do: :ok
 
   defp build_match_fn(opts) do
-    controller = List.last(opts[:bb].path)
-    field = opts[:field]
-    path = List.wrap(field)
+    path = List.wrap(opts[:field])
     min = opts[:min]
     max = opts[:max]
     allow_nil? = opts[:allow_nil?]
 
     fn msg ->
       case fetch_field(msg.payload, path) do
-        {:ok, nil} ->
-          not allow_nil?
-
-        {:ok, value} when is_number(value) ->
-          threshold_exceeded?(value, min, max)
-
-        {:ok, value} ->
-          raise Invalid.Reading, controller: controller, field: field, value: value
-
-        :error ->
-          false
+        {:ok, nil} -> not allow_nil?
+        {:ok, value} when is_number(value) -> threshold_exceeded?(value, min, max)
+        {:ok, _not_a_number} -> true
+        :error -> false
       end
+    end
+  end
+
+  defp raise_unless_checkable!(msg, opts) do
+    field = opts[:field]
+
+    case fetch_field(msg.payload, List.wrap(field)) do
+      {:ok, value} when not is_nil(value) and not is_number(value) ->
+        raise Invalid.Reading,
+          controller: List.last(opts[:bb].path),
+          field: field,
+          value: value
+
+      _checkable_or_missing ->
+        :ok
     end
   end
 

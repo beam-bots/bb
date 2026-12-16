@@ -9,8 +9,9 @@ defmodule BB.Error.Invalid.Reading do
   Raised by `BB.Controller.Threshold` when the field it monitors holds something
   other than a number or `nil`, such as `:error`, a string, a list or a map. It
   means either the publisher reports failed reads as something other than `nil`,
-  or `:field` points at the wrong part of the message. The controller crashes
-  rather than comparing the value by term order.
+  or `:field` points at the wrong part of the message. The controller fires its
+  action, as for a trip, then crashes rather than comparing the value by term
+  order.
   """
   use BB.Error,
     class: :invalid,
