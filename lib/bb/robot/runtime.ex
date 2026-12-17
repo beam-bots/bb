@@ -74,6 +74,8 @@ defmodule BB.Robot.Runtime do
 
   alias BB.Robot.CommandInfo
 
+  @disarm_start_attempts 5
+
   defstruct [
     :robot_module,
     :robot,
@@ -390,8 +392,9 @@ defmodule BB.Robot.Runtime do
     again - between the request and the command starting, for example while
     it waited for the commands it cancels to stop. A
     change while the command's own `init/1` runs is returned through
-    `BB.Command.await/2` instead. Never returned for the disarm command,
-    which starts on whatever the robot is by then
+    `BB.Command.await/2` instead. Returned for the disarm command only once
+    it has started over on whatever the robot is by then five times, the
+    safety state changing each time
   - Other errors are returned through `BB.Command.await/2`
   """
   @spec execute(module(), atom(), map()) :: {:ok, pid()} | {:error, term()}
@@ -1051,7 +1054,7 @@ defmodule BB.Robot.Runtime do
   # since one may be an arm command.
   defp start_disarm(command, goal, execution_id, state) do
     request = {command, coerce_goal(goal, command.arguments), execution_id}
-    start_disarm(request, resume_state(state), state)
+    attempt_disarm(request, resume_state(state), @disarm_start_attempts, state)
   end
 
   # Telling the running commands to stop, and starting the disarm command, can
@@ -1060,7 +1063,16 @@ defmodule BB.Robot.Runtime do
   # disarm starts over on whatever the robot is by then: it ends a new arming,
   # and on a robot left disarmed it does what any disarm on a disarmed robot
   # does.
-  defp start_disarm({command, _goal, _execution_id} = request, resume_state, state) do
+  #
+  # WARNING: a disarm handler whose own `init/1` changes the safety state, for
+  # example by calling `BB.Safety.Controller.disarm/2`, changes it again on
+  # every attempt, so the attempts are capped. The robot is disarmed, or being
+  # disarmed, by then, and `BB.Safety.disarm/2` disarms it directly when the
+  # command can't start.
+  defp attempt_disarm(_request, _resume_state, 0, state),
+    do: {:reply, {:error, :safety_state_changed}, state}
+
+  defp attempt_disarm({command, _goal, _execution_id} = request, resume_state, attempts, state) do
     fence_arming_if_disarmed(state.robot_module)
     arming = SafetyController.arming(state.robot_module)
     state = preempt_pending_starts(state, fn _pending -> true end, command)
@@ -1069,7 +1081,7 @@ defmodule BB.Robot.Runtime do
       :ok ->
         state
         |> drop_all_commands()
-        |> start_disarm_command(request, arming, resume_state)
+        |> start_disarm_command(request, {arming, attempts}, resume_state)
 
       {:error, _} = error ->
         {:reply, error, state}
@@ -1093,20 +1105,23 @@ defmodule BB.Robot.Runtime do
     :exit, {:timeout, _call} -> :ok
   end
 
-  defp start_disarm_command(state, request, arming, resume_state) do
+  defp start_disarm_command(state, request, {arming, attempts}, resume_state) do
     # Read before the arming is compared again, so an unchanged arming vouches
     # for the epoch being the one the disarm command ends.
     epoch = BB.Safety.epoch(state.robot_module)
 
     case check_arming_unchanged(arming, state) do
-      :ok -> track_disarm_command(state, request, {arming, epoch}, resume_state)
-      {:error, :safety_state_changed} -> start_disarm(request, resume_state, state)
+      :ok ->
+        track_disarm_command(state, request, {arming, epoch, attempts}, resume_state)
+
+      {:error, :safety_state_changed} ->
+        attempt_disarm(request, resume_state, attempts - 1, state)
     end
   end
 
   # The command server compares the arming again before it reports having
   # started, so a disarm command that starts ends the arming recorded here.
-  defp track_disarm_command(state, request, {arming, epoch}, resume_state) do
+  defp track_disarm_command(state, request, {arming, epoch, attempts}, resume_state) do
     {command, goal, execution_id} = request
     state = enter_pre_disarm(state, epoch)
     info = [ending_arming: epoch, resume_state: resume_state]
@@ -1116,7 +1131,8 @@ defmodule BB.Robot.Runtime do
         {:reply, started, state}
 
       {{:error, :safety_state_changed}, state} ->
-        start_disarm(request, resume_state, leave_pre_disarm(state, resume_state))
+        state = leave_pre_disarm(state, resume_state)
+        attempt_disarm(request, resume_state, attempts - 1, state)
 
       {error, state} ->
         {:reply, error, leave_pre_disarm(state, resume_state)}

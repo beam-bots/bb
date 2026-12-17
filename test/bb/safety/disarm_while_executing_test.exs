@@ -168,6 +168,31 @@ defmodule BB.Safety.DisarmWhileExecutingTest.GatedInitDisarm do
   def result(state), do: Disarm.result(state)
 end
 
+defmodule BB.Safety.DisarmWhileExecutingTest.DisarmsInInit do
+  @moduledoc """
+  A disarm command that disarms from its `init/1`, changing the safety state
+  on every start.
+  """
+  use BB.Command
+
+  alias BB.Command.Disarm
+  alias BB.Safety.Controller
+
+  @impl BB.Command
+  def init(opts) do
+    robot = opts[:bb].robot
+    send(:persistent_term.get({__MODULE__, robot}), :in_init)
+    Controller.disarm(robot, [])
+    super(opts)
+  end
+
+  @impl BB.Command
+  def handle_command(goal, context, state), do: Disarm.handle_command(goal, context, state)
+
+  @impl BB.Command
+  def result(state), do: Disarm.result(state)
+end
+
 defmodule BB.Safety.DisarmWhileExecutingTest.HangsWhenTold do
   @moduledoc """
   A disarm command that blocks in its pre-disarm work for ever while a test
@@ -601,6 +626,43 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
       command :disarm do
         handler GatedInitDisarm
+        disarm true
+      end
+    end
+
+    topology do
+      link :base do
+        joint :j1 do
+          type :revolute
+          actuator :servo, BB.Test.MockActuator
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(100 degree_per_second))
+          end
+
+          link :child
+        end
+      end
+    end
+  end
+
+  defmodule DisarmsInInitRobot do
+    @moduledoc false
+    use BB
+    import BB.Unit
+
+    alias BB.Safety.DisarmWhileExecutingTest.DisarmsInInit
+
+    commands do
+      command :arm do
+        handler BB.Command.Arm
+        allowed_states [:disarmed]
+      end
+
+      command :disarm do
+        handler DisarmsInInit
+        allowed_states [:idle, :disarmed]
         disarm true
       end
     end
@@ -1450,6 +1512,35 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       end)
 
       assert BB.Safety.state(BrokenDisarmRobot) == :disarmed
+    end
+  end
+
+  describe "a disarm command whose init/1 changes the safety state" do
+    setup do
+      :persistent_term.put(
+        {BB.Safety.DisarmWhileExecutingTest.DisarmsInInit, DisarmsInInitRobot},
+        self()
+      )
+
+      start_supervised!(DisarmsInInitRobot)
+      :ok
+    end
+
+    test "is refused after five starts rather than restarted forever" do
+      assert {:error, :safety_state_changed} = DisarmsInInitRobot.disarm()
+
+      for _start <- 1..5, do: assert_received(:in_init)
+      refute_received :in_init
+      assert BB.Safety.state(DisarmsInInitRobot) == :disarmed
+    end
+
+    test "leaves an armed robot disarmed, and the runtime answering" do
+      :ok = BB.Safety.arm(DisarmsInInitRobot)
+
+      assert {:error, :already_disarmed} = BB.Safety.disarm(DisarmsInInitRobot)
+
+      assert BB.Safety.state(DisarmsInInitRobot) == :disarmed
+      assert Runtime.operational_state(DisarmsInInitRobot) == :idle
     end
   end
 

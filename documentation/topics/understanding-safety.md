@@ -418,8 +418,8 @@ its process or its own `init/1` takes. If the change comes while its
 and `BB.Command.await/2` returns `{:error, :safety_state_changed}`;
 `handle_command/3` never runs.
 
-A disarm request always wins, so the disarm command is never refused that
-way. If the robot is disarmed directly, and even re-armed, before it starts,
+A disarm request always wins, so the disarm command isn't refused that way
+when its arming changes. If the robot is disarmed directly, and even re-armed, before it starts,
 the runtime starts it on whatever the robot is by then, however the disarm
 was requested. Re-armed, it runs normally on the new arming, pre-disarm
 state and work included, and the robot ends up disarmed. Left disarmed, it
@@ -428,6 +428,16 @@ fenced off, and its `allowed_states` decide whether it runs. Its arming is
 compared one last time as its own `init/1` returns, rather than before
 `handle_command/3`, so after a change during its `init/1` the runtime starts
 a fresh process for it, whose `init/1` runs again.
+
+> #### Don't change the safety state from a disarm handler's `init/1` {: .warning}
+>
+> A disarm handler whose `init/1` disarms the robot, or changes its safety
+> state any other way, changes it again on every fresh start. The runtime
+> gives up after five starts and refuses the disarm command with
+> `{:error, :safety_state_changed}`; `BB.Safety.disarm/2` then disarms the
+> robot directly, skipping the pre-disarm work, and returns
+> `{:error, :already_disarmed}` if the handler had already disarmed it. Disarm from
+> `handle_command/3`, as `BB.Command.Disarm` does.
 
 Once a cancelled command has stopped, its `[:command, name, execution_id]`
 topic gets a final `BB.Command.Event` with status `:cancelled` and its exit
