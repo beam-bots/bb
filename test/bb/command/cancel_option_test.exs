@@ -596,6 +596,17 @@ defmodule BB.Command.CancelOptionTest do
       assert {:ok, :disarmed, next_state: :disarmed} = BB.Command.await(disarm)
       assert BB.Safety.state(Robot) == :disarmed
     end
+
+    test "is refused as on a disarmed robot, and leaves its pre-disarm state, if the robot is disarmed directly while it starts" do
+      starting = suspend_start(fn -> Robot.disarm() end)
+
+      :ok = Controller.disarm(Robot, [])
+      resume_start(starting)
+
+      assert {:error, %NotAllowed{current_state: :disarmed}} = Task.await(starting.task)
+      :ok = Controller.arm(Robot)
+      assert Runtime.operational_state(Robot) == :idle
+    end
   end
 
   describe "an arm command waiting for the commands it cancels to stop" do
