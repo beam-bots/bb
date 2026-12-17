@@ -63,13 +63,27 @@ defmodule BB.Loop do
   `arm/1` and `cancel/1` are no-ops on an externally-clocked loop, so components
   supporting both clocks don't need to branch on which they were given.
 
+  ## Pausing and resuming
+
+  A loop that stops and later starts again is starting a new run, and should
+  say so with `reset/1` before it is armed again:
+
+      loop = state.loop |> BB.Loop.cancel() |> BB.Loop.reset() |> BB.Loop.arm()
+
+  Without the reset the loop carries on from the previous run: its first `dt`
+  spans the whole time it was stopped, and a rate-clocked loop counts every
+  period it sat idle as skipped. `reset/1` works the same on both clocks, so
+  this is also the idiom for an externally-clocked loop whose input stops and
+  restarts.
+
   ## The first delta, and deltas that don't advance
 
   `dt` is `nil` on a loop's first tick, because there is no previous tick to
-  measure from. It is also `nil` when an `observe/2` timestamp doesn't advance
-  the clock, which is what a duplicate or reordered message looks like; the loop
-  keeps its previous timestamp in that case so the *next* message still measures
-  a correct interval.
+  measure from, and likewise on the first tick after `reset/1`. It is also `nil`
+  when an `observe/2` timestamp doesn't advance the clock, which is what a
+  duplicate or reordered message looks like; the loop keeps its previous
+  timestamp in that case so the *next* message still measures a correct
+  interval.
 
   Both cases mean "there is no valid interval here". Match on it and skip the
   step - handing a `nil` or negative `dt` to an integrator or a derivative term
@@ -111,12 +125,17 @@ defmodule BB.Loop do
   Each tick with a valid `dt` emits `[:bb, :loop, :tick]`:
 
   - Measurements: `%{dt: float_seconds, skipped: integer, deadline_error: integer_ns}`
-  - Metadata: `%{robot: module, path: [atom], clock: {:rate, float} | :external}`
+  - Metadata: `%{robot: module, path: [atom], clock: {:rate, float} | :external,
+    label: atom | nil}`
 
   `:deadline_error` is how late the tick was against its scheduled deadline. It
   and `:skipped` are always `0` for externally-clocked loops, which have no
   deadline of their own. No event is emitted when `dt` is `nil`, since there is
   no interval to report.
+
+  `:label` is whatever was given to `new/2`, or `nil`. Set it when a component
+  runs more than one loop, or when several processes run loops under the same
+  path, so that their events can be told apart.
 
   ## What this does not cover
 
@@ -143,14 +162,15 @@ defmodule BB.Loop do
           bb: bb(),
           clock: clock(),
           period_ns: pos_integer() | nil,
-          deadline_ns: integer(),
+          deadline_ns: integer() | nil,
           last_ns: integer() | nil,
           tick_ref: reference() | nil,
+          label: atom() | nil,
           ticks: non_neg_integer(),
           skipped: non_neg_integer()
         }
 
-  @enforce_keys [:bb, :clock, :deadline_ns]
+  @enforce_keys [:bb, :clock]
   defstruct [
     :bb,
     :clock,
@@ -158,6 +178,7 @@ defmodule BB.Loop do
     :deadline_ns,
     :last_ns,
     :tick_ref,
+    :label,
     ticks: 0,
     skipped: 0
   ]
@@ -176,6 +197,8 @@ defmodule BB.Loop do
   - `:clock` (required) - `{:rate, hertz}` or `:external`. A rate may be given
     as a `Localize.Unit` in any frequency unit (`~u(100 hertz)`) or as a plain
     positive number of hertz.
+  - `:label` - an atom added to the loop's telemetry metadata, to tell apart
+    loops that share a path. Defaults to `nil`.
 
   Building a loop does not start it; call `arm/1` once the component is ready to
   receive ticks.
@@ -185,6 +208,11 @@ defmodule BB.Loop do
       BB.Loop.new(bb, clock: {:rate, ~u(100 hertz)})
       BB.Loop.new(bb, clock: {:rate, 100})
       BB.Loop.new(bb, clock: :external)
+
+  Two loops in one component, distinguished in telemetry:
+
+      BB.Loop.new(bb, clock: {:rate, ~u(30 hertz)}, label: :capture)
+      BB.Loop.new(bb, clock: {:rate, ~u(1 hertz)}, label: :publish)
   """
   @spec new(bb(), keyword()) :: t()
   def new(%{robot: _, path: _} = bb, opts) do
@@ -194,21 +222,25 @@ defmodule BB.Loop do
       bb: bb,
       clock: normalise_clock(clock),
       period_ns: period_ns(clock),
-      deadline_ns: System.monotonic_time(:nanosecond)
+      label: label(Keyword.get(opts, :label))
     }
   end
 
   @doc """
-  Schedule the loop's first tick.
+  Schedule the loop's first tick, one period after this call on a new or reset
+  loop.
 
-  Call once from `init/1`. Subsequent ticks are armed by `tick/1`. A no-op on an
+  Call once from `init/1`, or later once the component is ready to receive
+  ticks. Subsequent ticks are armed by `tick/1`. To resume a loop stopped with
+  `cancel/1`, call `reset/1` before arming it again. A no-op on an
   externally-clocked loop.
   """
   @spec arm(t()) :: t()
   def arm(%__MODULE__{clock: :external} = loop), do: loop
 
   def arm(%__MODULE__{} = loop) do
-    {loop, _skipped} = schedule(loop, System.monotonic_time(:nanosecond))
+    now = System.monotonic_time(:nanosecond)
+    {loop, _skipped} = loop |> start_from(now) |> schedule(now)
     loop
   end
 
@@ -222,10 +254,15 @@ defmodule BB.Loop do
   Call this at the top of your `:tick` handler. The next deadline is absolute,
   so arming before doing the tick's work is correct - the work's duration
   doesn't move the schedule, and an overrun is reported by the following tick.
+
+  On a loop that was never armed, or was reset and not armed again, the tick
+  starts a new run as `arm/1` would: the next tick is scheduled one period
+  later, with nothing skipped and a `deadline_error` of `0`.
   """
   @spec tick(t()) :: {float() | nil, non_neg_integer(), t()}
   def tick(%__MODULE__{clock: {:rate, _}} = loop) do
     now = System.monotonic_time(:nanosecond)
+    loop = start_from(loop, now)
     dt = elapsed(loop.last_ns, now)
     deadline_error = now - loop.deadline_ns
 
@@ -275,6 +312,9 @@ defmodule BB.Loop do
   a delta of roughly zero - the exact thing this module exists to keep out of a
   control loop - and would leave a second timer in flight that a later
   `cancel/1` could not clean up.
+
+  To pause a loop and resume it later, follow with `reset/1` before the next
+  `arm/1`.
   """
   @spec cancel(t()) :: t()
   def cancel(%__MODULE__{tick_ref: nil} = loop), do: loop
@@ -290,6 +330,29 @@ defmodule BB.Loop do
 
     %{loop | tick_ref: nil}
   end
+
+  @doc """
+  Start a new run, forgetting the timing of the previous one.
+
+  Call between `cancel/1` and `arm/1` when resuming a stopped loop:
+
+      loop |> BB.Loop.cancel() |> BB.Loop.reset() |> BB.Loop.arm()
+
+  The first `dt` after a reset is `nil`, as on a new loop, so no interval is
+  measured or emitted across the time the loop was stopped. A rate-clocked loop
+  schedules its next deadline one period after it is armed, so the periods it
+  sat idle aren't counted as skipped. `ticks` and `skipped` are lifetime totals
+  and are kept.
+
+  Only a loop with no tick pending can be reset; an armed rate-clocked loop
+  raises `FunctionClauseError`. Its timer would still fire against the old
+  schedule, so `cancel/1` it first.
+  """
+  @spec reset(t()) :: t()
+  def reset(%__MODULE__{tick_ref: nil} = loop), do: %{loop | last_ns: nil, deadline_ns: nil}
+
+  defp start_from(%__MODULE__{deadline_ns: nil} = loop, now), do: %{loop | deadline_ns: now}
+  defp start_from(%__MODULE__{} = loop, _now), do: loop
 
   defp schedule(%__MODULE__{period_ns: period_ns} = loop, now) do
     {deadline_ns, skipped} = next_deadline(loop.deadline_ns + period_ns, now, period_ns, 0)
@@ -318,9 +381,11 @@ defmodule BB.Loop do
     :telemetry.execute(
       [:bb, :loop, :tick],
       %{dt: dt, skipped: skipped, deadline_error: deadline_error},
-      %{robot: loop.bb.robot, path: loop.bb.path, clock: loop.clock}
+      %{robot: loop.bb.robot, path: loop.bb.path, clock: loop.clock, label: loop.label}
     )
   end
+
+  defp label(label) when is_atom(label), do: label
 
   defp normalise_clock(:external), do: :external
   defp normalise_clock({:rate, rate}), do: {:rate, hertz(rate)}

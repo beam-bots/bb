@@ -228,6 +228,29 @@ Counter emitted on every health state transition. Fires whether or not an `on_*`
 | `to` | `:healthy \| :degraded \| :lost` | New health state |
 | `reason` | `atom` | `:latency_overrun`, `:stale_input`, `:sync_miss`, `:cross_node`, `:lost`, `:source_failed`, `:source_ended`, or `:recovered` |
 
+## Loop Events
+
+### `[:bb, :loop, :tick]`
+
+Emitted by a `BB.Loop` on each tick or observation that has a valid time delta. Nothing is emitted when there is no interval to measure: on a loop's first tick, on the first tick after `BB.Loop.reset/1`, or for an observation whose timestamp doesn't advance.
+
+**Measurements:**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `dt` | `float` | Seconds since the previous tick |
+| `skipped` | `integer` | Whole periods dropped because the loop fell behind (always `0` for an external clock) |
+| `deadline_error` | `integer` | Nanoseconds the tick was late against its scheduled deadline (always `0` for an external clock) |
+
+**Metadata:**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `robot` | `atom` | Robot module |
+| `path` | `[atom]` | Path of the component running the loop |
+| `clock` | `{:rate, float} \| :external` | The loop's clock, with rates in hertz |
+| `label` | `atom \| nil` | The `:label` given to `BB.Loop.new/2`, which tells apart loops that share a path; `nil` if unset |
+
 ## Parameter Events
 
 ### `[:bb, :parameter, :rejected]`
@@ -386,4 +409,5 @@ Subsystems:
 - `kinematics` - Kinematic computations
 - `command` - Command system
 - `estimator` - State estimators (`BB.Estimator`)
+- `loop` - Periodic loops (`BB.Loop`)
 - `diagnostic` - Health diagnostics (deprecated)

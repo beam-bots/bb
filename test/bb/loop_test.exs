@@ -71,6 +71,12 @@ defmodule BB.LoopTest do
       end
     end
 
+    test "rejects a label that is not an atom" do
+      assert_raise FunctionClauseError, fn ->
+        Loop.new(@bb, clock: :external, label: "capture")
+      end
+    end
+
     test "an external clock has no period" do
       loop = external_loop()
 
@@ -91,6 +97,18 @@ defmodule BB.LoopTest do
       Loop.arm(rate_loop())
 
       assert_receive :tick, @receive_timeout
+    end
+
+    test "a delayed first arm schedules the first tick a full period after arming" do
+      loop = fast_rate_loop()
+      advance_clock_past(System.monotonic_time(:nanosecond) + 10 * loop.period_ns)
+
+      armed_at = System.monotonic_time(:nanosecond)
+      armed = Loop.arm(loop)
+      Loop.cancel(armed)
+
+      assert armed.deadline_ns >= armed_at + loop.period_ns
+      assert armed.skipped == 0
     end
 
     test "is a no-op for an external clock" do
@@ -152,6 +170,25 @@ defmodule BB.LoopTest do
         end)
 
       assert loop.ticks == 3
+    end
+
+    test "starts a run on a loop that was never armed" do
+      ticked_at = System.monotonic_time(:nanosecond)
+
+      assert {nil, 0, loop} = Loop.tick(rate_loop(1))
+      Loop.cancel(loop)
+
+      assert loop.deadline_ns >= ticked_at + loop.period_ns
+    end
+
+    test "starts a run on a loop that was reset and not re-armed" do
+      loop = rate_loop(1) |> Loop.arm() |> Loop.cancel() |> Loop.reset()
+      ticked_at = System.monotonic_time(:nanosecond)
+
+      assert {nil, 0, loop} = Loop.tick(loop)
+      Loop.cancel(loop)
+
+      assert loop.deadline_ns >= ticked_at + loop.period_ns
     end
   end
 
@@ -319,6 +356,79 @@ defmodule BB.LoopTest do
     end
   end
 
+  describe "reset/1" do
+    setup :attach_telemetry
+
+    test "an externally-clocked loop measures nothing across the gap" do
+      {nil, 0, loop} = Loop.observe(external_loop(), 1_000)
+      loop = loop |> Loop.cancel() |> Loop.reset() |> Loop.arm()
+
+      assert loop.last_ns == nil
+      assert {nil, 0, loop} = Loop.observe(loop, 3_600_000_001_000)
+      assert {dt, 0, _loop} = Loop.observe(loop, 3_600_002_001_000)
+      assert dt == 0.002
+    end
+
+    test "an externally-clocked loop emits nothing for the gap" do
+      {nil, 0, loop} = Loop.observe(external_loop(), 1_000)
+      {_dt, 0, loop} = Loop.observe(loop, 2_000)
+      assert_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+
+      loop = loop |> Loop.cancel() |> Loop.reset() |> Loop.arm()
+      {nil, 0, _loop} = Loop.observe(loop, 3_600_000_001_000)
+
+      # Telemetry handlers run in the calling process, so the mailbox is final
+      # once observe/2 has returned.
+      refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+    end
+
+    test "a rate-clocked loop measures and skips nothing across the gap" do
+      loop = Loop.arm(rate_loop())
+      assert_receive :tick, @receive_timeout
+      {nil, _skipped, loop} = Loop.tick(loop)
+
+      idle = loop |> Loop.cancel() |> overrun(180_000)
+      skipped_before = idle.skipped
+
+      resumed = idle |> Loop.reset() |> Loop.arm()
+
+      assert resumed.last_ns == nil
+      assert resumed.skipped == skipped_before
+      assert resumed.deadline_ns > System.monotonic_time(:nanosecond)
+
+      assert_receive :tick, @receive_timeout
+      assert {nil, _skipped, _loop} = Loop.tick(resumed)
+      refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+    end
+
+    test "a delayed arm schedules the first tick a full period after arming" do
+      loop = fast_rate_loop() |> Loop.arm() |> Loop.cancel() |> Loop.reset()
+      skipped_before = loop.skipped
+      advance_clock_past(System.monotonic_time(:nanosecond) + 10 * loop.period_ns)
+
+      armed_at = System.monotonic_time(:nanosecond)
+      armed = Loop.arm(loop)
+      Loop.cancel(armed)
+
+      assert armed.deadline_ns >= armed_at + loop.period_ns
+      assert armed.skipped == skipped_before
+    end
+
+    test "keeps the lifetime totals" do
+      {nil, 0, loop} = Loop.observe(external_loop(), 1_000)
+      {_dt, 0, loop} = Loop.observe(loop, 2_000)
+      loop = %{loop | skipped: 7}
+
+      assert %{ticks: 2, skipped: 7} = Loop.reset(loop)
+    end
+
+    test "refuses an armed loop" do
+      loop = Loop.arm(rate_loop(1))
+
+      assert_raise FunctionClauseError, fn -> Loop.reset(loop) end
+    end
+  end
+
   describe "telemetry" do
     setup :attach_telemetry
 
@@ -340,7 +450,8 @@ defmodule BB.LoopTest do
       assert metadata == %{
                robot: BB.LoopTest.Robot,
                path: [:base_link, :test_loop],
-               clock: {:rate, @rate_hz / 1}
+               clock: {:rate, @rate_hz / 1},
+               label: nil
              }
     end
 
@@ -361,6 +472,25 @@ defmodule BB.LoopTest do
       assert measurements == %{dt: 0.002, skipped: 0, deadline_error: 0}
       assert metadata.clock == :external
     end
+
+    test "includes the loop's label in the metadata" do
+      loop = Loop.new(@bb, clock: :external, label: :capture)
+      {nil, 0, loop} = Loop.observe(loop, 1_000_000)
+      {_dt, 0, _loop} = Loop.observe(loop, 3_000_000)
+
+      assert_receive {:telemetry, [:bb, :loop, :tick], _measurements, %{label: :capture}}
+    end
+
+    test "tells apart loops under the same path" do
+      for label <- [:capture, :publish] do
+        loop = Loop.new(@bb, clock: :external, label: label)
+        {nil, 0, loop} = Loop.observe(loop, 1_000_000)
+        {_dt, 0, _loop} = Loop.observe(loop, 3_000_000)
+      end
+
+      assert_receive {:telemetry, [:bb, :loop, :tick], _, %{path: path, label: :capture}}
+      assert_receive {:telemetry, [:bb, :loop, :tick], _, %{path: ^path, label: :publish}}
+    end
   end
 
   # Stands in for a handler that spent `periods` periods working since its last
@@ -368,6 +498,15 @@ defmodule BB.LoopTest do
   defp overrun(loop, periods) do
     lag_ns = periods * loop.period_ns
     %{loop | last_ns: loop.last_ns - lag_ns, deadline_ns: loop.deadline_ns - lag_ns}
+  end
+
+  # A period far shorter than any scheduling latency, so that a delay of several
+  # periods between two calls can be produced by watching the clock rather than
+  # by sleeping.
+  defp fast_rate_loop, do: rate_loop(1_000_000)
+
+  defp advance_clock_past(ns) do
+    if System.monotonic_time(:nanosecond) <= ns, do: advance_clock_past(ns)
   end
 
   defp drain_until(loop, until_ms) do
