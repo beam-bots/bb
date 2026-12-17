@@ -1080,6 +1080,11 @@ defmodule BB.Robot.Runtime do
   # own disarm, and the controller can be busy in that for seconds. A fence
   # that times out is still queued ahead of any arm requested after it, so the
   # runtime carries on rather than crash.
+  #
+  # WARNING: the controller can be busy while the robot reads `:disarmed`, for
+  # example running the disarm callbacks for `hardware_stopping/1`, and this
+  # call's timeout matches the caller's own in `execute/3`. A fence that times
+  # out can cost the disarm's caller its reply, though the disarm still starts.
   defp fence_arming_if_disarmed(robot_module) do
     if BB.Safety.state(robot_module) == :disarmed do
       SafetyController.fence_arming(robot_module)
