@@ -417,6 +417,26 @@ defmodule BB.Robot.State do
   end
 
   @doc """
+  Get a parameter's declared default, in its declared unit.
+
+  Returns `{:ok, default}` if the parameter's schema declares one,
+  `{:error, :not_found}` otherwise.
+  """
+  @spec get_parameter_default(t(), [atom()]) :: {:ok, term()} | {:error, :not_found}
+  def get_parameter_default(%__MODULE__{} = state, path) when is_list(path) do
+    with {:ok, schema_path, %Spark.Options{schema: schema_opts}} <-
+           find_schema_for_parameter(state, path),
+         param_name = path |> Enum.drop(length(schema_path)) |> List.first(),
+         {:ok, param_opts} <- Keyword.fetch(schema_opts, param_name),
+         {:ok, default} <- Keyword.fetch(param_opts, :default) do
+      {type, _min, _max} = ParameterType.describe(Keyword.get(param_opts, :type))
+      {:ok, ParameterType.coerce(type, default)}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  @doc """
   Set a parameter value by path.
 
   This is a low-level function that does not validate or notify.

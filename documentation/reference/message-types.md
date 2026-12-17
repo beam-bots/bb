@@ -534,6 +534,25 @@ A runtime parameter's value changed.
 | `new_value` | `term` | Yes | The new value |
 | `source` | `atom` | No | Where the change came from: `:local` (default), `:remote`, `:init`, `:persisted` or `:startup` |
 
+### Parameter.Rejected
+
+A component refused a runtime parameter's value. Unless the refused value was
+itself a revert, the runtime puts the parameter back to the value the
+component kept. See "Refusing a value" in `BB.Parameter`.
+
+**Module:** `BB.Parameter.Rejected`
+
+**Published to:** `[:param_rejected | path]`, where `path` is the parameter's path
+
+**Fields:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `path` | `[atom]` | Yes | The parameter path whose value was refused |
+| `value` | `term` | No | The refused value |
+| `component` | `[atom] \| module` | Yes | The refusing component: its path in the robot, or its handler module for a command |
+| `error` | `BB.Error.Invalid.Parameter.Rejected` | Yes | Why the value was refused |
+
 ## Creating Messages
 
 Every payload module has a generated `new/2` and `new!/2`. The first argument

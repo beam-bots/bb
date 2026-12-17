@@ -28,6 +28,7 @@ defmodule BB.Controller.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :bb,
     :user_state
   ]
@@ -36,7 +37,8 @@ defmodule BB.Controller.Server do
           callback_module: module(),
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           bb: %{robot: module(), path: [atom()]},
           user_state: term()
         }
@@ -60,52 +62,61 @@ defmodule BB.Controller.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
 
-    case OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      {:error, error} ->
-        {:stop, error}
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
 
-      {:ok, resolved_opts} ->
-        base = %__MODULE__{
-          callback_module: callback_module,
-          resolved_opts: resolved_opts,
-          raw_opts: raw_opts,
-          param_subscriptions: param_subscriptions,
-          bb: bb
-        }
+    base = %__MODULE__{
+      callback_module: callback_module,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      bb: bb
+    }
 
-        case callback_module.init(resolved_opts) do
-          {:ok, user_state} ->
-            {:ok, %{base | user_state: user_state}}
-
-          {:ok, user_state, timeout_or_continue} ->
-            {:ok, %{base | user_state: user_state}, timeout_or_continue}
-
-          {:stop, reason} ->
-            {:stop, reason}
-
-          :ignore ->
-            :ignore
-        end
-    end
+    ParamResolution.init_with_fallback(
+      bb.robot,
+      bb.path,
+      param_subscriptions,
+      param_values,
+      &start(base, &1)
+    )
   end
 
   @impl GenServer
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
     case ParamResolution.handle_change(
            param_path,
            state.param_subscriptions,
-           state.raw_opts,
+           state.param_values,
            state.bb.robot
          ) do
-      {:changed, new_resolved} ->
+      {:changed, param_values} ->
+        new_resolved = ParamResolution.substitute(state.raw_opts, param_values)
+
         with {:ok, new_resolved} <-
                OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
              {:ok, new_user_state} <-
                state.callback_module.handle_options(new_resolved, state.user_state) do
-          {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
+          {:noreply,
+           %{
+             state
+             | resolved_opts: new_resolved,
+               param_values: param_values,
+               user_state: new_user_state
+           }}
         else
-          {:stop, reason} -> {:stop, reason, state}
-          {:error, error} -> {:stop, error, state}
+          {:stop, reason} ->
+            {:stop, reason, state}
+
+          {:error, reason} ->
+            ParamResolution.reject(
+              state.bb.robot,
+              state.bb.path,
+              changed,
+              state.param_values,
+              param_values,
+              reason
+            )
+
+            {:noreply, state}
         end
 
       :ignored ->
@@ -180,5 +191,31 @@ defmodule BB.Controller.Server do
   @impl GenServer
   def terminate(reason, state) do
     state.callback_module.terminate(reason, state.user_state)
+  end
+
+  defp start(base, param_values) do
+    resolved_opts = ParamResolution.substitute(base.raw_opts, param_values)
+
+    with {:ok, resolved_opts} <-
+           OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
+      state = %{base | resolved_opts: resolved_opts, param_values: param_values}
+
+      case base.callback_module.init(resolved_opts) do
+        {:ok, user_state} ->
+          {:ok, %{state | user_state: user_state}}
+
+        {:ok, user_state, timeout_or_continue} ->
+          {:ok, %{state | user_state: user_state}, timeout_or_continue}
+
+        {:error, reason} ->
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+
+        :ignore ->
+          :ignore
+      end
+    end
   end
 end

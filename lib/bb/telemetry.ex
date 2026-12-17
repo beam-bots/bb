@@ -46,6 +46,15 @@ defmodule BB.Telemetry do
     * Stop measurements: `%{duration: native_time}`
     * Metadata: `%{robot: atom, command: atom, execution_id: reference}`
 
+  ## Parameter Events
+
+  * `[:bb, :parameter, :rejected]` - A component refused a parameter value.
+    A running component keeps the value it had; one refusing the values it
+    is started with goes back to its parameters' declared defaults, or stops
+    if it refuses those too. See "Refusing a value" in `BB.Parameter`.
+    * Measurements: `%{count: 1}`
+    * Metadata: `%{robot: atom, path: [atom], component: [atom] | module, reason: term}`
+
   ## Diagnostic Events (deprecated)
 
   `BB.Diagnostic` is deprecated and will be removed, along with this event.

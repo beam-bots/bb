@@ -102,6 +102,7 @@ defmodule BB.Estimator.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :bb,
     :context,
     :mode,
@@ -148,7 +149,8 @@ defmodule BB.Estimator.Server do
           callback_module: module(),
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           bb: %{robot: module(), path: [atom()]},
           context: Context.t(),
           mode: :single | :multi,
@@ -209,6 +211,8 @@ defmodule BB.Estimator.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
 
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
     max_input_age_ns =
       Map.new(input_config.inputs, fn input ->
         {input.name, Map.get(input, :max_input_age_ns)}
@@ -220,46 +224,71 @@ defmodule BB.Estimator.Server do
         _ -> nil
       end)
 
-    with {:ok, sources} <- subscribe_sources(input_config.inputs, bb.robot),
-         {:ok, resolved_opts} <-
-           OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      base = %__MODULE__{
-        callback_module: callback_module,
-        resolved_opts: resolved_opts,
-        raw_opts: raw_opts,
-        param_subscriptions: param_subscriptions,
-        bb: bb,
-        context: context,
-        mode: input_config.mode,
-        inputs: input_config.inputs,
-        driver_input: driver_input,
-        sources: sources,
-        max_input_age_ns: max_input_age_ns,
-        sync_tolerance_ns: Map.get(input_config, :sync_tolerance_ns),
-        outputs: outputs,
-        last_messages: %{},
-        latency_budget_ns: health.latency_budget_ns,
-        lost_after_ns: health.lost_after_ns,
-        recover_after: health.recover_after,
-        on_degraded: health.on_degraded,
-        on_lost: health.on_lost,
-        on_recovered: health.on_recovered,
-        health_state: :healthy,
-        consecutive_ok: 0,
-        lost_timer_ref: nil,
-        rate_interval_ns: rate_interval_ns(callback_module, resolved_opts),
-        last_slot_ns: nil,
-        deferred_request: nil
+    case subscribe_sources(input_config.inputs, bb.robot) do
+      {:ok, sources} ->
+        base = %__MODULE__{
+          callback_module: callback_module,
+          raw_opts: raw_opts,
+          param_subscriptions: param_subscriptions,
+          bb: bb,
+          context: context,
+          mode: input_config.mode,
+          inputs: input_config.inputs,
+          driver_input: driver_input,
+          sources: sources,
+          max_input_age_ns: max_input_age_ns,
+          sync_tolerance_ns: Map.get(input_config, :sync_tolerance_ns),
+          outputs: outputs,
+          last_messages: %{},
+          latency_budget_ns: health.latency_budget_ns,
+          lost_after_ns: health.lost_after_ns,
+          recover_after: health.recover_after,
+          on_degraded: health.on_degraded,
+          on_lost: health.on_lost,
+          on_recovered: health.on_recovered,
+          health_state: :healthy,
+          consecutive_ok: 0,
+          lost_timer_ref: nil,
+          last_slot_ns: nil,
+          deferred_request: nil
+        }
+
+        ParamResolution.init_with_fallback(
+          bb.robot,
+          bb.path,
+          param_subscriptions,
+          param_values,
+          &start(base, &1)
+        )
+
+      {:error, error} ->
+        {:stop, error}
+    end
+  end
+
+  defp start(base, param_values) do
+    resolved_opts = ParamResolution.substitute(base.raw_opts, param_values)
+
+    with {:ok, resolved_opts} <-
+           OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
+      state = %{
+        base
+        | resolved_opts: resolved_opts,
+          param_values: param_values,
+          rate_interval_ns: rate_interval_ns(base.callback_module, resolved_opts)
       }
 
-      case callback_module.init(resolved_opts) do
+      case base.callback_module.init(resolved_opts) do
         {:ok, user_state} ->
-          Enum.each(sources, &request_input/1)
-          {:ok, reset_lost_timer(%{base | user_state: user_state})}
+          Enum.each(state.sources, &request_input/1)
+          {:ok, reset_lost_timer(%{state | user_state: user_state})}
 
         {:ok, user_state, timeout_or_continue} ->
-          Enum.each(sources, &request_input/1)
-          {:ok, reset_lost_timer(%{base | user_state: user_state}), timeout_or_continue}
+          Enum.each(state.sources, &request_input/1)
+          {:ok, reset_lost_timer(%{state | user_state: user_state}), timeout_or_continue}
+
+        {:error, reason} ->
+          {:error, reason}
 
         {:stop, reason} ->
           {:stop, reason}
@@ -267,8 +296,6 @@ defmodule BB.Estimator.Server do
         :ignore ->
           :ignore
       end
-    else
-      {:error, error} -> {:stop, error}
     end
   end
 
@@ -303,23 +330,43 @@ defmodule BB.Estimator.Server do
   # ----------------------------------------------------------------------------
 
   @impl GenServer
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
     case ParamResolution.handle_change(
            param_path,
            state.param_subscriptions,
-           state.raw_opts,
+           state.param_values,
            state.bb.robot
          ) do
-      {:changed, new_resolved} ->
+      {:changed, param_values} ->
+        new_resolved = ParamResolution.substitute(state.raw_opts, param_values)
+
         with {:ok, new_resolved} <-
                OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
              {:ok, new_user_state} <-
                state.callback_module.handle_options(new_resolved, state.user_state) do
-          state = %{state | resolved_opts: new_resolved, user_state: new_user_state}
+          state = %{
+            state
+            | resolved_opts: new_resolved,
+              param_values: param_values,
+              user_state: new_user_state
+          }
+
           {:noreply, change_rate(state, rate_interval_ns(state.callback_module, new_resolved))}
         else
-          {:stop, reason} -> {:stop, reason, state}
-          {:error, error} -> {:stop, error, state}
+          {:stop, reason} ->
+            {:stop, reason, state}
+
+          {:error, reason} ->
+            ParamResolution.reject(
+              state.bb.robot,
+              state.bb.path,
+              changed,
+              state.param_values,
+              param_values,
+              reason
+            )
+
+            {:noreply, state}
         end
 
       :ignored ->

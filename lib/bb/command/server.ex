@@ -43,6 +43,7 @@ defmodule BB.Command.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :awaiting,
     :user_state
   ]
@@ -58,7 +59,8 @@ defmodule BB.Command.Server do
           timeout_ref: reference() | nil,
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           awaiting: [GenServer.from()],
           user_state: term()
         }
@@ -181,14 +183,16 @@ defmodule BB.Command.Server do
     end
   end
 
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
     case ParamResolution.handle_change(
            param_path,
            state.param_subscriptions,
-           state.raw_opts,
+           state.param_values,
            state.context.robot_state
          ) do
-      {:changed, new_resolved} ->
+      {:changed, param_values} ->
+        new_resolved = ParamResolution.substitute(state.raw_opts, param_values)
+
         with {:ok, new_resolved} <-
                OptionsSchema.validate(state.callback_module, new_resolved, []),
              {:ok, new_user_state} <-
@@ -196,10 +200,28 @@ defmodule BB.Command.Server do
                  new_resolved,
                  state.user_state
                ]) do
-          {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
+          {:noreply,
+           %{
+             state
+             | resolved_opts: new_resolved,
+               param_values: param_values,
+               user_state: new_user_state
+           }}
         else
-          {:stop, reason} -> {:stop, reason, state}
-          {:error, error} -> {:stop, error, state}
+          {:stop, reason} ->
+            {:stop, reason, state}
+
+          {:error, reason} ->
+            ParamResolution.reject(
+              state.context.robot_state,
+              state.callback_module,
+              changed,
+              state.param_values,
+              param_values,
+              reason
+            )
+
+            {:noreply, state}
         end
 
       :ignored ->
@@ -284,48 +306,35 @@ defmodule BB.Command.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, context.robot_state)
 
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
     # Start timeout timer if specified
     timeout_ref =
       if timeout && timeout != :infinity do
         Process.send_after(self(), :command_timeout, timeout)
       end
 
-    case OptionsSchema.validate(callback_module, resolved_opts, []) do
-      {:error, error} ->
-        {:stop, error}
+    base = %__MODULE__{
+      callback_module: callback_module,
+      context: context,
+      goal: goal,
+      execution_id: execution_id,
+      runtime_pid: runtime_pid,
+      arming: Keyword.fetch!(init_arg, :arming),
+      disarm?: Keyword.get(init_arg, :disarm?, false),
+      timeout_ref: timeout_ref,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      awaiting: []
+    }
 
-      {:ok, resolved_opts} ->
-        user_opts =
-          Keyword.merge(resolved_opts,
-            bb: %{robot: context.robot_module},
-            goal: goal,
-            context: context
-          )
-
-        case wrap_callback(nil, callback_module, :init, [user_opts]) do
-          {:ok, user_state} ->
-            state = %__MODULE__{
-              callback_module: callback_module,
-              context: context,
-              goal: goal,
-              execution_id: execution_id,
-              runtime_pid: runtime_pid,
-              arming: Keyword.fetch!(init_arg, :arming),
-              disarm?: Keyword.get(init_arg, :disarm?, false),
-              timeout_ref: timeout_ref,
-              resolved_opts: resolved_opts,
-              raw_opts: raw_opts,
-              param_subscriptions: param_subscriptions,
-              awaiting: [],
-              user_state: user_state
-            }
-
-            continue_to_execute(state)
-
-          {:stop, reason} ->
-            {:stop, reason}
-        end
-    end
+    ParamResolution.init_with_fallback(
+      context.robot_state,
+      callback_module,
+      param_subscriptions,
+      param_values,
+      &start(base, &1)
+    )
   end
 
   # A disarm request always wins, so a disarm command whose caller has been
@@ -406,5 +415,36 @@ defmodule BB.Command.Server do
 
       # Re-raise to trigger normal GenServer crash handling
       reraise exception, stacktrace
+  end
+
+  defp start(base, param_values) do
+    resolved_opts = ParamResolution.substitute(base.raw_opts, param_values)
+
+    with {:ok, resolved_opts} <- OptionsSchema.validate(base.callback_module, resolved_opts, []) do
+      user_opts =
+        Keyword.merge(resolved_opts,
+          bb: %{robot: base.context.robot_module},
+          goal: base.goal,
+          context: base.context
+        )
+
+      case wrap_callback(nil, base.callback_module, :init, [user_opts]) do
+        {:ok, user_state} ->
+          state = %{
+            base
+            | resolved_opts: resolved_opts,
+              param_values: param_values,
+              user_state: user_state
+          }
+
+          continue_to_execute(state)
+
+        {:error, reason} ->
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+      end
+    end
   end
 end

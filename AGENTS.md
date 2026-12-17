@@ -221,6 +221,7 @@ When adding a new payload, pick the convention that matches its shape rather tha
 - Commands: Return `{:ok, result}` or `{:ok, result, next_state: state}` for state transitions
 - State machine: Robots start `:disarmed`, transition to `:idle` when armed, `:executing` during commands
 - **Errors**: Use structured `BB.Error` types instead of tuple-based errors. All errors must implement `BB.Error.Severity`
+- **Parameter refusals**: `handle_options/2` (and `init/1`) return `{:error, reason}` to refuse a parameter value; a value failing the component's `options_schema/0` is refused the same way. The component keeps running on what it had, its server logs and emits `[:bb, :parameter, :rejected]`, and the runtime publishes `BB.Parameter.Rejected` on `[:param_rejected | path]` and puts the parameter back (compare-and-set, never twice). A refused `init/1` starts once more on the declared defaults. See "Refusing a value" in `BB.Parameter`
 - **Safety**: Components that drive hardware implement the `disarm/1` callback from their behaviour (`BB.Actuator` required; `BB.Controller`/`BB.Sensor` optional) and register via `BB.Safety.register/2`. Test disarm callbacks thoroughly - they run when things have already gone wrong
 
 ## Proposals
