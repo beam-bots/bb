@@ -346,5 +346,308 @@ defmodule Mix.Tasks.Bb.UpgradeTest do
       assert computed =~ "lib/test/application.ex:5\n"
       refute computed =~ "lib/test/application.ex:6\n"
     end
+
+    test "flags each disarm command with a handler other than `BB.Command.Disarm`" do
+      source = """
+      defmodule Test.Robot do
+        use BB
+        alias BB.Command.Disarm, as: StandardDisarm
+
+        commands do
+          command :park_and_disarm do
+            handler Test.ParkAndDisarm
+            disarm true
+            timeout 10_000
+          end
+
+          command :aliased_disarm, handler: Disarm, disarm: true
+
+          command :tuple_disarm do
+            handler {Test.ParkAndDisarm, speed: 1}
+            disarm(true)
+          end
+
+          command :disarm do
+            handler BB.Command.Disarm
+            disarm true
+          end
+
+          command :standard_disarm do
+            handler StandardDisarm
+            disarm true
+          end
+
+          command :standard_tuple do
+            handler {BB.Command.Disarm, []}
+            disarm true
+          end
+
+          command :park do
+            handler Test.Park
+            allowed_states [:idle]
+          end
+
+          command :not_disarm do
+            handler Test.Park
+            disarm false
+          end
+        end
+      end
+      """
+
+      igniter = upgrade(%{@robot_file => source})
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "custom disarm command")
+      assert warning =~ "lib/test/robot.ex:6\n"
+      assert warning =~ "lib/test/robot.ex:12\n"
+      assert warning =~ "lib/test/robot.ex:14\n"
+      refute warning =~ "lib/test/robot.ex:19\n"
+      refute warning =~ "lib/test/robot.ex:24\n"
+      refute warning =~ "lib/test/robot.ex:29\n"
+      refute warning =~ "lib/test/robot.ex:34\n"
+      refute warning =~ "lib/test/robot.ex:39\n"
+    end
+
+    test "flags each Threshold and PatternMatch controller, in full or through a declared alias" do
+      source = """
+      defmodule Test.Robot do
+        use BB
+        alias BB.Controller
+        alias BB.Controller.{PatternMatch, Threshold}
+
+        controllers do
+          controller :over_current, {BB.Controller.Threshold,
+            topic: [:sensor, :servo], field: :current, max: 1.5, action: command(:disarm)}
+
+          controller :under_voltage, {Threshold,
+            topic: [:sensor, :battery], field: :voltage, min: 10.0, action: command(:disarm)}
+
+          controller :collision, {PatternMatch,
+            topic: [:sensor, :proximity], match: &Test.Checks.close?/1,
+            action: handle_event(&Test.Alerts.collision/2)}
+
+          controller :tilt, {Controller.PatternMatch,
+            topic: [:sensor, :imu], match: &Test.Checks.tilted?/1, action: command(:stop, speed: 0)}
+
+          controller :pid, {Test.Pid, gain: 1.0}
+          controller :watchdog, Test.Watchdog
+        end
+      end
+      """
+
+      igniter = upgrade(%{@robot_file => source})
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "now trips on a `nil` reading")
+      assert warning =~ "lib/test/robot.ex:7\n"
+      assert warning =~ "lib/test/robot.ex:10\n"
+      assert warning =~ "lib/test/robot.ex:13\n"
+      assert warning =~ "lib/test/robot.ex:17\n"
+      refute warning =~ "lib/test/robot.ex:20\n"
+      refute warning =~ "lib/test/robot.ex:21\n"
+
+      assert warnings_matching(igniter, "refuses to start") == []
+    end
+
+    test "doesn't take an undeclared alias for a reactive controller" do
+      source =
+        robot("""
+          controllers do
+            controller :limit, {Threshold, topic: [:sensor], field: :x, max: 1.0, action: :stop}
+          end
+        """)
+
+      assert upgrade(%{@robot_file => source}).warnings == []
+    end
+
+    test "takes an alias declared with options other than `as:` for a reactive controller" do
+      source = """
+      defmodule Test.Robot do
+        use BB
+        alias BB.Controller.Threshold, warn: false
+
+        controllers do
+          controller :limit, {Threshold,
+            topic: [:sensor], field: :x, max: 1.0, action: command(:disarm)}
+        end
+      end
+      """
+
+      igniter = upgrade(%{@robot_file => source})
+
+      assert [warning] = warnings_matching(igniter, "now trips on a `nil` reading")
+      assert warning =~ "lib/test/robot.ex:6\n"
+    end
+
+    test "flags reactive controllers that now refuse to start" do
+      source =
+        robot("""
+          controllers do
+            controller :inverted, {BB.Controller.Threshold,
+              topic: [:sensor], field: :x, min: 2.0, max: 1.0, action: command(:disarm)}
+
+            controller :inverted_negative, {BB.Controller.Threshold,
+              topic: [:sensor], field: :x, min: -1.0, max: -2.0, action: command(:disarm)}
+
+            controller :in_order, {BB.Controller.Threshold,
+              topic: [:sensor], field: :x, min: -1.0, max: 1.0, action: command(:disarm)}
+
+            controller :computed, {BB.Controller.Threshold,
+              topic: [:sensor], field: :x, min: @min, max: 1.0, action: command(:disarm)}
+
+            controller :nil_field, {BB.Controller.Threshold,
+              topic: [:sensor], field: nil, max: 1.0, action: command(:disarm)}
+
+            controller :empty_field, {BB.Controller.Threshold,
+              topic: [:sensor], field: [], max: 1.0, action: command(:disarm)}
+
+            controller :atom_action, {BB.Controller.Threshold,
+              topic: [:sensor], field: :x, max: 1.0, action: :disarm}
+
+            controller :fn_action, {BB.Controller.PatternMatch,
+              topic: [:sensor], match: &Test.Checks.close?/1, action: fn _msg, _ctx -> :ok end}
+
+            controller :tuple_action, {BB.Controller.PatternMatch,
+              topic: [:sensor], match: &Test.Checks.close?/1, action: {:command, :disarm}}
+
+            controller :attribute_action, {BB.Controller.PatternMatch,
+              topic: [:sensor], match: &Test.Checks.close?/1, action: @action}
+
+            controller :variable_action, {BB.Controller.PatternMatch,
+              topic: [:sensor], match: &Test.Checks.close?/1, action: action}
+
+            controller :pid, {Test.Pid, field: nil, min: 2.0, max: 1.0, action: :disarm}
+          end
+        """)
+
+      igniter = upgrade(%{@robot_file => source})
+
+      assert_unchanged(igniter)
+
+      assert [inverted] = warnings_matching(igniter, "whose `min` is\nabove its `max`")
+      assert inverted =~ "lib/test/robot.ex:5\n"
+      assert inverted =~ "lib/test/robot.ex:8\n"
+      refute inverted =~ "lib/test/robot.ex:11\n"
+      refute inverted =~ "lib/test/robot.ex:14\n"
+      refute inverted =~ "lib/test/robot.ex:38\n"
+
+      assert [field] = warnings_matching(igniter, "whose `field` is\n`nil` or `[]`")
+      assert field =~ "lib/test/robot.ex:17\n"
+      assert field =~ "lib/test/robot.ex:20\n"
+      refute field =~ "lib/test/robot.ex:5\n"
+      refute field =~ "lib/test/robot.ex:38\n"
+
+      assert [action] = warnings_matching(igniter, "anonymous function instead")
+      assert action =~ "lib/test/robot.ex:23\n"
+      assert action =~ "lib/test/robot.ex:26\n"
+      assert action =~ "lib/test/robot.ex:29\n"
+      refute action =~ "lib/test/robot.ex:5\n"
+      refute action =~ "lib/test/robot.ex:32\n"
+      refute action =~ "lib/test/robot.ex:35\n"
+      refute action =~ "lib/test/robot.ex:38\n"
+    end
+
+    test "flags a `use BB.Message` module that defines its own `new!/2`" do
+      source = """
+      defmodule Test.Message.Reading do
+        use BB.Message, schema: [value: [type: :float, required: true]]
+
+        defstruct [:value]
+
+        def new!(frame_id, attrs) when is_list(attrs), do: BB.Message.new!(__MODULE__, frame_id, attrs)
+        def new!(frame_id), do: new!(frame_id, value: 0.0)
+      end
+
+      defmodule Test.Message.Plain do
+        use BB.Message, schema: [value: [type: :float, required: true]]
+
+        defstruct [:value]
+
+        def new!(frame_id, attrs, _opts), do: new!(frame_id, attrs)
+      end
+
+      defmodule Test.NotAMessage do
+        def new!(frame_id, attrs), do: {frame_id, attrs}
+      end
+      """
+
+      igniter = upgrade(%{"lib/test/messages.ex" => source})
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "defines `new!/2`")
+      assert warning =~ "lib/test/messages.ex:6\n"
+      refute warning =~ "lib/test/messages.ex:7\n"
+      refute warning =~ "lib/test/messages.ex:15\n"
+      refute warning =~ "lib/test/messages.ex:19\n"
+    end
+
+    test "flags each `{:bb, :command_rejected, ...}` tuple" do
+      source = """
+      defmodule Test.Driver do
+        require Logger
+
+        def handle_info({:bb, :command_rejected, name, _id, error}, state) do
+          Logger.error("\#{name}: \#{Exception.message(error)}")
+          {:noreply, state}
+        end
+
+        def await(ref) do
+          receive do
+            {:bb, :command_rejected, :servo, ^ref, error} -> {:error, error}
+            {:bb, :command_accepted, :servo, ^ref, _} -> :ok
+            {:bb, :command_rejected, :servo} -> :short
+          end
+        end
+      end
+      """
+
+      igniter = upgrade(%{"lib/test/driver.ex" => source})
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "`Exception.message/1`")
+      assert warning =~ "lib/test/driver.ex:4\n"
+      assert warning =~ "lib/test/driver.ex:11\n"
+      refute warning =~ "lib/test/driver.ex:12\n"
+      refute warning =~ "lib/test/driver.ex:13\n"
+    end
+
+    test "flags each call to the changed parameter resolution helpers, aliased or not" do
+      source = """
+      defmodule Test.Server do
+        alias BB.Server.ParamResolution
+        alias BB.Transmission.Resolver
+
+        def init(robot, opts) do
+          {transmission, subs} = BB.Transmission.Resolver.resolve_and_subscribe(robot, :sensor, :x)
+          {_subs, resolved} = ParamResolution.resolve_and_subscribe(opts, robot)
+          {transmission, subs, resolved}
+        end
+
+        def change(path, state) do
+          ParamResolution.handle_change(path, state.subs, state.opts, state.robot)
+          BB.Server.ParamResolution.handle_change(path, state.subs, state.opts, state.robot)
+          Resolver.handle_change(path, state.transmission, state.subs, state.robot, :sensor, :x)
+          Resolver.resolve(state.robot, :sensor, :x)
+        end
+      end
+      """
+
+      igniter = upgrade(%{"lib/test/server.ex" => source})
+
+      assert_unchanged(igniter)
+
+      assert [param_resolution] =
+               warnings_matching(igniter, "`BB.Server.ParamResolution.handle_change/4`")
+
+      assert param_resolution =~ "lib/test/server.ex:12\n"
+      assert param_resolution =~ "lib/test/server.ex:13\n"
+      refute param_resolution =~ "lib/test/server.ex:7\n"
+
+      assert [resolver] = warnings_matching(igniter, "`BB.Transmission.Resolver`")
+      assert resolver =~ "lib/test/server.ex:6\n"
+      assert resolver =~ "lib/test/server.ex:14\n"
+      refute resolver =~ "lib/test/server.ex:15\n"
+    end
   end
 end

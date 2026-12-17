@@ -30,15 +30,39 @@ if Code.ensure_loaded?(Igniter) do
       than twice it along each axis, so its dimensions need checking again;
     - every collision `mesh` whose `filename` is relative, or isn't written
       out literally, since a relative filename now resolves against the
-      robot application's `priv` directory.
+      robot application's `priv` directory;
+    - every `command` flagged `disarm true` whose `handler` isn't
+      `BB.Command.Disarm`, since a custom disarm command now runs the robot
+      in its pre-disarm state and is killed if it overruns;
+    - every `controller` that is a `BB.Controller.Threshold` or
+      `BB.Controller.PatternMatch`, written in full or through an alias the
+      module declares, since they now trip on readings they used to ignore
+      and follow their parameters, and separately each one that now fails to
+      start: a Threshold with a literal `min` above its literal `max`, or a
+      literal `field` of `nil` or `[]`, and either with an `action` written
+      as something other than a `command` or `handle_event` call.
 
-    In every file, it warns about each `cancel_timeout:` that isn't a literal
-    integer from 1 to 4000, which a robot now refuses to start with, and each
-    other mention of `:cancel_timeout`, whose value it can't check. It also
-    warns about each call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`,
-    written in full or through an alias (`Command`, `Robot.Runtime`,
-    `Runtime`), since a cancelled command that doesn't stop in time is now
-    killed without running its `terminate/2`. A `cancel` called after
+    In every file, it warns about:
+
+    - each `cancel_timeout:` that isn't a literal integer from 1 to 4000,
+      which a robot now refuses to start with, and each other mention of
+      `:cancel_timeout`, whose value it can't check;
+    - each call to `BB.Command.cancel` or `BB.Robot.Runtime.cancel`, since a
+      cancelled command that doesn't stop in time is now killed without
+      running its `terminate/2`, and `BB.Robot.Runtime.cancel/1` no longer
+      waits for it to stop;
+    - each call to `BB.Server.ParamResolution.handle_change`,
+      `BB.Transmission.Resolver.resolve_and_subscribe` or
+      `BB.Transmission.Resolver.handle_change`, whose arguments or results
+      have changed shape;
+    - each module that does `use BB.Message` and defines its own `new!/2`,
+      which the generated `new!/2` now replaces;
+    - each `{:bb, :command_rejected, _, _, _}` tuple, since its reason can
+      now be any term a driver replied.
+
+    A remote call is found written in full or through any trailing part of
+    its module's name (`Command.cancel`, `Robot.Runtime.cancel`,
+    `Runtime.cancel`, `Resolver.handle_change` and so on). One made after
     `import` isn't found.
     """
 
@@ -46,6 +70,14 @@ if Code.ensure_loaded?(Igniter) do
 
     @guide "https://hexdocs.pm/bb/upgrade-bb.html"
     @max_cancel_timeout 4_000
+    @reactive_controllers [[:BB, :Controller, :PatternMatch], [:BB, :Controller, :Threshold]]
+    @remote_calls [
+      {[:BB, :Command], :cancel, :command_cancel},
+      {[:BB, :Robot, :Runtime], :cancel, :command_cancel},
+      {[:BB, :Server, :ParamResolution], :handle_change, :param_resolution_change},
+      {[:BB, :Transmission, :Resolver], :handle_change, :transmission_resolver},
+      {[:BB, :Transmission, :Resolver], :resolve_and_subscribe, :transmission_resolver}
+    ]
     @sources "{config,lib,test}/**/*.{ex,exs}"
 
     @impl Igniter.Mix.Task
@@ -92,8 +124,10 @@ if Code.ensure_loaded?(Igniter) do
 
       ast
       |> robot_findings()
+      |> Enum.concat(message_findings(ast))
       |> Enum.concat(cancel_timeout_findings(ast))
-      |> Enum.concat(cancel_call_findings(ast))
+      |> Enum.concat(remote_call_findings(ast))
+      |> Enum.concat(command_rejected_findings(ast))
       |> Enum.map(&put_elem(&1, 1, "#{source.path}:#{elem(&1, 1)}"))
     end
 
@@ -101,8 +135,8 @@ if Code.ensure_loaded?(Igniter) do
       {_ast, findings} =
         Macro.prewalk(ast, [], fn
           {:defmodule, _meta, [_name, body]} = node, findings ->
-            if robot?(body),
-              do: {node, walk_robot(body, :off_joint, findings)},
+            if uses?(body, [:BB]),
+              do: {node, body |> expand_aliases() |> walk_robot(:off_joint, findings)},
               else: {node, findings}
 
           node, findings ->
@@ -112,11 +146,71 @@ if Code.ensure_loaded?(Igniter) do
       Enum.reverse(findings)
     end
 
-    defp robot?(body) do
+    defp message_findings(ast) do
+      {_ast, findings} =
+        Macro.prewalk(ast, [], fn
+          {:defmodule, _meta, [_name, body]} = node, findings ->
+            if uses?(body, [:BB, :Message]),
+              do: {node, Enum.reduce(do_body([body]), findings, &message_new_finding/2)},
+              else: {node, findings}
+
+          node, findings ->
+            {node, findings}
+        end)
+
+      Enum.reverse(findings)
+    end
+
+    defp message_new_finding({:def, meta, [{:when, _, [head | _guards]} | _body]}, findings),
+      do: message_new_finding({:def, meta, [head]}, findings)
+
+    defp message_new_finding({:def, meta, [{:new!, _, [_frame_id, _attrs]} | _body]}, findings),
+      do: [{:message_new, meta[:line]} | findings]
+
+    defp message_new_finding(_statement, findings), do: findings
+
+    defp uses?(body, module) do
       [body]
       |> do_body()
-      |> Enum.any?(&match?({:use, _meta, [{:__aliases__, _, [:BB]} | _]}, &1))
+      |> Enum.any?(&match?({:use, _meta, [{:__aliases__, _, ^module} | _]}, &1))
     end
+
+    # Rewrites each alias the module declares at its top level to the module it
+    # names, so the walk can compare entities' modules in full.
+    defp expand_aliases(body) do
+      aliases = [body] |> do_body() |> Enum.reduce(%{}, &declared_aliases/2)
+
+      Macro.prewalk(body, fn
+        {:__aliases__, meta, [name | rest]} when is_map_key(aliases, name) ->
+          {:__aliases__, meta, Map.fetch!(aliases, name) ++ rest}
+
+        node ->
+          node
+      end)
+    end
+
+    defp declared_aliases({:alias, _meta, [{:__aliases__, _, module}]}, aliases),
+      do: Map.put(aliases, List.last(module), module)
+
+    defp declared_aliases({:alias, _meta, [{:__aliases__, _, module}, opts]}, aliases) do
+      case keyword_value(opts, :as) do
+        {:__aliases__, _, [name]} -> Map.put(aliases, name, module)
+        nil -> Map.put(aliases, List.last(module), module)
+        _computed -> aliases
+      end
+    end
+
+    defp declared_aliases(
+           {:alias, _meta, [{{:., _, [{:__aliases__, _, base}, :{}]}, _, children}]},
+           aliases
+         ) do
+      Enum.reduce(children, aliases, fn
+        {:__aliases__, _, child}, aliases -> Map.put(aliases, List.last(child), base ++ child)
+        _child, aliases -> aliases
+      end)
+    end
+
+    defp declared_aliases(_statement, aliases), do: aliases
 
     # Walks a robot module's DSL, remembering whether the current entity sits
     # inside a `joint` (where a sensor may have a transmission) and inside a
@@ -154,6 +248,24 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
+    defp walk_robot({:command, meta, args}, _place, findings) when is_list(args) do
+      if custom_disarm_command?(args),
+        do: [{:custom_disarm_command, meta[:line]} | findings],
+        else: findings
+    end
+
+    defp walk_robot({:controller, meta, [_name, child_spec | _rest]}, _place, findings) do
+      case controller_module(child_spec) do
+        {module, options} when module in @reactive_controllers ->
+          module
+          |> reactive_controller_findings(options, meta[:line])
+          |> Enum.concat([{:reactive_controller, meta[:line]} | findings])
+
+        _other ->
+          findings
+      end
+    end
+
     defp walk_robot({:defmodule, _meta, _args}, _place, findings), do: findings
 
     defp walk_robot({form, _meta, args}, place, findings) when is_list(args),
@@ -173,16 +285,83 @@ if Code.ensure_loaded?(Igniter) do
     defp link_place(:collision), do: :collision
     defp link_place(_place), do: :off_joint
 
-    # A mesh's filename as `{:ok, value}` when it's a literal, from either
-    # `filename "..."` in its block or `filename: "..."` in its arguments.
+    # A mesh's filename as `{:ok, value}` when it's a literal.
     defp mesh_filename(args) do
+      case entity_option(args, :filename) do
+        nil -> :error
+        value -> literal(value)
+      end
+    end
+
+    # An alias the robot doesn't declare is taken not to be `BB.Command.Disarm`:
+    # a warning only names a place to look.
+    defp custom_disarm_command?(args) do
+      match?({:__block__, _, [true]}, entity_option(args, :disarm)) and
+        not disarm_handler?(entity_option(args, :handler))
+    end
+
+    defp disarm_handler?({:__aliases__, _meta, [:BB, :Command, :Disarm]}), do: true
+    defp disarm_handler?({:__block__, _meta, [{handler, _opts}]}), do: disarm_handler?(handler)
+    defp disarm_handler?(_handler), do: false
+
+    defp controller_module({:__block__, _meta, [{{:__aliases__, _, module}, options}]}),
+      do: {module, options}
+
+    defp controller_module({:__aliases__, _meta, module}), do: {module, []}
+    defp controller_module(_child_spec), do: :error
+
+    defp reactive_controller_findings(module, options, line) do
+      threshold? = module == [:BB, :Controller, :Threshold]
+
+      checks = [
+        controller_action: not_an_action?(keyword_value(options, :action)),
+        empty_threshold_field: threshold? and empty_field?(keyword_value(options, :field)),
+        inverted_threshold: threshold? and inverted_band?(options)
+      ]
+
+      for {kind, true} <- checks, do: {kind, line}
+    end
+
+    defp empty_field?({:__block__, _meta, [field]}), do: field in [nil, []]
+    defp empty_field?(_field), do: false
+
+    defp inverted_band?(options) do
+      with {:ok, min} <- number_literal(keyword_value(options, :min)),
+           {:ok, max} <- number_literal(keyword_value(options, :max)) do
+        min > max
+      else
+        :error -> false
+      end
+    end
+
+    # Only a value that can't be an action struct is flagged: a variable, a
+    # module attribute or another call may hold one.
+    defp not_an_action?({:__block__, _meta, [value]})
+         when is_atom(value) or is_number(value) or is_binary(value) or is_list(value) or
+                (is_tuple(value) and tuple_size(value) == 2),
+         do: true
+
+    defp not_an_action?({form, _meta, _args}) when form in [:&, :__aliases__, :fn, :{}, :%{}],
+      do: true
+
+    defp not_an_action?(_action), do: false
+
+    defp number_literal({:-, _meta, [{:__block__, _, [number]}]}) when is_number(number),
+      do: {:ok, -number}
+
+    defp number_literal({:__block__, _meta, [number]}) when is_number(number), do: {:ok, number}
+    defp number_literal(_value), do: :error
+
+    # An entity option's value, from either `key value` in its block or
+    # `key: value` in its arguments.
+    defp entity_option(args, key) do
       in_block =
         Enum.find_value(do_body(args), fn
-          {:filename, _meta, [value]} -> literal(value)
+          {^key, _meta, [value]} -> value
           _statement -> nil
         end)
 
-      in_block || Enum.find_value(args, &keyword_literal(&1, :filename)) || :error
+      in_block || Enum.find_value(args, &keyword_value(&1, key))
     end
 
     defp cancel_timeout_findings(ast) do
@@ -201,20 +380,38 @@ if Code.ensure_loaded?(Igniter) do
       Enum.reverse(findings)
     end
 
-    # `Command.cancel` is taken to be `BB.Command` aliased: a warning only names
-    # a place to look.
-    defp cancel_call_findings(ast) do
+    # `Command.cancel` is taken to be `BB.Command` aliased, and so on for any
+    # trailing part of a module's name: a warning only names a place to look.
+    defp remote_call_findings(ast) do
       {_ast, findings} =
         Macro.prewalk(ast, [], fn
-          {{:., _, [{:__aliases__, _, aliases}, :cancel]}, meta, _args} = node, findings
-          when aliases in [
-                 [:BB, :Command],
-                 [:Command],
-                 [:BB, :Robot, :Runtime],
-                 [:Robot, :Runtime],
-                 [:Runtime]
-               ] ->
-            {node, [{:command_cancel, meta[:line]} | findings]}
+          {{:., _, [{:__aliases__, _, aliases}, function]}, meta, _args} = node, findings ->
+            case remote_call_kind(aliases, function) do
+              nil -> {node, findings}
+              kind -> {node, [{kind, meta[:line]} | findings]}
+            end
+
+          node, findings ->
+            {node, findings}
+        end)
+
+      Enum.reverse(findings)
+    end
+
+    defp remote_call_kind(aliases, function) do
+      Enum.find_value(@remote_calls, fn {module, called, kind} ->
+        if called == function and aliases == Enum.take(module, -length(aliases)), do: kind
+      end)
+    end
+
+    defp command_rejected_findings(ast) do
+      {_ast, findings} =
+        Macro.prewalk(ast, [], fn
+          {:{}, meta,
+           [{:__block__, _, [:bb]}, {:__block__, _, [:command_rejected]}, _actuator, _id, _reason]} =
+              node,
+          findings ->
+            {node, [{:command_rejected, meta[:line]} | findings]}
 
           node, findings ->
             {node, findings}
@@ -246,14 +443,17 @@ if Code.ensure_loaded?(Igniter) do
     defp statements({:__block__, _meta, statements}) when is_list(statements), do: statements
     defp statements(statement), do: [statement]
 
-    defp keyword_literal(arg, key) when is_list(arg) do
-      Enum.find_value(arg, fn
-        {{:__block__, _meta, [^key]}, value} -> literal(value)
+    defp keyword_value({:__block__, _meta, [pairs]}, key) when is_list(pairs),
+      do: keyword_value(pairs, key)
+
+    defp keyword_value(pairs, key) when is_list(pairs) do
+      Enum.find_value(pairs, fn
+        {{:__block__, _meta, [^key]}, value} -> value
         _pair -> nil
       end)
     end
 
-    defp keyword_literal(_arg, _key), do: nil
+    defp keyword_value(_arg, _key), do: nil
 
     defp literal({:__block__, _meta, [value]})
          when is_binary(value) or is_number(value) or is_atom(value),
@@ -287,12 +487,31 @@ if Code.ensure_loaded?(Igniter) do
     defp warning(:command_cancel, locations) do
       """
       bb 0.39.0 kills a command that hasn't stopped within 3000 milliseconds of
-      `BB.Command.cancel/1`, or of `cancel/2`'s timeout, and one stopped with
-      `BB.Robot.Runtime.cancel/1` after the robot's `:cancel_timeout`, where it
-      used to wait for as long as the command took. A killed command's
-      `terminate/2` and `result/1` don't run, so a command that makes its
-      hardware safe in `terminate/2`, and takes longer than that, now skips it.
-      Check the commands each of these cancels:
+      `BB.Command.cancel/1`, or of `BB.Command.cancel/2` by execution id, and
+      one stopped with `BB.Robot.Runtime.cancel/1` after the robot's
+      `:cancel_timeout`, where it used to wait for as long as the command took.
+      A killed command's `terminate/2` and `result/1` don't run, so a command
+      that makes its hardware safe in `terminate/2`, and takes longer than
+      that, now skips it. `BB.Robot.Runtime.cancel/1` also returns as soon as
+      it has asked the command to stop, where it used to return once the
+      command had stopped, so a command started straight after it can be
+      refused while the cancelled one is still stopping: wait for it first,
+      with `BB.Command.await/2` or its final `BB.Command.Event`. Check the
+      commands each of these cancels:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:command_rejected, locations) do
+      """
+      bb 0.39.0 passes a driver's refusal on in `{:bb, :command_rejected, ...}`
+      as the driver gave it, so its reason can be any term, not only a
+      `BB.Error`. Format it with `inspect/1` rather than `Exception.message/1`,
+      which raises on anything that isn't an exception. A caller that sets
+      `reply_on_reject?` now gets this message when the driver refuses a
+      command too, where it used to hear only about the framework's refusals,
+      so it must read its mailbox. Check each of these:
 
       #{list(locations)}
       """
@@ -322,6 +541,111 @@ if Code.ensure_loaded?(Igniter) do
       """
     end
 
+    defp warning(:controller_action, locations) do
+      """
+      bb 0.39.0 refuses to start a `BB.Controller.Threshold` or
+      `BB.Controller.PatternMatch` whose `action` isn't a `command(...)` or
+      `handle_event(...)` action, where it used to accept any term. The
+      `action` of each of these is written as a literal, an alias or an
+      anonymous function instead:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:custom_disarm_command, locations) do
+      """
+      bb 0.39.0 changes how a custom disarm command, one flagged `disarm true`
+      with a handler of its own, runs:
+
+        * While it runs, the robot is in its pre-disarm state,
+          `:preparing_to_disarm` unless the `states` section's
+          `pre_disarm_state` renames it. Only commands that list that state in
+          `allowed_states` can start then, and `:*` doesn't include it, so add
+          it to the commands its pre-disarm work runs. While the disarm
+          command's category allows one command at a time, they must belong
+          to another.
+        * `BB.Safety.disarm/2` waits for the command's `timeout` plus 5 seconds,
+          or 30 seconds if it has none, where it used to wait for ever. Then
+          it kills it, latches the robot in `:error` and runs the robot's
+          disarm callbacks. Give it a `timeout` that covers its work.
+        * Its handler's `init/1` must not change the safety state: disarm in
+          `handle_command/3`, through `BB.Safety.Controller.disarm/2`.
+        * Do pre-disarm motion, such as parking, through those commands,
+          which wait for the commands the disarm cancelled to stop, rather
+          than by driving actuators from the handler, which nothing holds
+          back.
+
+      Check each of these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:empty_threshold_field, locations) do
+      """
+      bb 0.39.0 refuses to start a `BB.Controller.Threshold` whose `field` is
+      `nil` or `[]`, which made the whole payload the reading, and its
+      restarts fail the same way until the robot latches `:error`. Name the
+      field each of these checks:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:inverted_threshold, locations) do
+      """
+      bb 0.39.0 refuses to start a `BB.Controller.Threshold` whose `min` is
+      above its `max`, which made every reading out of range, and its restarts
+      fail the same way until the robot latches `:error`. Fix the bounds of
+      each of these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:message_new, locations) do
+      """
+      bb 0.39.0's `use BB.Message` defines `new!/2`, which builds a
+      `BB.Message` with the module as its payload. It runs in place of a
+      payload module's own `new!/2`, which is never called. Delete each of
+      these, and move anything it did that the generated one doesn't
+      elsewhere:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:param_resolution_change, locations) do
+      """
+      bb 0.39.0 changes `BB.Server.ParamResolution.handle_change/4`. Its third
+      argument is now the map of parameter values the server keeps, from
+      `values/2`, rather than the raw options, and it returns
+      `{:changed, values}` rather than `{:changed, resolved_opts}`: put the
+      values back into the options with `substitute/2`. It also returns
+      `:ignored` for a change that leaves the value as it was. Update each of
+      these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:reactive_controller, locations) do
+      """
+      bb 0.39.0 changes `BB.Controller.Threshold` and
+      `BB.Controller.PatternMatch`. A Threshold now trips on a `nil` reading
+      unless `allow_nil?: true`, where it used to ignore it, and on a reading
+      that isn't a number, which it used to compare by term order, it runs
+      its action and then crashes; readings that keep arriving like that crash
+      it until the restarts escalate and the robot latches `:error`. Options
+      that reference a parameter now follow it when it changes, where they
+      used to keep the value the controller started with. Check each of
+      these:
+
+      #{list(locations)}
+      """
+    end
+
     defp warning(:relative_mesh, locations) do
       """
       bb 0.39.0 resolves a relative collision mesh `filename` against the priv
@@ -342,6 +666,20 @@ if Code.ensure_loaded?(Igniter) do
       inside a `joint`: a robot-level sensor, or one attached to a link. The
       block never had any effect. Remove it, or, if the transmission was meant
       to apply, move the sensor into the joint whose motion it measures:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:transmission_resolver, locations) do
+      """
+      bb 0.39.0 changes `BB.Transmission.Resolver`.
+      `resolve_and_subscribe/3` now returns
+      `{transmission, subscriptions, values}`, where it returned
+      `{transmission, subscriptions}`. `handle_change/6` is now
+      `handle_change/7`: it takes the values after the subscriptions, returns
+      `{:changed, transmission, values}`, and returns `:ignored` for a change
+      that leaves the value as it was. Update each of these:
 
       #{list(locations)}
       """
