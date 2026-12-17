@@ -75,7 +75,9 @@ defmodule BB.Sensor do
       sensor :temp, {MyTempSensor, poll_interval: param([:sensors, :poll_rate])}
 
   When the parameter changes, `handle_options/2` is called with the new resolved
-  options. Override it to update your state accordingly.
+  options. Override it to update your state accordingly, or return
+  `{:error, reason}` to refuse a value you can't use - see
+  `c:handle_options/2`.
 
   ### Auto-injected Options
 
@@ -126,10 +128,27 @@ defmodule BB.Sensor do
 
   Return `{:ok, state}` or `{:ok, state, timeout_or_continue}` on success,
   `{:stop, reason}` to abort startup, or `:ignore` to skip this sensor.
+
+  Return `{:error, reason}` to refuse the parameter values the options were
+  resolved from, before touching any hardware. The refusal is reported as one
+  from `c:handle_options/2` is, every option taken from a parameter is put
+  back to the parameter's declared default, and `init/1` is called once more
+  with the defaults. Parameters the robot's topology reads - the joint's
+  transmission or limits, say - are reported too but never put back, because
+  every other component depends on them. The sensor stops if the defaults
+  are refused too, or if no parameter could be put back. This happens on
+  every start, including a restart while the robot is armed. Return
+  `{:stop, reason}` for anything else, such as hardware that can't be
+  reached. See "Refusing a value" in `BB.Parameter`.
+
+  The defaults may be less conservative than the refused values - a higher
+  speed or effort limit than the one stored - so give a parameter that limits
+  the hardware a conservative default.
   """
   @callback init(opts :: keyword()) ::
               {:ok, state :: term()}
               | {:ok, state :: term(), timeout() | :hibernate | {:continue, term()}}
+              | {:error, reason :: term()}
               | {:stop, reason :: term()}
               | :ignore
 
@@ -148,10 +167,24 @@ defmodule BB.Sensor do
   Called when a referenced parameter changes. The `new_opts` contain all options
   with the updated parameter value(s) resolved.
 
-  Return `{:ok, new_state}` to update state, or `{:stop, reason}` to shut down.
+  Return:
+
+  - `{:ok, new_state}` to accept the new options.
+  - `{:error, reason}` to refuse them. The sensor keeps running on its previous
+    options and state, and the runtime puts the parameter back to the value
+    the sensor kept and publishes `BB.Parameter.Rejected`. Leave the hardware
+    exactly as it was: refusing after applying part of a change is a bug.
+    Prefer a `BB.Error` for `reason`.
+  - `{:stop, reason}` to shut down.
+
+  Don't refuse a change that makes the hardware safer, such as a lower speed or
+  effort limit: refusing keeps the old, less safe value in force. Stop instead.
+  See "Refusing a value" in `BB.Parameter`.
   """
   @callback handle_options(new_opts :: keyword(), state :: term()) ::
-              {:ok, new_state :: term()} | {:stop, reason :: term()}
+              {:ok, new_state :: term()}
+              | {:error, reason :: term()}
+              | {:stop, reason :: term()}
 
   @doc """
   Handle synchronous calls.

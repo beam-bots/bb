@@ -43,7 +43,9 @@ if Code.ensure_loaded?(Igniter) do
 
     Mesh files are referenced as-is — `package://` URIs from ROS are not
     rewritten, so you may need to copy meshes into the project and adjust
-    paths by hand.
+    paths by hand. Collision checking resolves a relative mesh filename
+    against the priv directory of the application that defines the robot,
+    so collision meshes belong in your application's `priv`.
     """
 
     use Igniter.Mix.Task

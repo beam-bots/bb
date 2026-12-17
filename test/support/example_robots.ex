@@ -101,6 +101,98 @@ defmodule BB.ExampleRobots do
     end
   end
 
+  defmodule CollisionMeshRobot do
+    @moduledoc """
+    Three links whose collision geometry is the 0..1 m cube in
+    `test/fixtures/cube.stl`.
+
+    Structure:
+    - cube (mesh at the link origin, by a path relative to `bb`'s priv directory)
+      - mount (fixed, 5 m along X)
+        - turned_cube (mesh turned 90 degrees about Z, by an absolute path)
+      - mirror_mount (fixed, 10 m along Y)
+        - mirrored_cube (mesh scaled by -1, so it occupies -1..0 on each axis)
+    """
+    use BB
+    import BB.Unit
+
+    @cube_stl Path.expand("../fixtures/cube.stl", __DIR__)
+
+    # Relative mesh filenames resolve against the robot application's priv
+    # directory, and `bb` ships no fixtures there, so reach the fixture by
+    # climbing out of it.
+    @cube_stl_from_priv Path.relative_to(
+                          @cube_stl,
+                          Path.join(Mix.Project.app_path(), "priv"),
+                          force: true
+                        )
+
+    topology do
+      link :cube do
+        collision do
+          mesh do
+            filename(@cube_stl_from_priv)
+          end
+        end
+
+        joint :mount do
+          type(:fixed)
+
+          origin do
+            x(~u(5 meter))
+          end
+
+          link :turned_cube do
+            collision do
+              origin do
+                yaw(~u(90 degree))
+              end
+
+              mesh do
+                filename(@cube_stl)
+              end
+            end
+          end
+        end
+
+        joint :mirror_mount do
+          type(:fixed)
+
+          origin do
+            y(~u(10 meter))
+          end
+
+          link :mirrored_cube do
+            collision do
+              mesh do
+                filename(@cube_stl)
+                scale(-1)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  defmodule MissingCollisionMeshRobot do
+    @moduledoc """
+    A single link whose collision mesh file, relative to `bb`'s priv
+    directory, doesn't exist.
+    """
+    use BB
+
+    topology do
+      link :base do
+        collision do
+          mesh do
+            filename("meshes/does_not_exist.stl")
+          end
+        end
+      end
+    end
+  end
+
   defmodule DifferentialDriveRobot do
     @moduledoc """
     A simple two-wheeled differential drive robot with a caster.

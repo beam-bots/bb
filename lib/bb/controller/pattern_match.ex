@@ -32,6 +32,13 @@ defmodule BB.Controller.PatternMatch do
   such as a servo's `JointState` and status message at the same joint path, and
   a predicate that reads a field one of them lacks raises and crashes the
   controller.
+
+  ## Parameters
+
+  `:cooldown_ms` follows a parameter it references. A change counts from the
+  last trigger, not from the change. `:topic`, `:message_types`, `:match` and
+  `:action` are fixed when the controller starts: no parameter type can hold a
+  list, a function or an action.
   """
 
   use BB.Controller,
@@ -47,7 +54,13 @@ defmodule BB.Controller.PatternMatch do
         required: true,
         doc: "Predicate taking the message and returning a boolean"
       ],
-      action: [type: :any, required: true, doc: "Action to trigger on match"],
+      action: [
+        type:
+          {:or,
+           [{:struct, BB.Controller.Action.Command}, {:struct, BB.Controller.Action.Callback}]},
+        required: true,
+        doc: "Action to trigger on match"
+      ],
       cooldown_ms: [
         type: :non_neg_integer,
         default: 1000,
@@ -56,7 +69,7 @@ defmodule BB.Controller.PatternMatch do
     ]
 
   alias BB.Controller.Action
-  alias BB.Controller.Action.Context
+  alias BB.Controller.Action.{Callback, Command, Context}
   alias BB.Robot.Runtime
 
   @impl BB.Controller
@@ -86,6 +99,9 @@ defmodule BB.Controller.PatternMatch do
 
   def handle_info(_msg, state), do: {:noreply, state}
 
+  @impl BB.Controller
+  def handle_options(new_opts, state), do: {:ok, %{state | opts: new_opts}}
+
   defp cooldown_elapsed?(%{last_triggered: :never}), do: true
 
   defp cooldown_elapsed?(state) do
@@ -99,8 +115,14 @@ defmodule BB.Controller.PatternMatch do
     %Context{
       robot_module: bb.robot,
       robot: bb.robot.robot(),
-      robot_state: Runtime.state(bb.robot),
+      robot_state: robot_state(opts[:action], bb.robot),
       controller_name: bb.path |> List.last()
     }
   end
+
+  # Only a callback reads the robot's state, so only a callback waits on the
+  # runtime for it. A `command(:disarm)` must get through while the runtime is
+  # busy or stuck, which is what its fallback to the safety controller is for.
+  defp robot_state(%Callback{}, robot), do: Runtime.state(robot)
+  defp robot_state(%Command{}, _robot), do: nil
 end

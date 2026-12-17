@@ -24,7 +24,7 @@ Sensors in BB can attach at three different levels. The level determines which i
 | **Link-level** (inside a link) | IMU on a specific link, end-of-arm camera | No |
 | **Joint-level** (inside a joint) | Encoder, load cell, joint-mounted thermometer | Yes (optional) |
 
-Joint-level sensors are the only kind that participate in transmissions. The framework injects a `:sensor_profile` into their opts containing the resolved transmission, so a sensor reading raw motor-space encoder counts can publish joint-space state without doing the maths itself.
+Joint-level sensors are the only kind that participate in transmissions: a `transmission` block on a robot-level or link-level sensor fails the compile. The framework injects a `:sensor_profile` into their opts containing the resolved transmission, so a sensor reading raw motor-space encoder counts can publish joint-space state without doing the maths itself.
 
 ## Step 1: Implement the sensor module
 
@@ -214,7 +214,7 @@ def handle_options(new_opts, state) do
 end
 ```
 
-`handle_options/2` is called when a transmission parameter changes at runtime, so the profile stays current without the sensor having to subscribe to anything itself.
+`handle_options/2` is called when a transmission parameter changes at runtime, so the profile stays current without the sensor having to subscribe to anything itself. Return `{:error, reason}` from it to refuse new options the device can't use, before touching the device: the sensor keeps running on the options it had and the parameter is put back. See "Refusing a value" in `BB.Parameter`.
 
 ### Publishing joint state
 
@@ -470,7 +470,7 @@ If you find yourself doing manual transmission lookups in a sensor driver, push 
 
 ### Sensor isn't joint-attached but expects a transmission
 
-Robot-level and link-level sensors get a `sensor_profile` with `joint_name: nil` and `transmission: nil`. Calling `publish_joint_state/3` on a non-joint-attached sensor is allowed — the publish path is unchanged — but the value passes through without transformation, which may not be what you want. If the sensor is supposed to be joint-attached, the bug is in the robot DSL, not the driver.
+Robot-level and link-level sensors get a `sensor_profile` with `joint_name: nil` and `transmission: nil`. Calling `publish_joint_state/3` on a non-joint-attached sensor is allowed — the publish path is unchanged — but the value passes through without transformation, which may not be what you want. If the sensor is supposed to be joint-attached, the bug is in the robot DSL, not the driver. Declaring a `transmission` on such a sensor won't help: it fails the compile, because there's no joint for it to map to. Move the sensor into the joint it measures.
 
 ### Subscribers don't receive messages
 

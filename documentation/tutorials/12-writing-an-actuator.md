@@ -102,7 +102,7 @@ You still need to know the limits, the velocity ceiling, and a sensible starting
 }
 ```
 
-The profile is updated whenever a transmission parameter changes — the wrapper recomputes it and calls your driver's `handle_options/2` callback, so you only need to write the "store the new profile" code once.
+The profile is updated whenever a transmission parameter changes — the wrapper recomputes it and calls your driver's `handle_options/2` callback, so you only need to write the "store the new profile" code once. A driver that can't use new options returns `{:error, reason}` instead, before writing anything to the hardware: it keeps running on the options it had and the parameter is put back. It should never refuse a lower limit - refusing keeps the higher one in force - so it stops with `{:stop, reason}` instead. See "Refusing a value" in `BB.Parameter`.
 
 ## Skeleton driver
 

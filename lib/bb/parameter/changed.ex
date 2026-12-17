@@ -7,6 +7,9 @@ defmodule BB.Parameter.Changed do
   Payload type for parameter change events.
 
   Published via PubSub when a parameter value changes.
+
+  A change with `source: :rejected` is the runtime putting a value back after
+  a component refused the one before it. See `BB.Parameter.Rejected`.
   """
 
   defstruct [:path, :old_value, :new_value, :source]
@@ -29,7 +32,7 @@ defmodule BB.Parameter.Changed do
         doc: "The new value"
       ],
       source: [
-        type: {:in, [:local, :remote, :init, :persisted, :startup]},
+        type: {:in, [:local, :remote, :init, :persisted, :startup, :rejected]},
         required: false,
         default: :local,
         doc: "The source of the change"
@@ -40,6 +43,6 @@ defmodule BB.Parameter.Changed do
           path: [atom()],
           old_value: term(),
           new_value: term(),
-          source: :local | :remote | :init | :persisted | :startup
+          source: :local | :remote | :init | :persisted | :startup | :rejected
         }
 end

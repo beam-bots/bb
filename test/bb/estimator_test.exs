@@ -77,7 +77,7 @@ defmodule BB.EstimatorTest do
     end
   end
 
-  describe "Verifier - sensor-nested invariants" do
+  describe "compile-time validation - sensor-nested invariants" do
     test "DSL prevents declaring `input` blocks inside a sensor-nested estimator" do
       import ExUnit.CaptureIO
 
@@ -103,157 +103,138 @@ defmodule BB.EstimatorTest do
     end
   end
 
-  describe "Verifier - link-nested invariants" do
+  describe "compile-time validation - link-nested invariants" do
     test "rejects link-nested estimator without inputs" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule NoInputs do
-            @moduledoc false
-            use BB
+      assert_raise Spark.Error.DslError, ~r/must declare at least one `input`/, fn ->
+        defmodule NoInputs do
+          @moduledoc false
+          use BB
 
-            topology do
-              link :base_link do
-                estimator :orphan, EchoEstimator
-              end
+          topology do
+            link :base_link do
+              estimator :orphan, EchoEstimator
             end
           end
-        end)
-
-      assert_error_matches(errors, ~r/must declare at least one `input`/)
+        end
+      end
     end
 
     test "rejects link-nested estimator with multiple drivers" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule TwoDrivers do
-            @moduledoc false
-            use BB
+      assert_raise Spark.Error.DslError, ~r/multiple driver inputs/, fn ->
+        defmodule TwoDrivers do
+          @moduledoc false
+          use BB
 
-            topology do
-              link :base_link do
-                sensor :imu, MySensor
-                sensor :odom, MySensor
+          topology do
+            link :base_link do
+              sensor :imu, MySensor
+              sensor :odom, MySensor
 
-                estimator :pose, MultiInputEstimator do
-                  input :imu, [:sensor, :base_link, :imu], driver?: true
-                  input :odom, [:sensor, :base_link, :odom], driver?: true
-                end
+              estimator :pose, MultiInputEstimator do
+                input :imu, [:sensor, :base_link, :imu], driver?: true
+                input :odom, [:sensor, :base_link, :odom], driver?: true
               end
             end
           end
-        end)
-
-      assert_error_matches(errors, ~r/multiple driver inputs/)
+        end
+      end
     end
 
     test "rejects link-nested multi-input estimator with no driver" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule NoDriver do
-            @moduledoc false
-            use BB
+      assert_raise Spark.Error.DslError, ~r/no driver/, fn ->
+        defmodule NoDriver do
+          @moduledoc false
+          use BB
 
-            topology do
-              link :base_link do
-                sensor :imu, MySensor
-                sensor :odom, MySensor
+          topology do
+            link :base_link do
+              sensor :imu, MySensor
+              sensor :odom, MySensor
 
-                estimator :pose, MultiInputEstimator do
-                  input :imu, [:sensor, :base_link, :imu]
-                  input :odom, [:sensor, :base_link, :odom]
-                end
+              estimator :pose, MultiInputEstimator do
+                input :imu, [:sensor, :base_link, :imu]
+                input :odom, [:sensor, :base_link, :odom]
               end
             end
           end
-        end)
-
-      assert_error_matches(errors, ~r/no driver/)
+        end
+      end
     end
 
     test "rejects input referencing an unknown path" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule UnknownInput do
-            @moduledoc false
-            use BB
+      assert_raise Spark.Error.DslError, ~r/unknown path/, fn ->
+        defmodule UnknownInput do
+          @moduledoc false
+          use BB
 
-            topology do
-              link :base_link do
-                estimator :pose, EchoEstimator do
-                  input :imu, [:sensor, :base_link, :imu_does_not_exist]
-                end
+          topology do
+            link :base_link do
+              estimator :pose, EchoEstimator do
+                input :imu, [:sensor, :base_link, :imu_does_not_exist]
               end
             end
           end
-        end)
-
-      assert_error_matches(errors, ~r/unknown path/)
+        end
+      end
     end
 
     test "rejects sync_tolerance on single-input estimator" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule SyncOnSingle do
-            @moduledoc false
-            use BB
+      assert_raise Spark.Error.DslError, ~r/single input but declares `sync_tolerance`/, fn ->
+        defmodule SyncOnSingle do
+          @moduledoc false
+          use BB
 
-            topology do
-              link :base_link do
-                sensor :imu, MySensor
+          topology do
+            link :base_link do
+              sensor :imu, MySensor
 
-                estimator :pose, EchoEstimator do
-                  input :imu, [:sensor, :base_link, :imu]
-                  sync_tolerance(~u(20 millisecond))
-                end
+              estimator :pose, EchoEstimator do
+                input :imu, [:sensor, :base_link, :imu]
+                sync_tolerance(~u(20 millisecond))
               end
             end
           end
-        end)
-
-      assert_error_matches(errors, ~r/single input but declares `sync_tolerance`/)
+        end
+      end
     end
 
     test "rejects estimator that consumes its own output (self-cycle)" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule SelfCycle do
-            @moduledoc false
-            use BB
+      assert_raise Spark.Error.DslError, ~r/self-cycle/, fn ->
+        defmodule SelfCycle do
+          @moduledoc false
+          use BB
 
-            topology do
-              link :base_link do
-                estimator :loop, EchoEstimator do
-                  input :me, [:estimator, :base_link, :loop]
-                end
+          topology do
+            link :base_link do
+              estimator :loop, EchoEstimator do
+                input :me, [:estimator, :base_link, :loop]
               end
             end
           end
-        end)
-
-      assert_error_matches(errors, ~r/self-cycle/)
+        end
+      end
     end
-  end
 
-  defp collect_verifier_errors(fun) do
-    Process.put({Spark.Dsl, :test_collector}, self())
-    fun.()
+    test "rejects estimators that consume each other's output (cycle)" do
+      assert_raise Spark.Error.DslError, ~r/input dependency cycle/, fn ->
+        defmodule MutualCycle do
+          @moduledoc false
+          use BB
 
-    receive do
-      {Spark.Dsl, :verifier_errors, _module, errors} -> errors
-    after
-      100 -> []
+          topology do
+            link :base_link do
+              estimator :a, EchoEstimator do
+                input :b, [:estimator, :base_link, :b]
+              end
+
+              estimator :b, EchoEstimator do
+                input :a, [:estimator, :base_link, :a]
+              end
+            end
+          end
+        end
+      end
     end
-  after
-    Process.delete({Spark.Dsl, :test_collector})
-  end
-
-  defp assert_error_matches(errors, regex) do
-    assert Enum.any?(errors, fn
-             %Spark.Error.DslError{message: msg} -> msg =~ regex
-             %{message: msg} when is_binary(msg) -> msg =~ regex
-             _ -> false
-           end),
-           "Expected an error matching #{inspect(regex)}, got: #{inspect(errors)}"
   end
 
   describe "Runtime - sensor-nested single-input dispatch" do
@@ -610,27 +591,29 @@ defmodule BB.EstimatorTest do
     end
   end
 
-  describe "Verifier - command name resolution" do
-    test "rejects unknown command in on_degraded" do
-      errors =
-        collect_verifier_errors(fn ->
-          defmodule UnknownCmd do
-            @moduledoc false
-            use BB
+  describe "compile-time validation - command name resolution" do
+    for field <- [:on_degraded, :on_lost, :on_recovered] do
+      test "rejects unknown command in #{field}" do
+        assert_raise Spark.Error.DslError,
+                     ~r/#{unquote(field)} references unknown command :no_such_command/,
+                     fn ->
+                       Code.compile_string("""
+                       defmodule BB.EstimatorTest.UnknownCmd#{System.unique_integer([:positive])} do
+                         use BB
 
-            topology do
-              link :base_link do
-                sensor :imu, MySensor do
-                  estimator :orientation, EchoEstimator do
-                    on_degraded(:no_such_command)
-                  end
-                end
-              end
-            end
-          end
-        end)
-
-      assert_error_matches(errors, ~r/on_degraded references unknown command :no_such_command/)
+                         topology do
+                           link :base_link do
+                             sensor :imu, MySensor do
+                               estimator :orientation, EchoEstimator do
+                                 #{unquote(field)}(:no_such_command)
+                               end
+                             end
+                           end
+                         end
+                       end
+                       """)
+                     end
+      end
     end
 
     test "accepts a command that has been declared" do

@@ -202,7 +202,7 @@ end
 - **Sensor-nested estimators** publish on `[:sensor | sensor_path] ++ [estimator_name]`. For the example above that's `[:sensor, :base_link, :imu, :tilt]`.
 - **Link-nested estimators** publish on `[:estimator | link_path] ++ [estimator_name]` — the `:estimator` prefix distinguishes them from sensor outputs in subscriptions.
 
-When the verifier rejects an estimator with "input :foo references unknown path …" it usually means a typo in the path or that the referenced sensor lives at a different level of the topology than you think.
+When the compile fails with "input :foo references unknown path …" it usually means a typo in the path or that the referenced sensor lives at a different level of the topology than you think.
 
 ### dt tracking
 

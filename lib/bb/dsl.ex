@@ -214,6 +214,9 @@ defmodule BB.Dsl do
     A mechanical transmission between this attachment (actuator or sensor)
     and its joint.
 
+    Only joint-attached sensors may declare one: a `transmission` on a
+    robot-level or link-level sensor fails the compile.
+
     Captures the relationship between joint-space and this attachment's
     own coordinate space: gear reduction, zero-offset, and polarity.
     Actuators with a non-identity transmission have URDF equivalents via
@@ -560,18 +563,18 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       x: [
-        type: unit_type(compatible: :meter),
-        doc: "The length of the X axis side",
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
+        doc: "The full length of the side along the X axis (not a half-extent)",
         required: true
       ],
       y: [
-        type: unit_type(compatible: :meter),
-        doc: "The length of the Y axis side",
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
+        doc: "The full length of the side along the Y axis (not a half-extent)",
         required: true
       ],
       z: [
-        type: unit_type(compatible: :meter),
-        doc: "The length of the Z axis side",
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
+        doc: "The full length of the side along the Z axis (not a half-extent)",
         required: true
       ]
     ]
@@ -589,12 +592,12 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The distance from the center to the circumference",
         required: true
       ],
       height: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The height of the cylinder",
         required: true
       ]
@@ -613,7 +616,7 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The distance from the center of the sphere to your edge",
         required: true
       ]
@@ -634,12 +637,12 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The radius of the capsule (cylinder and hemispherical caps)",
         required: true
       ],
       height: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The height of the cylindrical portion (between cap centres)",
         required: true
       ]
@@ -650,6 +653,15 @@ defmodule BB.Dsl do
     name: :mesh,
     describe: """
     A mesh object specified by a filename
+
+    Collision checking reads STL files (binary or ASCII) only, and bounds the
+    mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+    the box turns with the link. It resolves a relative `filename` against
+    the priv directory (`:code.priv_dir/1`) of the application that defines
+    the robot module, and uses an absolute one as it is. A collision check
+    raises `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
+    The URDF exporter writes `filename` exactly as declared.
     """,
     target: BB.Dsl.Mesh,
     identifier: {:auto, :unique_integer},
@@ -657,12 +669,14 @@ defmodule BB.Dsl do
     schema: [
       filename: [
         type: :string,
-        doc: "The path to the 3D model",
+        doc:
+          "The path to the 3D model. Collision checking resolves a relative path against the robot application's priv directory",
         required: true
       ],
       scale: [
-        type: :number,
-        doc: "A scale factor for the mest",
+        type: {:custom, BB.Dsl.Mesh, :validate_scale, []},
+        doc:
+          "A non-zero scale factor for the mesh, applied to every axis. A negative scale inverts it through its origin rather than mirroring it in one plane",
         required: false,
         default: 1
       ]
@@ -1154,7 +1168,7 @@ defmodule BB.Dsl do
         required: false,
         default: [],
         doc:
-          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. This command starts once the cancelled commands have stopped. They are stopped together, and any blocked in a callback are killed after the robot's `:cancel_timeout` (3 seconds by default). If the robot is disarmed or re-armed meanwhile, this command is refused with `{:error, :safety_state_changed}`. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
+          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. This command starts once the cancelled commands have stopped, and its caller waits for that while the runtime keeps answering. They are stopped together, and any blocked in a callback are killed after the robot's `:cancel_timeout` (3 seconds by default). If the robot is disarmed or re-armed meanwhile, this command is refused with `{:error, :safety_state_changed}`, and if a disarm, or another command that cancels its category, arrives meanwhile, it is refused with `BB.Error.State.Preempted`. The cancelled commands are stopped, and any command waiting to start in a cancelled category refused, even if this command is then refused because its own category is still full. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
       ],
       arm: [
         type: :boolean,
@@ -1254,7 +1268,8 @@ defmodule BB.Dsl do
 
     The robot is in its pre-disarm state, named by `pre_disarm_state`, from
     when its disarm command starts until it ends. Only commands that
-    list it in `allowed_states` can run then.
+    list it in `allowed_states` can run then, and each starts only once the
+    commands the disarm cancelled have stopped.
     """,
     entities: [@state],
     schema: [
@@ -1377,22 +1392,23 @@ defmodule BB.Dsl do
       __MODULE__.DefaultNameTransformer,
       __MODULE__.TopologyTransformer,
       __MODULE__.ValidateLimitUnitsTransformer,
+      __MODULE__.ValidateSensorTransmissionsTransformer,
       __MODULE__.SupervisorTransformer,
       __MODULE__.UniquenessTransformer,
       __MODULE__.ValidateChildSpecBehavioursTransformer,
+      __MODULE__.ValidateEstimatorsTransformer,
       __MODULE__.RobotTransformer,
       __MODULE__.CommandTransformer,
       __MODULE__.ParameterTransformer,
       __MODULE__.StateTransformer,
       __MODULE__.CategoryTransformer,
-      __MODULE__.WildcardExpansionTransformer
+      __MODULE__.WildcardExpansionTransformer,
+      __MODULE__.ValidateStateRefsTransformer,
+      __MODULE__.ValidateCategoryRefsTransformer,
+      __MODULE__.ValidateParamRefsTransformer
     ],
     verifiers: [
       __MODULE__.Verifiers.ValidateChildSpecs,
-      __MODULE__.Verifiers.ValidateEstimators,
-      __MODULE__.Verifiers.ValidateParamRefs,
-      __MODULE__.Verifiers.ValidatePositionFeedback,
-      __MODULE__.Verifiers.ValidateStateRefs,
-      __MODULE__.Verifiers.ValidateCategoryRefs
+      __MODULE__.Verifiers.ValidatePositionFeedback
     ]
 end

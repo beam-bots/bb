@@ -132,10 +132,11 @@ defmodule BB.Motion do
     each command and waits for the actuator to accept it, reporting the first
     actuator error; `:broadcast` publishes each command and waits for nothing;
     `:direct` casts to each actuator and waits for nothing. Under the latter
-    two a refusal is never reported, so both always return `:ok`
+    two a refusal is reported only through `:reply_on_reject?`, so both
+    always return `:ok`
   - `:reply_on_reject?` - Under `:direct`, have each actuator send
     `{:bb, :command_rejected, actuator_name, command_id, error}` to the calling
-    process when it refuses. Raises under any other delivery
+    process when it, or its driver, refuses. Raises under any other delivery
   - `:velocity` - Velocity hint (passed to actuators)
   - `:duration` - Duration hint in milliseconds (passed to actuators)
   - `:command_id` - Correlation ID for feedback tracking (passed to actuators)
@@ -293,10 +294,11 @@ defmodule BB.Motion do
     each command and waits for the actuator to accept it, reporting the first
     actuator error; `:broadcast` publishes each command and waits for nothing;
     `:direct` casts to each actuator and waits for nothing. Under the latter
-    two a refusal is never reported, so both always return `:ok`
+    two a refusal is reported only through `:reply_on_reject?`, so both
+    always return `:ok`
   - `:reply_on_reject?` - Under `:direct`, have each actuator send
     `{:bb, :command_rejected, actuator_name, command_id, error}` to the calling
-    process when it refuses. Raises under any other delivery
+    process when it, or its driver, refuses. Raises under any other delivery
   - `:velocity` - Velocity hint (passed to actuators)
   - `:duration` - Duration hint in milliseconds (passed to actuators)
   - `:command_id` - Correlation ID for feedback tracking (passed to actuators)
@@ -455,10 +457,11 @@ defmodule BB.Motion do
     each command and waits for the actuator to accept it, reporting the first
     actuator error; `:broadcast` publishes each command and waits for nothing;
     `:direct` casts to each actuator and waits for nothing. Under the latter
-    two a refusal is never reported, so both always return `:ok`
+    two a refusal is reported only through `:reply_on_reject?`, so both
+    always return `:ok`
   - `:reply_on_reject?` - Under `:direct`, have each actuator send
     `{:bb, :command_rejected, actuator_name, command_id, error}` to the calling
-    process when it refuses. Raises under any other delivery
+    process when it, or its driver, refuses. Raises under any other delivery
   - `:velocity` - Velocity hint for actuators (rad/s or m/s)
   - `:duration` - Duration hint for actuators (milliseconds)
   - `:command_id` - Correlation ID for feedback tracking

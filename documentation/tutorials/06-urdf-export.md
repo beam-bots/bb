@@ -161,6 +161,12 @@ The URDF will reference the same path:
 
 Make sure the mesh files are available relative to where you'll use the URDF.
 
+BB's own collision checking resolves a relative mesh `filename` against the
+priv directory of the application that defines the robot module
+(`:code.priv_dir/1`), so for a `collision` mesh the example above loads
+`priv/meshes/arm_link.stl` from your application. An absolute filename is
+used as it is.
+
 ## Limitations
 
 Some Beam Bots features don't map directly to URDF:

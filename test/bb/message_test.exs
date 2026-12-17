@@ -46,6 +46,21 @@ defmodule BB.MessageTest do
       end
     end
 
+    test "a payload's new!/2 returns the message new/2 would" do
+      msg = Span.new!(:base_link, low: 1, high: 2)
+      {:ok, expected} = Span.new(:base_link, low: 1, high: 2)
+
+      assert %Message{frame_id: :base_link, node: node} = msg
+      assert node == Node.self()
+      assert msg.payload == expected.payload
+    end
+
+    test "a payload's new!/2 raises on a schema error" do
+      assert_raise Spark.Options.ValidationError, fn ->
+        Span.new!(:base_link, low: 1)
+      end
+    end
+
     test "schema/1 returns the payload schema" do
       {:ok, msg} = Pose.new(:test, Vec3.zero(), Quaternion.identity())
       schema = Message.schema(msg)
@@ -91,6 +106,12 @@ defmodule BB.MessageTest do
     test "new!/4 raises what validate/1 returns" do
       assert_raise ArgumentError, "3 is above 2", fn ->
         Message.new!(Span, :base_link, low: 3, high: 2)
+      end
+    end
+
+    test "a payload's new!/2 raises what validate/1 returns" do
+      assert_raise ArgumentError, "3 is above 2", fn ->
+        Span.new!(:base_link, low: 3, high: 2)
       end
     end
 

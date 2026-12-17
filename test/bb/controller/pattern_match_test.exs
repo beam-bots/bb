@@ -180,6 +180,25 @@ defmodule BB.Controller.PatternMatchTest do
     end
   end
 
+  describe "options_schema/0" do
+    test "rejects an action that is neither a command nor a callback" do
+      opts = Keyword.put(build_state([]).opts, :action, :disarm)
+
+      assert {:error, %Spark.Options.ValidationError{key: :action}} =
+               Spark.Options.validate(opts, PatternMatch.options_schema())
+    end
+  end
+
+  describe "handle_options/2" do
+    test "replaces the options and keeps the last trigger" do
+      state = %{build_state(cooldown_ms: :timer.minutes(1)) | last_triggered: 1234}
+      new_opts = Keyword.put(state.opts, :cooldown_ms, 0)
+
+      assert {:ok, %{opts: ^new_opts, last_triggered: 1234}} =
+               PatternMatch.handle_options(new_opts, state)
+    end
+  end
+
   describe "handle_info/2 with non-BB messages" do
     test "ignores non-BB messages" do
       state = build_state([])
@@ -238,6 +257,63 @@ defmodule BB.Controller.PatternMatchTest do
         BB.Message.new!(Proximity, :proximity, distance: 0.01)
       )
 
+      assert_receive {:triggered, %Proximity{distance: 0.01}}
+    end
+  end
+
+  describe "a parameter-backed option" do
+    alias BB.Controller.PatternMatchTest.{Notify, Proximity}
+
+    defmodule ParamRobot do
+      @moduledoc false
+      use BB
+
+      alias BB.Controller.PatternMatchTest.{Notify, Proximity}
+
+      parameters do
+        group :collision do
+          param :cooldown_ms, type: :integer, default: :timer.minutes(1)
+        end
+      end
+
+      controllers do
+        controller :collision,
+                   {BB.Controller.PatternMatch,
+                    topic: [:sensor, :proximity],
+                    message_types: [Proximity],
+                    match: &Notify.too_close?/1,
+                    cooldown_ms: param([:collision, :cooldown_ms]),
+                    action: handle_event(&Notify.triggered/2)}
+      end
+
+      topology do
+        link :base do
+        end
+      end
+    end
+
+    setup do
+      :persistent_term.put({Notify, ParamRobot}, self())
+      on_exit(fn -> :persistent_term.erase({Notify, ParamRobot}) end)
+      start_supervised!(ParamRobot)
+      :ok
+    end
+
+    test "follows a change to cooldown_ms" do
+      controller = BB.Process.whereis(ParamRobot, :collision)
+      too_close = BB.Message.new!(Proximity, :proximity, distance: 0.01)
+
+      BB.publish(ParamRobot, [:sensor, :proximity], too_close)
+      assert_receive {:triggered, %Proximity{distance: 0.01}}
+
+      BB.publish(ParamRobot, [:sensor, :proximity], too_close)
+      :sys.get_state(controller)
+      refute_received {:triggered, _}
+
+      :ok = BB.Parameter.set(ParamRobot, [:collision, :cooldown_ms], 0)
+      :sys.get_state(controller)
+
+      BB.publish(ParamRobot, [:sensor, :proximity], too_close)
       assert_receive {:triggered, %Proximity{distance: 0.01}}
     end
   end

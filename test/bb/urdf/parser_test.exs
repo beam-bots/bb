@@ -142,6 +142,29 @@ defmodule BB.Urdf.ParserTest do
       {:ok, robot} = Parser.parse_string(xml)
       [link] = robot.links
       assert link.visual.geometry == {:mesh, %{filename: "package://thing/mesh.stl", scale: 0.5}}
+      assert robot.warnings == []
+    end
+
+    test "warns about a mesh scale that differs between axes" do
+      xml = """
+      <?xml version="1.0"?>
+      <robot name="t"><link name="a">
+        <visual><geometry><mesh filename="/left.stl" scale="1 -1 1"/></geometry></visual>
+        <collision><geometry><mesh filename="/right.stl" scale="-1 1 1"/></geometry></collision>
+        <collision><geometry><mesh filename="/plain.stl" scale="2"/></geometry></collision>
+      </link></robot>
+      """
+
+      {:ok, robot} = Parser.parse_string(xml)
+
+      assert [
+               ~s(mesh "/left.stl" has scale "1 -1 1") <> left,
+               ~s(mesh "/right.stl" has scale "-1 1 1") <> right
+             ] = robot.warnings
+
+      assert left =~ "imported as 1.0"
+      assert right =~ "imported as -1.0"
+      assert [_, {:mesh, %{scale: 2.0}}] = Enum.map(hd(robot.links).collisions, & &1.geometry)
     end
   end
 end

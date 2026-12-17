@@ -5,6 +5,10 @@
 defmodule BB.Urdf.Exporter do
   @moduledoc """
   Export a BB robot definition to URDF XML format.
+
+  Mesh filenames are written verbatim. BB's own collision checks resolve a
+  relative one against the robot application's priv directory, but URDF
+  tools resolve it however they resolve any other relative filename.
   """
 
   alias BB.Robot

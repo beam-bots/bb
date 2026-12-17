@@ -90,7 +90,7 @@ topology do
 end
 ```
 
-The verifier checks at compile time that each `on_*` name matches a declared command. A typo produces:
+Each `on_*` name is checked at compile time against the declared commands. A typo fails the compile:
 
 ```
 estimator :orientation at [:sensor, :base_link, :imu, :orientation]:

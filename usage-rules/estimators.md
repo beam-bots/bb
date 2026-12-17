@@ -41,7 +41,10 @@ link :base_link do
 end
 ```
 
-`input` blocks inside a sensor-nested estimator are a compile error.
+`input` blocks inside a sensor-nested estimator are a compile error. So are an
+`input` path that names no sensor or estimator, a dependency cycle, a
+multi-input estimator without exactly one driver, and an `on_degraded`/`on_lost`/`on_recovered` that names
+an undeclared command.
 
 ## The callback contract
 

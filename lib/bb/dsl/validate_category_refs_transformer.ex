@@ -2,34 +2,50 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-defmodule BB.Dsl.Verifiers.ValidateCategoryRefs do
+defmodule BB.Dsl.ValidateCategoryRefsTransformer do
   @moduledoc """
-  Validates that category references in commands are valid.
+  Validates that category references in commands are valid, failing the
+  compile if one isn't.
 
-  This verifier checks that all commands referencing a category
-  reference one that is defined in the `commands` section (or `:default`).
+  This transformer checks that every command's `category` and `cancel`
+  categories are defined in the `commands` section (or are `:default`).
+
+  It runs after `BB.Dsl.WildcardExpansionTransformer`, so `cancel :*` has
+  already been expanded to the categories it stands for.
   """
 
-  use Spark.Dsl.Verifier
+  use Spark.Dsl.Transformer
 
   alias BB.Dsl.{Category, Command}
-  alias Spark.Dsl.Verifier
+  alias Spark.Dsl.Transformer
   alias Spark.Error.DslError
 
+  @doc false
   @impl true
-  def verify(dsl_state) do
-    module = Verifier.get_persisted(dsl_state, :module)
+  def after?(BB.Dsl.WildcardExpansionTransformer), do: true
+  def after?(_), do: false
+
+  @doc false
+  @impl true
+  def before?(BB.Dsl.RobotTransformer), do: true
+  def before?(_), do: false
+
+  @doc false
+  @impl true
+  def transform(dsl_state) do
+    module = Transformer.get_persisted(dsl_state, :module)
     categories = collect_category_names(dsl_state)
 
-    with :ok <- verify_command_categories(dsl_state, categories, module) do
-      verify_command_cancel(dsl_state, categories, module)
+    with :ok <- verify_command_categories(dsl_state, categories, module),
+         :ok <- verify_command_cancel(dsl_state, categories, module) do
+      {:ok, dsl_state}
     end
   end
 
   defp collect_category_names(dsl_state) do
     user_categories =
       dsl_state
-      |> Verifier.get_entities([:commands])
+      |> Transformer.get_entities([:commands])
       |> Enum.filter(&is_struct(&1, Category))
       |> Enum.map(& &1.name)
 
@@ -38,7 +54,7 @@ defmodule BB.Dsl.Verifiers.ValidateCategoryRefs do
 
   defp verify_command_categories(dsl_state, valid_categories, module) do
     dsl_state
-    |> Verifier.get_entities([:commands])
+    |> Transformer.get_entities([:commands])
     |> Enum.filter(&is_struct(&1, Command))
     |> Enum.reduce_while(:ok, fn command, :ok ->
       category = command.category
@@ -75,7 +91,7 @@ defmodule BB.Dsl.Verifiers.ValidateCategoryRefs do
 
   defp verify_command_cancel(dsl_state, valid_categories, module) do
     dsl_state
-    |> Verifier.get_entities([:commands])
+    |> Transformer.get_entities([:commands])
     |> Enum.filter(&is_struct(&1, Command))
     |> Enum.reduce_while(:ok, fn command, :ok ->
       invalid_categories = command.cancel -- valid_categories

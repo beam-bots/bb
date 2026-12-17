@@ -149,10 +149,26 @@ defmodule BB.Estimator do
 
   Return `{:ok, state}` or `{:ok, state, timeout_or_continue}` on success,
   `{:stop, reason}` to abort startup, or `:ignore` to skip this estimator.
+
+  Return `{:error, reason}` to refuse the parameter values the options were
+  resolved from, before touching any hardware. The refusal is reported as one
+  from `c:handle_options/2` is, every option taken from a parameter is put
+  back to the parameter's declared default, and `init/1` is called once more
+  with the defaults. Parameters the robot's topology reads - a joint
+  transmission or limit, say - are reported too but never put back, because
+  every other component depends on them. The estimator stops if the defaults
+  are refused too, or if no parameter could be put back. Return
+  `{:stop, reason}` for anything else, such as hardware that can't be
+  reached. See "Refusing a value" in `BB.Parameter`.
+
+  The defaults may be less conservative than the refused values - a higher
+  speed or effort limit than the one stored - so give a parameter that limits
+  the hardware a conservative default.
   """
   @callback init(opts :: keyword()) ::
               {:ok, state :: term()}
               | {:ok, state :: term(), timeout() | :hibernate | {:continue, term()}}
+              | {:error, reason :: term()}
               | {:stop, reason :: term()}
               | :ignore
 
@@ -182,11 +198,24 @@ defmodule BB.Estimator do
   Called when a referenced parameter changes. The `new_opts` contain all
   options with the updated parameter value(s) resolved.
 
-  Return `{:ok, new_state}` to update state, or `{:stop, reason}` to shut
-  down.
+  Return:
+
+  - `{:ok, new_state}` to accept the new options.
+  - `{:error, reason}` to refuse them. The estimator keeps running on its previous
+    options and state, and the runtime puts the parameter back to the value
+    the estimator kept and publishes `BB.Parameter.Rejected`. Leave the hardware
+    exactly as it was: refusing after applying part of a change is a bug.
+    Prefer a `BB.Error` for `reason`.
+  - `{:stop, reason}` to shut down.
+
+  Don't refuse a change that makes the hardware safer, such as a lower speed or
+  effort limit: refusing keeps the old, less safe value in force. Stop instead.
+  See "Refusing a value" in `BB.Parameter`.
   """
   @callback handle_options(new_opts :: keyword(), state :: term()) ::
-              {:ok, new_state :: term()} | {:stop, reason :: term()}
+              {:ok, new_state :: term()}
+              | {:error, reason :: term()}
+              | {:stop, reason :: term()}
 
   @doc """
   The most inputs a second the estimator wants handed to `handle_input/2`,

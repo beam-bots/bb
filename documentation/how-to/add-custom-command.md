@@ -63,7 +63,6 @@ Create a module using `BB.Command`:
 defmodule MyRobot.MoveToCommand do
   use BB.Command
 
-  alias BB.Message.Sensor.JointCommand
   alias BB.PubSub
 
   @impl BB.Command
@@ -76,18 +75,17 @@ defmodule MyRobot.MoveToCommand do
       PubSub.subscribe(context.robot_module, [:sensor, joint_name])
     end
 
-    # Send commands to actuators
-    for {joint_name, position} <- target do
-      command = JointCommand.new!(name: joint_name, target: position)
-      PubSub.publish(context.robot_module, [:actuator, joint_name], command)
-    end
+    case BB.Motion.send_positions(context, target) do
+      :ok ->
+        {:noreply, Map.merge(state, %{
+          target: target,
+          velocity: velocity,
+          positions: %{}
+        })}
 
-    # Store target and wait for completion
-    {:noreply, Map.merge(state, %{
-      target: target,
-      velocity: velocity,
-      positions: %{}
-    })}
+      {:error, error} ->
+        {:stop, :normal, %{state | result: {:error, error}}}
+    end
   end
 
   @impl BB.Command
@@ -295,7 +293,9 @@ escalated to `:error` and requires `force_disarm/1` to recover.
 
 If a disarm is requested while an arm command like this one is still
 homing, the disarm wins: `Controller.arm/1` returns
-`{:error, :disarm_requested}` and the robot stays `:disarmed`. The command
+`{:error, :disarm_requested}` and the robot stays `:disarmed`. An arm command
+still waiting to start, for the commands it cancels to stop, is refused
+before it starts. The command
 is recognised by its process, so call `Controller.arm/1` from the command
 itself rather than from a process it starts.
 

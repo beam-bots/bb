@@ -132,7 +132,7 @@ defmodule BB.Urdf.Parser do
       |> filter_by_name(:link)
       |> Enum.map_reduce([], fn link_el, acc ->
         {link, warnings} = parse_link(link_el, materials)
-        {link, warnings ++ acc}
+        {link, Enum.reverse(warnings, acc)}
       end)
 
     {joints, joint_warnings} =
@@ -295,7 +295,11 @@ defmodule BB.Urdf.Parser do
         el -> parse_visual(el, materials)
       end
 
-    collisions = children |> filter_by_name(:collision) |> Enum.map(&parse_collision/1)
+    {collisions, collision_warnings} =
+      children
+      |> filter_by_name(:collision)
+      |> Enum.map(&parse_collision/1)
+      |> Enum.unzip()
 
     inertial =
       case first_by_name(children, :inertial) do
@@ -308,16 +312,16 @@ defmodule BB.Urdf.Parser do
        visual: visual,
        collisions: collisions,
        inertial: inertial
-     }, visual_warnings}
+     }, visual_warnings ++ List.flatten(collision_warnings)}
   end
 
   defp parse_visual(xml_element(name: :visual) = element, materials) do
     name = attr(element, :name, nil)
     children = children(element)
     origin = first_by_name(children, :origin) |> parse_origin()
-    geometry = first_by_name(children, :geometry) |> parse_geometry()
+    {geometry, geometry_warnings} = first_by_name(children, :geometry) |> parse_geometry()
 
-    {material, warnings} =
+    {material, material_warnings} =
       case first_by_name(children, :material) do
         nil ->
           {nil, []}
@@ -332,7 +336,7 @@ defmodule BB.Urdf.Parser do
        origin: origin,
        geometry: geometry,
        material: material
-     }, warnings}
+     }, geometry_warnings ++ material_warnings}
   end
 
   defp resolve_material(%{color: nil, texture: nil, name: name} = parsed, materials)
@@ -351,12 +355,13 @@ defmodule BB.Urdf.Parser do
   defp parse_collision(xml_element(name: :collision) = element) do
     name = attr(element, :name, nil)
     children = children(element)
+    {geometry, warnings} = first_by_name(children, :geometry) |> parse_geometry()
 
-    %{
-      name: name && to_string(name),
-      origin: first_by_name(children, :origin) |> parse_origin(),
-      geometry: first_by_name(children, :geometry) |> parse_geometry()
-    }
+    {%{
+       name: name && to_string(name),
+       origin: first_by_name(children, :origin) |> parse_origin(),
+       geometry: geometry
+     }, warnings}
   end
 
   defp parse_inertial(xml_element(name: :inertial) = element) do
@@ -504,40 +509,54 @@ defmodule BB.Urdf.Parser do
     }
   end
 
-  defp parse_geometry(nil), do: nil
+  defp parse_geometry(nil), do: {nil, []}
 
   defp parse_geometry(xml_element() = element) do
     case children(element) do
       [xml_element(name: :box) = el | _] ->
         size = el |> attr(:size, "0 0 0") |> parse_floats(3) |> List.to_tuple()
-        {:box, %{size: size}}
+        {{:box, %{size: size}}, []}
 
       [xml_element(name: :cylinder) = el | _] ->
-        {:cylinder,
-         %{
-           radius: el |> attr(:radius, "0") |> parse_float(),
-           length: el |> attr(:length, "0") |> parse_float()
-         }}
+        {{:cylinder,
+          %{
+            radius: el |> attr(:radius, "0") |> parse_float(),
+            length: el |> attr(:length, "0") |> parse_float()
+          }}, []}
 
       [xml_element(name: :sphere) = el | _] ->
-        {:sphere, %{radius: el |> attr(:radius, "0") |> parse_float()}}
+        {{:sphere, %{radius: el |> attr(:radius, "0") |> parse_float()}}, []}
 
       [xml_element(name: :mesh) = el | _] ->
-        {:mesh,
-         %{
-           filename: el |> attr(:filename) |> to_string(),
-           scale: el |> attr(:scale, "1 1 1") |> parse_scale()
-         }}
+        filename = el |> attr(:filename) |> to_string()
+        {scale, warnings} = el |> attr(:scale, "1 1 1") |> to_string() |> parse_scale(filename)
+        {{:mesh, %{filename: filename, scale: scale}}, warnings}
 
       _ ->
-        nil
+        {nil, []}
     end
   end
 
-  defp parse_scale(value) do
-    case parse_floats(value, 3) do
-      [s, _, _] -> s
-      _ -> parse_float(value)
+  # A BB mesh scale is a single number, so a URDF scale that differs between
+  # axes - most often a mirrored mesh such as `1 -1 1` - can't be carried over.
+  defp parse_scale(scale, filename) do
+    case scale |> String.split() |> Enum.map(&parse_float/1) do
+      [] ->
+        {0.0, []}
+
+      [uniform] ->
+        {uniform, []}
+
+      [uniform, uniform, uniform] ->
+        {uniform, []}
+
+      [first | _] ->
+        {first,
+         [
+           "mesh #{inspect(filename)} has scale #{inspect(scale)}, but a BB mesh scale is a " <>
+             "single number: imported as #{first}, so the mesh is not mirrored or stretched " <>
+             "per axis as the URDF intends and its collision bounds will be wrong"
+         ]}
     end
   end
 
