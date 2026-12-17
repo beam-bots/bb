@@ -133,11 +133,14 @@ The next reading after a change is checked against the new value. A `:min` or
 a function or an action. A shortened `:cooldown_ms` counts from the last
 trigger, not from the change.
 
-A change that leaves a Threshold's `:min` above its `:max` stops the
-controller with a `Spark.Options.ValidationError`, as any parameter change
-that fails an option's validation does. Its restarts read the same stored
-value and fail too, so the failure escalates through supervision, the safety
-system disarms the robot, and it latches `:error`. Fix the parameter, then call
+A change that leaves a Threshold's `:min` above its `:max` is refused with a
+`Spark.Options.ValidationError`, as any parameter change that fails an
+option's validation is: the controller keeps checking against the band it had,
+and the parameter is put back and a `BB.Parameter.Rejected` published (see
+"Refusing a value" in `BB.Parameter`). A Threshold started with an inverted
+band stops instead, and its restarts read the same stored value and fail too,
+so the failure escalates through supervision, the safety system disarms the
+robot, and it latches `:error`. Fix the parameter, then call
 `BB.Safety.force_disarm/1`. Giving the `min` parameter a range that lies
 entirely at or below the `max` parameter's rules this out. Otherwise, each
 change is checked on its own, so widen the band before narrowing it: to move it

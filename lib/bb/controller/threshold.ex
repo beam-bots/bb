@@ -79,8 +79,10 @@ defmodule BB.Controller.Threshold do
   `:message_types` and `:action` are fixed when the controller starts: no
   parameter type can hold a list or an action.
 
-  A change that leaves `:min` above `:max` stops the controller with a
-  `Spark.Options.ValidationError`, as does such a band at start. Its restarts
+  A change that leaves `:min` above `:max` is refused with a
+  `Spark.Options.ValidationError`: the controller keeps checking against the
+  band it had, and the parameter is put back (see "Refusing a value" in
+  `BB.Parameter`). Such a band at start stops the controller, and its restarts
   fail on the same stored value, so the failure escalates until the robot
   latches `:error`. Fix the parameter, then `BB.Safety.force_disarm/1`.
   Giving the `min` parameter a range that lies entirely at or below the `max`
@@ -140,7 +142,7 @@ defmodule BB.Controller.Threshold do
   def handle_options(opts, state) do
     case pattern_match_opts(opts) do
       {:ok, pattern_opts} -> PatternMatch.handle_options(pattern_opts, state)
-      {:error, error} -> {:stop, error}
+      {:error, _error} = refused -> refused
     end
   end
 

@@ -608,14 +608,36 @@ defmodule BB.Controller.ThresholdTest do
       assert_receive {:triggered, :param_field, %Reading{supply: 14.0}}
     end
 
-    test "stop the controller when min is raised above max" do
+    test "refuse raising min above max, keeping the band they had" do
       pid = BB.Process.whereis(ParamRobot, :param_band)
-      ref = Process.monitor(pid)
+      BB.subscribe(ParamRobot, [:param_rejected, :limits, :min])
+      BB.subscribe(ParamRobot, [:param, :limits, :min])
 
       :ok = BB.Parameter.set(ParamRobot, [:limits, :min], 14.0)
 
-      assert_receive {:DOWN, ^ref, :process, ^pid, %ValidationError{key: :min, value: 14.0}},
-                     @exit_timeout
+      assert_receive {:bb, _,
+                      %BB.Message{
+                        payload: %BB.Parameter.Rejected{
+                          value: 14.0,
+                          error: %Invalid.Parameter.Rejected{
+                            reason: %ValidationError{key: :min, value: 14.0}
+                          }
+                        }
+                      }}
+
+      assert_receive {:bb, _,
+                      %BB.Message{
+                        payload: %BB.Parameter.Changed{new_value: 11.0, source: :rejected}
+                      }}
+
+      assert BB.Parameter.get(ParamRobot, [:limits, :min]) == {:ok, 11.0}
+      assert BB.Process.whereis(ParamRobot, :param_band) == pid
+
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: 12.0}})
+      refute_triggered(ParamRobot, :param_band)
+
+      publish(ParamRobot, :param_band, %Reading{supply: %{voltage: 10.5}})
+      assert_receive {:triggered, :param_band, %Reading{supply: %{voltage: 10.5}}}
     end
   end
 
