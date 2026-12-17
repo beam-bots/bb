@@ -7,12 +7,10 @@ defmodule BB.Dsl.PreDisarmStateTest do
   The pre-disarm state: named by the `states` section's `pre_disarm_state`
   option, runnable only by commands that name it, and entered only by a disarm.
 
-  Compiles via `Code.compile_string/1` so DSL errors and verifier warnings can
-  be captured rather than taking the test process down with them.
+  Compiles via `Code.compile_string/1` so DSL errors can be asserted on rather
+  than taking the test process down with them.
   """
   use ExUnit.Case, async: true
-
-  import ExUnit.CaptureIO
 
   alias BB.Dsl.Info
   alias Spark.Dsl.Extension
@@ -64,19 +62,17 @@ defmodule BB.Dsl.PreDisarmStateTest do
   end
 
   test "can be named in a command's allowed_states" do
-    output =
-      capture_io(:stderr, fn ->
-        robot("BB.Dsl.PreDisarmStateTest.Allowed", """
-        commands do
-          command :park do
-            handler BB.Test.ImmediateSuccessCommand
-            allowed_states [:idle, :preparing_to_disarm]
-          end
+    robot =
+      robot("BB.Dsl.PreDisarmStateTest.Allowed", """
+      commands do
+        command :park do
+          handler BB.Test.ImmediateSuccessCommand
+          allowed_states [:idle, :preparing_to_disarm]
         end
-        """)
-      end)
+      end
+      """)
 
-    refute output =~ "references undefined states: [:preparing_to_disarm]"
+    assert :preparing_to_disarm in allowed_states(robot, :park)
   end
 
   test "isn't included in :*" do
@@ -128,31 +124,38 @@ defmodule BB.Dsl.PreDisarmStateTest do
   end
 
   test "isn't a valid initial state" do
-    output =
-      capture_io(:stderr, fn ->
-        compile_robot("BB.Dsl.PreDisarmStateTest.Initial", """
-        states do
-          initial_state :preparing_to_disarm
-        end
-        """)
-      end)
+    assert_raise Spark.Error.DslError, ~r/Invalid initial_state: :preparing_to_disarm/, fn ->
+      compile_robot("BB.Dsl.PreDisarmStateTest.Initial", """
+      states do
+        initial_state :preparing_to_disarm
+      end
+      """)
+    end
+  end
 
-    assert output =~ "Invalid initial_state: :preparing_to_disarm"
+  test "isn't a valid initial state under a name the robot gives it" do
+    assert_raise Spark.Error.DslError, ~r/Invalid initial_state: :parking/, fn ->
+      compile_robot("BB.Dsl.PreDisarmStateTest.InitialNamed", """
+      states do
+        pre_disarm_state :parking
+        initial_state :parking
+      end
+      """)
+    end
   end
 
   test "isn't a valid SetState target" do
-    output =
-      capture_io(:stderr, fn ->
-        compile_robot("BB.Dsl.PreDisarmStateTest.SetState", """
-        commands do
-          command :enter do
-            handler {BB.Command.SetState, to: :preparing_to_disarm}
-            allowed_states [:idle]
-          end
-        end
-        """)
-      end)
-
-    assert output =~ "targets undefined state: :preparing_to_disarm"
+    assert_raise Spark.Error.DslError,
+                 ~r/targets undefined state: :preparing_to_disarm/,
+                 fn ->
+                   compile_robot("BB.Dsl.PreDisarmStateTest.SetState", """
+                   commands do
+                     command :enter do
+                       handler {BB.Command.SetState, to: :preparing_to_disarm}
+                       allowed_states [:idle]
+                     end
+                   end
+                   """)
+                 end
   end
 end

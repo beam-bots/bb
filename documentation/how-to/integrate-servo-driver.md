@@ -152,6 +152,7 @@ Key things to notice:
 - Position commands arriving in your `handle_*` callbacks are already in motor-space. The wrapper handles the inbound conversion.
 - Outgoing `BeginMotion` is published with motor-space values; `publish_begin_motion/3` converts to joint-space.
 - `handle_options/2` is called whenever a transmission parameter changes, so the motor profile stays current. It can return `{:error, reason}` to refuse new options the servo can't use, before writing anything to it: the driver keeps running on the options it had and the parameter is put back. Never refuse a lower limit - stop with `{:stop, reason}` instead. See "Refusing a value" in `BB.Parameter`.
+- This example assumes the write can't fail. If yours can, reply `{:reply, {:error, %BB.Error.Hardware.DeviceError{...}}, state}` (or another `BB.Error`) when it does, rather than `{:noreply, state}`. A `:pubsub` caller gets that error back, and so does a `:direct` caller that asked for `reply_on_reject?`; a `{:noreply, state}` tells both the command succeeded.
 
 ## Step 3: (Optional) Implement the controller
 

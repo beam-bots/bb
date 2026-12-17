@@ -8,6 +8,7 @@ defmodule BB.Robot.StateSystemTest do
   alias BB.Dsl.Info
   alias BB.Dsl.State
   alias BB.Robot.Runtime
+  alias Spark.Dsl.Extension
 
   describe "states DSL" do
     defmodule RobotWithCustomStates do
@@ -807,126 +808,256 @@ defmodule BB.Robot.StateSystemTest do
   end
 
   describe "compile-time validation" do
-    import ExUnit.CaptureIO
+    test "rejects an undefined state in allowed_states" do
+      assert_raise Spark.Error.DslError,
+                   ~r/references undefined states: \[:nonexistent_state\]/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule InvalidStateRef#{System.unique_integer([:positive])} do
+                       use BB
 
-    test "verifier warns about undefined state in allowed_states" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidStateRef#{System.unique_integer([:positive])} do
-            use BB
+                       commands do
+                         command :arm do
+                           handler BB.Command.Arm
+                           allowed_states [:disarmed]
+                         end
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
+                         command :bad_cmd do
+                           handler BB.Test.ImmediateSuccessCommand
+                           allowed_states [:nonexistent_state]
+                         end
+                       end
 
-              command :bad_cmd do
-                handler BB.Test.ImmediateSuccessCommand
-                allowed_states [:nonexistent_state]
-              end
-            end
-
-            topology do
-              link :base_link
-            end
-          end
-          """)
-        end)
-
-      assert output =~ "references undefined states"
-      assert output =~ ":nonexistent_state"
+                       topology do
+                         link :base_link
+                       end
+                     end
+                     """)
+                   end
     end
 
-    test "verifier warns about undefined state in SetState target" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidSetStateTarget#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects an undefined state in a SetState target" do
+      assert_raise Spark.Error.DslError, ~r/targets undefined state: :nonexistent/, fn ->
+        Code.compile_string("""
+        defmodule InvalidSetStateTarget#{System.unique_integer([:positive])} do
+          use BB
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
-
-              command :bad_transition do
-                handler {BB.Command.SetState, to: :nonexistent}
-                allowed_states [:idle]
-              end
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
             end
 
-            topology do
-              link :base_link
+            command :bad_transition do
+              handler {BB.Command.SetState, to: :nonexistent}
+              allowed_states [:idle]
             end
           end
-          """)
-        end)
 
-      assert output =~ "targets undefined state"
-      assert output =~ ":nonexistent"
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
     end
 
-    test "verifier warns about undefined initial_state" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidInitialState#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects a bare SetState handler, which can't name a target" do
+      assert_raise Spark.Error.DslError, ~r/requires a :to option/, fn ->
+        Code.compile_string("""
+        defmodule BareSetStateHandler#{System.unique_integer([:positive])} do
+          use BB
 
-            states do
-              initial_state :nonexistent
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
             end
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
-            end
-
-            topology do
-              link :base_link
+            command :bad_transition do
+              handler BB.Command.SetState
+              allowed_states [:idle]
             end
           end
-          """)
-        end)
 
-      assert output =~ "Invalid initial_state"
-      assert output =~ ":nonexistent"
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
     end
 
-    test "verifier warns about undefined category reference" do
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule InvalidCategoryRef#{System.unique_integer([:positive])} do
-            use BB
+    test "rejects a SetState handler without a :to option" do
+      assert_raise Spark.Error.DslError, ~r/requires a :to option/, fn ->
+        Code.compile_string("""
+        defmodule SetStateWithoutTarget#{System.unique_integer([:positive])} do
+          use BB
 
-            commands do
-              command :arm do
-                handler BB.Command.Arm
-                allowed_states [:disarmed]
-              end
-
-              command :bad_cmd do
-                handler BB.Test.ImmediateSuccessCommand
-                category :nonexistent_category
-                allowed_states [:idle]
-              end
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
             end
 
-            topology do
-              link :base_link
+            command :bad_transition do
+              handler {BB.Command.SetState, []}
+              allowed_states [:idle]
             end
           end
-          """)
-        end)
 
-      assert output =~ "references undefined category"
-      assert output =~ ":nonexistent_category"
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
+    end
+
+    test "rejects a SetState handler that repeats the :to option" do
+      assert_raise Spark.Error.DslError, ~r/a single :to option/, fn ->
+        Code.compile_string("""
+        defmodule SetStateWithRepeatedTarget#{System.unique_integer([:positive])} do
+          use BB
+
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
+            end
+
+            command :bad_transition do
+              handler {BB.Command.SetState, to: :idle, to: :nonexistent}
+              allowed_states [:idle]
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
+    end
+
+    test "rejects an undefined initial_state" do
+      assert_raise Spark.Error.DslError, ~r/Invalid initial_state: :nonexistent/, fn ->
+        Code.compile_string("""
+        defmodule InvalidInitialState#{System.unique_integer([:positive])} do
+          use BB
+
+          states do
+            initial_state :nonexistent
+          end
+
+          commands do
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+        """)
+      end
+    end
+
+    test "rejects an undefined category" do
+      assert_raise Spark.Error.DslError,
+                   ~r/references undefined category: :nonexistent_category/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule InvalidCategoryRef#{System.unique_integer([:positive])} do
+                       use BB
+
+                       commands do
+                         command :arm do
+                           handler BB.Command.Arm
+                           allowed_states [:disarmed]
+                         end
+
+                         command :bad_cmd do
+                           handler BB.Test.ImmediateSuccessCommand
+                           category :nonexistent_category
+                           allowed_states [:idle]
+                         end
+                       end
+
+                       topology do
+                         link :base_link
+                       end
+                     end
+                     """)
+                   end
+    end
+
+    test "rejects an undefined category in cancel" do
+      assert_raise Spark.Error.DslError,
+                   ~r/cancel option references undefined categories: \[:nonexistent_category\]/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule InvalidCancelRef#{System.unique_integer([:positive])} do
+                       use BB
+
+                       commands do
+                         category :motion
+
+                         command :arm do
+                           handler BB.Command.Arm
+                           allowed_states [:disarmed]
+                         end
+
+                         command :bad_cmd do
+                           handler BB.Test.ImmediateSuccessCommand
+                           cancel [:motion, :nonexistent_category]
+                           allowed_states [:idle]
+                         end
+                       end
+
+                       topology do
+                         link :base_link
+                       end
+                     end
+                     """)
+                   end
+    end
+
+    test "accepts cancel :* across declared categories" do
+      [{robot, _} | _] =
+        Code.compile_string("""
+        defmodule WildcardCancel#{System.unique_integer([:positive])} do
+          use BB
+
+          commands do
+            category :motion
+
+            command :arm do
+              handler BB.Command.Arm
+              allowed_states [:disarmed]
+            end
+
+            command :stop_all do
+              handler BB.Test.ImmediateSuccessCommand
+              cancel :*
+              allowed_states [:idle]
+            end
+          end
+
+          topology do
+            link :base_link
+          end
+        end
+        """)
+
+      stop_all =
+        robot
+        |> Extension.get_entities([:commands])
+        |> Enum.find(&(Map.get(&1, :name) == :stop_all))
+
+      assert Enum.sort(stop_all.cancel) == [:default, :motion]
     end
   end
 end

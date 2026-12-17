@@ -28,6 +28,8 @@ Each `param` needs a `type` (`:float`, `:integer`, `:boolean`, `:string`,
 either bound can be given on its own. Bounds on a `{:unit, _}` parameter are
 units themselves (`min: ~u(0 meter)`); bounds on a non-numeric type, a `min`
 above its `max`, or a `default` outside its own bounds are compile errors.
+So is a topology `param([...])` that names a parameter which doesn't exist,
+or a non-unit parameter where the field needs a unit.
 
 ## Reading and writing at runtime
 

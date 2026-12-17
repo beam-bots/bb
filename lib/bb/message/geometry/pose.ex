@@ -41,7 +41,11 @@ defmodule BB.Message.Geometry.Pose do
 
   use BB.Message,
     schema: [
-      transform: [type: transform_type(), required: true, doc: "Pose as Transform"]
+      transform: [
+        type: transform_type(),
+        required: true,
+        doc: "Pose as Transform, translation in metres"
+      ]
     ]
 
   @type t :: %__MODULE__{transform: Transform.t()}

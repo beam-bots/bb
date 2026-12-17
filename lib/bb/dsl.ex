@@ -214,6 +214,9 @@ defmodule BB.Dsl do
     A mechanical transmission between this attachment (actuator or sensor)
     and its joint.
 
+    Only joint-attached sensors may declare one: a `transmission` on a
+    robot-level or link-level sensor fails the compile.
+
     Captures the relationship between joint-space and this attachment's
     own coordinate space: gear reduction, zero-offset, and polarity.
     Actuators with a non-identity transmission have URDF equivalents via
@@ -1154,7 +1157,7 @@ defmodule BB.Dsl do
         required: false,
         default: [],
         doc:
-          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. This command starts once the cancelled commands have stopped. They are stopped together, and any blocked in a callback are killed after the robot's `:cancel_timeout` (3 seconds by default). If the robot is disarmed or re-armed meanwhile, this command is refused with `{:error, :safety_state_changed}`. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
+          "Categories of commands this command can cancel when starting. Use `:*` to cancel all running commands, or a list of specific categories. Empty list (default) means the command will error if its category is at capacity. This command starts once the cancelled commands have stopped, and its caller waits for that while the runtime keeps answering. They are stopped together, and any blocked in a callback are killed after the robot's `:cancel_timeout` (3 seconds by default). If the robot is disarmed or re-armed meanwhile, this command is refused with `{:error, :safety_state_changed}`, and if a disarm, or another command that cancels its category, arrives meanwhile, it is refused with `BB.Error.State.Preempted`. The cancelled commands are stopped, and any command waiting to start in a cancelled category refused, even if this command is then refused because its own category is still full. A `disarm`-flagged command cancels every running command whatever this says, and no other command's `cancel` can cancel it."
       ],
       arm: [
         type: :boolean,
@@ -1254,7 +1257,8 @@ defmodule BB.Dsl do
 
     The robot is in its pre-disarm state, named by `pre_disarm_state`, from
     when its disarm command starts until it ends. Only commands that
-    list it in `allowed_states` can run then.
+    list it in `allowed_states` can run then, and each starts only once the
+    commands the disarm cancelled have stopped.
     """,
     entities: [@state],
     schema: [
@@ -1377,22 +1381,23 @@ defmodule BB.Dsl do
       __MODULE__.DefaultNameTransformer,
       __MODULE__.TopologyTransformer,
       __MODULE__.ValidateLimitUnitsTransformer,
+      __MODULE__.ValidateSensorTransmissionsTransformer,
       __MODULE__.SupervisorTransformer,
       __MODULE__.UniquenessTransformer,
       __MODULE__.ValidateChildSpecBehavioursTransformer,
+      __MODULE__.ValidateEstimatorsTransformer,
       __MODULE__.RobotTransformer,
       __MODULE__.CommandTransformer,
       __MODULE__.ParameterTransformer,
       __MODULE__.StateTransformer,
       __MODULE__.CategoryTransformer,
-      __MODULE__.WildcardExpansionTransformer
+      __MODULE__.WildcardExpansionTransformer,
+      __MODULE__.ValidateStateRefsTransformer,
+      __MODULE__.ValidateCategoryRefsTransformer,
+      __MODULE__.ValidateParamRefsTransformer
     ],
     verifiers: [
       __MODULE__.Verifiers.ValidateChildSpecs,
-      __MODULE__.Verifiers.ValidateEstimators,
-      __MODULE__.Verifiers.ValidateParamRefs,
-      __MODULE__.Verifiers.ValidatePositionFeedback,
-      __MODULE__.Verifiers.ValidateStateRefs,
-      __MODULE__.Verifiers.ValidateCategoryRefs
+      __MODULE__.Verifiers.ValidatePositionFeedback
     ]
 end

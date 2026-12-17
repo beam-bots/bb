@@ -315,7 +315,7 @@ end
 # Collect readings, publish batch
 def handle_info(:flush, state) do
   if length(state.buffer) > 0 do
-    message = JointState.new!(
+    message = JointState.new!(:batch,
       names: Enum.map(state.buffer, & &1.name),
       positions: Enum.map(state.buffer, & &1.position)
     )
@@ -351,7 +351,9 @@ knowing the outcome is worth:
 observers but doesn't wait for the actuator, and is the default for
 `set_velocity/4`, `set_effort/4`, `follow_trajectory/4`, `stop/3` and `hold/3`.
 Like `:direct` it always returns `:ok`, so a refusal under either is invisible
-unless you ask for `reply_on_reject?`.
+unless you ask for `reply_on_reject?`. That covers the driver refusing the
+command itself, such as a hardware write that failed, as well as the
+framework's own checks.
 
 ## Quick Reference
 

@@ -89,6 +89,8 @@ This is a Spark DSL — every entity is a macro. Follow the house style:
 - **Per-attachment `transmission`** describes how *that* actuator/sensor maps
   joint-space to its hardware (`reversed?`, `offset`, gearing). It belongs on
   the attachment, not the joint, because several devices can share one joint.
+  Only joint-attached sensors may have one; a `transmission` on a robot-level
+  or link-level sensor fails the compile.
 
 ## Units
 
