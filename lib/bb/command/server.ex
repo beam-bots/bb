@@ -38,6 +38,7 @@ defmodule BB.Command.Server do
     :execution_id,
     :runtime_pid,
     :arming,
+    :disarm?,
     :timeout_ref,
     :resolved_opts,
     :raw_opts,
@@ -53,6 +54,7 @@ defmodule BB.Command.Server do
           execution_id: reference(),
           runtime_pid: pid(),
           arming: SafetyController.arming(),
+          disarm?: boolean(),
           timeout_ref: reference() | nil,
           resolved_opts: keyword(),
           raw_opts: keyword(),
@@ -90,8 +92,11 @@ defmodule BB.Command.Server do
 
   # The command's own `init/1` can block, and the robot can be disarmed and
   # re-armed meanwhile. The transition waits in the mailbox behind this
-  # continue, so the arming is compared again before the command runs.
+  # continue, so the arming is compared again before the command runs. A
+  # disarm command's was compared as its `init/1` returned instead.
   @impl GenServer
+  def handle_continue(:execute, %{disarm?: true} = state), do: execute(state)
+
   def handle_continue(:execute, %{arming: arming} = state) do
     case SafetyController.arming(state.context.robot_module) do
       ^arming -> execute(state)
@@ -237,17 +242,17 @@ defmodule BB.Command.Server do
     # Report completion to Runtime
     GenServer.cast(state.runtime_pid, {:command_complete, state.execution_id, result})
 
-    # Call user terminate
-    try do
-      state.callback_module.terminate(reason, state.user_state)
-    rescue
-      e ->
-        Logger.error(
-          "Command #{inspect(state.callback_module)} terminate/2 raised: #{Exception.message(e)}"
-        )
-    end
+    terminate_callback(reason, state)
+  end
 
+  defp terminate_callback(reason, state) do
+    state.callback_module.terminate(reason, state.user_state)
     :ok
+  rescue
+    e ->
+      Logger.error(
+        "Command #{inspect(state.callback_module)} terminate/2 raised: #{Exception.message(e)}"
+      )
   end
 
   defp execute(state) do
@@ -306,6 +311,7 @@ defmodule BB.Command.Server do
               execution_id: execution_id,
               runtime_pid: runtime_pid,
               arming: Keyword.fetch!(init_arg, :arming),
+              disarm?: Keyword.get(init_arg, :disarm?, false),
               timeout_ref: timeout_ref,
               resolved_opts: resolved_opts,
               raw_opts: raw_opts,
@@ -314,11 +320,28 @@ defmodule BB.Command.Server do
               user_state: user_state
             }
 
-            {:ok, state, {:continue, :execute}}
+            continue_to_execute(state)
 
           {:stop, reason} ->
             {:stop, reason}
         end
+    end
+  end
+
+  # A disarm request always wins, so a disarm command whose caller has been
+  # told it started must run. Its arming is compared once more as its own
+  # `init/1` returns, where a change is still a failure to start, and the
+  # runtime starts it again on the robot's new arming.
+  defp continue_to_execute(%{disarm?: false} = state), do: {:ok, state, {:continue, :execute}}
+
+  defp continue_to_execute(%{arming: arming} = state) do
+    case SafetyController.arming(state.context.robot_module) do
+      ^arming ->
+        {:ok, state, {:continue, :execute}}
+
+      _changed ->
+        terminate_callback({:shutdown, :safety_state_changed}, state)
+        {:stop, :safety_state_changed}
     end
   end
 

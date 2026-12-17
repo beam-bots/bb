@@ -214,12 +214,15 @@ defmodule BB.Safety do
   and its category's limit. A disarm requested while the disarm command is
   already running waits for that command rather than starting another. While
   it runs, the robot is in its pre-disarm state, where only commands that
-  list that state in `allowed_states` can start. If
+  list that state in `allowed_states` can start. If the robot is disarmed
+  directly, and even re-armed, before the command starts, the command starts
+  on whatever the robot is by then: re-armed, it disarms the new arming,
+  pre-disarm work and all, and left disarmed, it is treated as a disarm on a
+  disarmed robot. If
   the command still can't start, for example because the runtime has
-  stopped, or is refused before `handle_command/3` because the robot's safety
-  state changed, this function disarms the hardware directly through the
-  safety controller, skipping the command's pre-disarm work, rather than
-  leaving the robot armed.
+  stopped, this function disarms the hardware directly through the safety
+  controller, skipping the command's pre-disarm work, rather than leaving the
+  robot armed.
 
   If no `disarm`-flagged command is defined, this function falls through to
   the safety controller's direct disarm behaviour — the historical default.
@@ -268,22 +271,13 @@ defmodule BB.Safety do
 
   defp route_disarm(robot_module, command_name, opts) do
     case start_disarm_command(robot_module, command_name) do
-      {:ok, pid} -> await_disarm_command(robot_module, command_name, pid, opts)
-      {:error, reason} -> disarm_without_command(robot_module, command_name, reason, opts)
-    end
-  end
-
-  # A disarm command whose robot changed safety state while its own `init/1`
-  # ran is refused before `handle_command/3`, so it did no more than one
-  # refused before it started, and is answered the same way.
-  defp await_disarm_command(robot_module, command_name, pid, opts) do
-    case BB.Command.await(pid, disarm_await_timeout(robot_module, command_name)) do
-      {:error, :safety_state_changed = reason} ->
-        disarm_without_command(robot_module, command_name, reason, opts)
-
-      result ->
+      {:ok, pid} ->
+        result = BB.Command.await(pid, disarm_await_timeout(robot_module, command_name))
         stop_stuck_disarm_command(pid, result)
         handle_disarm_result(robot_module, command_name, result)
+
+      {:error, reason} ->
+        disarm_without_command(robot_module, command_name, reason, opts)
     end
   end
 

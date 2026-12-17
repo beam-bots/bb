@@ -405,10 +405,10 @@ command that cancels its category. If the robot is disarmed directly, or
 re-armed, while the command waits, it is refused with
 `{:error, :safety_state_changed}` rather than started.
 
-The same goes for every command, the disarm command included: the runtime
-notes the robot's safety state when a command is requested, before it tells
-any other command to stop, and a command refuses to start if there has been
-any safety transition since, even one that ends in the same state. A
+The same goes for every command but the disarm command: the runtime notes
+the robot's safety state when a command is requested, before it tells any
+other command to stop, and a command refuses to start if there has been any
+safety transition since, even one that ends in the same state. A
 disarm requested while the robot is already disarmed counts as one. So a
 command never runs under an arming it wasn't requested in, or one allowed
 while disarmed on a robot that has been armed, latched in `:error` or
@@ -416,9 +416,18 @@ force-disarmed meanwhile, however long stopping other commands, starting
 its process or its own `init/1` takes. If the change comes while its
 `init/1` runs, it has already been started, so `execute/3` returns its pid
 and `BB.Command.await/2` returns `{:error, :safety_state_changed}`;
-`handle_command/3` never runs. A disarm command refused either way through
-`BB.Safety.disarm/2` is followed by a direct disarm, as for any disarm
-command that can't start.
+`handle_command/3` never runs.
+
+A disarm request always wins, so the disarm command is never refused that
+way. If the robot is disarmed directly, and even re-armed, before it starts,
+the runtime starts it on whatever the robot is by then, however the disarm
+was requested. Re-armed, it runs normally on the new arming, pre-disarm
+state and work included, and the robot ends up disarmed. Left disarmed, it
+is treated as any disarm on a disarmed robot: running arm commands are
+fenced off, and its `allowed_states` decide whether it runs. Its arming is
+compared one last time as its own `init/1` returns, rather than before
+`handle_command/3`, so after a change during its `init/1` the runtime starts
+a fresh process for it, whose `init/1` runs again.
 
 Once a cancelled command has stopped, its `[:command, name, execution_id]`
 topic gets a final `BB.Command.Event` with status `:cancelled` and its exit

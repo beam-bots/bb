@@ -114,7 +114,7 @@ defmodule BB.Safety.Controller do
   An arm command may not be running yet: it may be waiting for the commands
   it cancels to stop. So a disarm request on a disarmed robot also gives its
   safety state a new generation, without a transition, and the runtime
-  refuses every command requested before then with
+  refuses every command requested before then, but the disarm command, with
   `{:error, :safety_state_changed}`, as it does after any transition.
 
   ## Arm Epochs

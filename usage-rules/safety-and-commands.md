@@ -71,14 +71,18 @@ short-lived processes; call the generated function to start one, then
   wait: their `terminate/2` and `result/1` may run after it has started. A
   cancelled command still running after the robot's `:cancel_timeout` (3
   seconds by default, at most 4) is killed without them.
-- Any command, the disarm command included, is refused with
+- Any command but the disarm command is refused with
   `{:error, :safety_state_changed}` if the robot's safety state changes at
   all between its request and its start - disarmed, re-armed, latched in
   `:error`, or armed and disarmed again - so it never runs under an arming
   or safety state it wasn't requested in. A change during the command's own
   `init/1` comes from `BB.Command.await/2` instead, and `handle_command/3`
-  never runs. `BB.Safety.disarm/2` disarms directly in place of a disarm
-  command refused either way.
+  never runs.
+- A disarm request always wins. A disarm command whose robot is disarmed
+  directly, and even re-armed, before it starts starts on whatever the robot
+  is by then: re-armed, it runs normally on the new arming, pre-disarm work
+  and all, and left disarmed, it is treated as a disarm on a disarmed robot.
+  It is never refused with `:safety_state_changed`.
 - A command the runtime drops - for another command's `cancel` option, or a
   disarm - publishes a final `BB.Command.Event` with status `:cancelled` on
   `[:command, name, execution_id]` once its process has gone, with the exit
