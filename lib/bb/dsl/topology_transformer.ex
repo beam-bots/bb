@@ -291,7 +291,7 @@ defmodule BB.Dsl.TopologyTransformer do
   defp validate_unit_or_nil(unit, unit_name, dsl, path),
     do: validate_unit(unit, unit_name, dsl, path)
 
-  # Skip validation for ParamRef - validated by ValidateParamRefs verifier
+  # Skip validation for ParamRef - validated by ValidateParamRefsTransformer
   defp validate_unit(%ParamRef{}, _unit_name, _dsl, _path), do: :ok
 
   defp validate_unit(unit, unit_name, dsl, path) do

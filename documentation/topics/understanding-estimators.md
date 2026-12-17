@@ -45,7 +45,7 @@ end
 - **Input**: implicit — messages supplied by the parent sensor's estimator source, using PubSub by default.
 - **Output path**: `[:sensor, link_name, ..., sensor_name, estimator_name]`.
 
-The verifier rejects `input` blocks here because they'd be meaningless.
+Declaring `input` blocks here fails the compile, because they'd be meaningless.
 
 ### Link-nested
 
@@ -66,7 +66,7 @@ end
 - **Inputs**: explicitly declared. Multi-input estimators must mark exactly one input as the driver.
 - **Output path**: `[:estimator, link_name, ..., estimator_name]`. The `:estimator` prefix distinguishes link-level estimator outputs from sensor outputs.
 
-Same DSL keyword, two entity definitions in the underlying Spark extension. Trying to declare `input` inside a sensor-nested estimator is a compile error before the verifier even runs.
+Same DSL keyword, two entity definitions in the underlying Spark extension. Trying to declare `input` inside a sensor-nested estimator is a compile error before the estimator checks even run.
 
 ## Where inputs come from
 
@@ -139,7 +139,7 @@ For sensor-nested estimators the output is in the parent sensor's frame, so the 
 
 For link-nested estimators the output is in the parent link's frame. Inputs have their own frames; the framework provides each input's static transform-to-target-frame at init time via the `BB.Estimator.Context` struct, and the estimator applies them as part of its algorithm. For co-located sensors (same parent link) those transforms are identity; for sensors on different links across a fixed joint the framework precomputes the chain.
 
-Sensors on different links across a *moving* joint (rare in v1 use cases) require dynamic transforms that depend on current joint angles. Algorithms that opt in to this case query `BB.Robot.Kinematics` at message-handling time. The framework does not pre-resolve dynamic transforms — the compile-time verifier rejects cross-sensor estimators whose inputs span moving joints unless the algorithm module declares it handles dynamic transforms.
+Sensors on different links across a *moving* joint (rare in v1 use cases) require dynamic transforms that depend on current joint angles. Algorithms that opt in to this case query `BB.Robot.Kinematics` at message-handling time. The framework does not pre-resolve dynamic transforms, and it doesn't check at compile time whether an estimator's inputs span a moving joint, so an estimator whose inputs span one has to handle that itself.
 
 ## Why the reply shape
 

@@ -1380,19 +1380,19 @@ defmodule BB.Dsl do
       __MODULE__.SupervisorTransformer,
       __MODULE__.UniquenessTransformer,
       __MODULE__.ValidateChildSpecBehavioursTransformer,
+      __MODULE__.ValidateEstimatorsTransformer,
       __MODULE__.RobotTransformer,
       __MODULE__.CommandTransformer,
       __MODULE__.ParameterTransformer,
       __MODULE__.StateTransformer,
       __MODULE__.CategoryTransformer,
-      __MODULE__.WildcardExpansionTransformer
+      __MODULE__.WildcardExpansionTransformer,
+      __MODULE__.ValidateStateRefsTransformer,
+      __MODULE__.ValidateCategoryRefsTransformer,
+      __MODULE__.ValidateParamRefsTransformer
     ],
     verifiers: [
       __MODULE__.Verifiers.ValidateChildSpecs,
-      __MODULE__.Verifiers.ValidateEstimators,
-      __MODULE__.Verifiers.ValidateParamRefs,
-      __MODULE__.Verifiers.ValidatePositionFeedback,
-      __MODULE__.Verifiers.ValidateStateRefs,
-      __MODULE__.Verifiers.ValidateCategoryRefs
+      __MODULE__.Verifiers.ValidatePositionFeedback
     ]
 end
