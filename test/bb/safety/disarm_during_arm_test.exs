@@ -139,6 +139,21 @@ defmodule BB.Safety.DisarmDuringArmTest do
       assert {:error, :disarm_requested} = Task.await(arming)
       assert BB.Safety.state(DisarmCommandRobot) == :disarmed
     end
+
+    test "stops that command arming the robot when the robot's disarm command is refused" do
+      start_robot(DisarmCommandRobot)
+
+      arming = Task.async(fn -> BB.Safety.arm(DisarmCommandRobot) end)
+      assert_receive {:arming, command}, @command_start_timeout
+
+      assert {:error, %BB.Error.State.NotAllowed{current_state: :disarmed}} =
+               DisarmCommandRobot.disarm()
+
+      send(command, :release)
+
+      assert {:error, :disarm_requested} = Task.await(arming)
+      assert BB.Safety.state(DisarmCommandRobot) == :disarmed
+    end
   end
 
   describe "a disarm requested before an arm command starts" do

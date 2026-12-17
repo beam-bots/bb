@@ -25,6 +25,7 @@ defmodule BB.Command.Server do
   alias BB.Error.State.CommandCrashed
   alias BB.Parameter.Changed, as: ParameterChanged
   alias BB.PubSub
+  alias BB.Safety.Controller, as: SafetyController
   alias BB.Server.ParamResolution
   alias BB.StateMachine.Transition
 
@@ -36,10 +37,13 @@ defmodule BB.Command.Server do
     :goal,
     :execution_id,
     :runtime_pid,
+    :arming,
+    :disarm?,
     :timeout_ref,
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :awaiting,
     :user_state
   ]
@@ -50,10 +54,13 @@ defmodule BB.Command.Server do
           goal: BB.Command.goal(),
           execution_id: reference(),
           runtime_pid: pid(),
+          arming: SafetyController.arming(),
+          disarm?: boolean(),
           timeout_ref: reference() | nil,
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           awaiting: [GenServer.from()],
           user_state: term()
         }
@@ -70,78 +77,32 @@ defmodule BB.Command.Server do
 
   @impl GenServer
   def init(init_arg) do
-    callback_module = Keyword.fetch!(init_arg, :callback_module)
     context = Keyword.fetch!(init_arg, :context)
-    goal = Keyword.fetch!(init_arg, :goal)
-    execution_id = Keyword.fetch!(init_arg, :execution_id)
-    runtime_pid = Keyword.fetch!(init_arg, :runtime_pid)
-    raw_opts = Keyword.get(init_arg, :options, [])
-    timeout = Keyword.get(init_arg, :timeout)
+    arming = Keyword.fetch!(init_arg, :arming)
 
-    # Subscribe to safety state changes
+    # Subscribed before the arming the runtime admitted this command under is
+    # compared, so a safety transition the runtime didn't see is caught either
+    # here, before the command's own `init/1`, or as a message once the command
+    # runs.
     PubSub.subscribe(context.robot_module, [:state_machine])
 
-    # Resolve ParamRefs and subscribe to changes (use robot_state from context to avoid deadlock)
-    {param_subscriptions, resolved_opts} =
-      ParamResolution.resolve_and_subscribe(raw_opts, context.robot_state)
-
-    # Start timeout timer if specified
-    timeout_ref =
-      if timeout && timeout != :infinity do
-        Process.send_after(self(), :command_timeout, timeout)
-      end
-
-    case OptionsSchema.validate(callback_module, resolved_opts, []) do
-      {:error, error} ->
-        {:stop, error}
-
-      {:ok, resolved_opts} ->
-        user_opts =
-          Keyword.merge(resolved_opts,
-            bb: %{robot: context.robot_module},
-            goal: goal,
-            context: context
-          )
-
-        case wrap_callback(nil, callback_module, :init, [user_opts]) do
-          {:ok, user_state} ->
-            state = %__MODULE__{
-              callback_module: callback_module,
-              context: context,
-              goal: goal,
-              execution_id: execution_id,
-              runtime_pid: runtime_pid,
-              timeout_ref: timeout_ref,
-              resolved_opts: resolved_opts,
-              raw_opts: raw_opts,
-              param_subscriptions: param_subscriptions,
-              awaiting: [],
-              user_state: user_state
-            }
-
-            {:ok, state, {:continue, :execute}}
-
-          {:stop, reason} ->
-            {:stop, reason}
-        end
+    case SafetyController.arming(context.robot_module) do
+      ^arming -> init_subscribed(init_arg, context)
+      _changed -> {:stop, :safety_state_changed}
     end
   end
 
+  # The command's own `init/1` can block, and the robot can be disarmed and
+  # re-armed meanwhile. The transition waits in the mailbox behind this
+  # continue, so the arming is compared again before the command runs. A
+  # disarm command's was compared as its `init/1` returned instead.
   @impl GenServer
-  def handle_continue(:execute, state) do
-    case wrap_callback(state, state.callback_module, :handle_command, [
-           state.goal,
-           state.context,
-           state.user_state
-         ]) do
-      {:noreply, user_state} ->
-        {:noreply, %{state | user_state: user_state}}
+  def handle_continue(:execute, %{disarm?: true} = state), do: execute(state)
 
-      {:noreply, user_state, action} ->
-        {:noreply, %{state | user_state: user_state}, action}
-
-      {:stop, reason, user_state} ->
-        {:stop, reason, %{state | user_state: user_state}}
+  def handle_continue(:execute, %{arming: arming} = state) do
+    case SafetyController.arming(state.context.robot_module) do
+      ^arming -> execute(state)
+      _changed -> {:stop, {:shutdown, :safety_state_changed}, state}
     end
   end
 
@@ -222,14 +183,16 @@ defmodule BB.Command.Server do
     end
   end
 
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
     case ParamResolution.handle_change(
            param_path,
            state.param_subscriptions,
-           state.raw_opts,
+           state.param_values,
            state.context.robot_state
          ) do
-      {:changed, new_resolved} ->
+      {:changed, param_values} ->
+        new_resolved = ParamResolution.substitute(state.raw_opts, param_values)
+
         with {:ok, new_resolved} <-
                OptionsSchema.validate(state.callback_module, new_resolved, []),
              {:ok, new_user_state} <-
@@ -237,10 +200,28 @@ defmodule BB.Command.Server do
                  new_resolved,
                  state.user_state
                ]) do
-          {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
+          {:noreply,
+           %{
+             state
+             | resolved_opts: new_resolved,
+               param_values: param_values,
+               user_state: new_user_state
+           }}
         else
-          {:stop, reason} -> {:stop, reason, state}
-          {:error, error} -> {:stop, error, state}
+          {:stop, reason} ->
+            {:stop, reason, state}
+
+          {:error, reason} ->
+            ParamResolution.reject(
+              state.context.robot_state,
+              state.callback_module,
+              changed,
+              state.param_values,
+              param_values,
+              reason
+            )
+
+            {:noreply, state}
         end
 
       :ignored ->
@@ -283,18 +264,98 @@ defmodule BB.Command.Server do
     # Report completion to Runtime
     GenServer.cast(state.runtime_pid, {:command_complete, state.execution_id, result})
 
-    # Call user terminate
-    try do
-      state.callback_module.terminate(reason, state.user_state)
-    rescue
-      e ->
-        Logger.error(
-          "Command #{inspect(state.callback_module)} terminate/2 raised: #{Exception.message(e)}"
-        )
-    end
-
-    :ok
+    terminate_callback(reason, state)
   end
+
+  defp terminate_callback(reason, state) do
+    state.callback_module.terminate(reason, state.user_state)
+    :ok
+  rescue
+    e ->
+      Logger.error(
+        "Command #{inspect(state.callback_module)} terminate/2 raised: #{Exception.message(e)}"
+      )
+  end
+
+  defp execute(state) do
+    case wrap_callback(state, state.callback_module, :handle_command, [
+           state.goal,
+           state.context,
+           state.user_state
+         ]) do
+      {:noreply, user_state} ->
+        {:noreply, %{state | user_state: user_state}}
+
+      {:noreply, user_state, action} ->
+        {:noreply, %{state | user_state: user_state}, action}
+
+      {:stop, reason, user_state} ->
+        {:stop, reason, %{state | user_state: user_state}}
+    end
+  end
+
+  defp init_subscribed(init_arg, context) do
+    callback_module = Keyword.fetch!(init_arg, :callback_module)
+    goal = Keyword.fetch!(init_arg, :goal)
+    execution_id = Keyword.fetch!(init_arg, :execution_id)
+    runtime_pid = Keyword.fetch!(init_arg, :runtime_pid)
+    raw_opts = Keyword.get(init_arg, :options, [])
+    timeout = Keyword.get(init_arg, :timeout)
+
+    # Resolve ParamRefs and subscribe to changes (use robot_state from context to avoid deadlock)
+    {param_subscriptions, resolved_opts} =
+      ParamResolution.resolve_and_subscribe(raw_opts, context.robot_state)
+
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
+    # Start timeout timer if specified
+    timeout_ref =
+      if timeout && timeout != :infinity do
+        Process.send_after(self(), :command_timeout, timeout)
+      end
+
+    base = %__MODULE__{
+      callback_module: callback_module,
+      context: context,
+      goal: goal,
+      execution_id: execution_id,
+      runtime_pid: runtime_pid,
+      arming: Keyword.fetch!(init_arg, :arming),
+      disarm?: Keyword.get(init_arg, :disarm?, false),
+      timeout_ref: timeout_ref,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      awaiting: []
+    }
+
+    ParamResolution.init_with_fallback(
+      context.robot_state,
+      callback_module,
+      param_subscriptions,
+      param_values,
+      &start(base, &1)
+    )
+  end
+
+  # A disarm request always wins, so a disarm command whose caller has been
+  # told it started must run. Its arming is compared once more as its own
+  # `init/1` returns, where a change is still a failure to start, and the
+  # runtime starts it again on the robot's new arming.
+  defp continue_to_execute(%{disarm?: false} = state), do: {:ok, state, {:continue, :execute}}
+
+  defp continue_to_execute(%{arming: arming} = state) do
+    case SafetyController.arming(state.context.robot_module) do
+      ^arming ->
+        {:ok, state, {:continue, :execute}}
+
+      _changed ->
+        terminate_callback({:shutdown, :safety_state_changed}, state)
+        {:stop, :safety_state_changed}
+    end
+  end
+
+  defp extract_result({:shutdown, :safety_state_changed}, _state),
+    do: {:error, :safety_state_changed}
 
   # A callback that raised never got to record a result, so `result/1` would
   # describe a command that hadn't finished rather than the crash.
@@ -354,5 +415,36 @@ defmodule BB.Command.Server do
 
       # Re-raise to trigger normal GenServer crash handling
       reraise exception, stacktrace
+  end
+
+  defp start(base, param_values) do
+    resolved_opts = ParamResolution.substitute(base.raw_opts, param_values)
+
+    with {:ok, resolved_opts} <- OptionsSchema.validate(base.callback_module, resolved_opts, []) do
+      user_opts =
+        Keyword.merge(resolved_opts,
+          bb: %{robot: base.context.robot_module},
+          goal: base.goal,
+          context: base.context
+        )
+
+      case wrap_callback(nil, base.callback_module, :init, [user_opts]) do
+        {:ok, user_state} ->
+          state = %{
+            base
+            | resolved_opts: resolved_opts,
+              param_values: param_values,
+              user_state: user_state
+          }
+
+          continue_to_execute(state)
+
+        {:error, reason} ->
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+      end
+    end
   end
 end

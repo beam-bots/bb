@@ -43,6 +43,10 @@ short-lived processes; call the generated function to start one, then
   checks. Poking safety directly bypasses them.
 - `allowed_states` gates when a command may run. A command invoked from a
   disallowed state fails with a `BB.Error.State` error rather than executing.
+- An undeclared state in `allowed_states`, `initial_state` or a `SetState`
+  target, and an undeclared `category` or `cancel` category, are compile
+  errors. So is an `initial_state` or `SetState` target of the pre-disarm
+  state, and a `SetState` handler without exactly one `to:` target.
 - The disarm command is the exception. While the robot is armed it always
   runs: it cancels every running command, in every category, and ignores its
   `allowed_states` and its category's limit. If it can't start at all,
@@ -54,18 +58,40 @@ short-lived processes; call the generated function to start one, then
   custom disarm command runs pre-disarm work, such as a `park` command: allow
   `park` in that state. The disarm command takes a slot in its own category,
   so while that category allows one command at a time (the default), put
-  `park` in another. `:*` doesn't include the pre-disarm state, and
+  `park` in another. A command started in the pre-disarm state waits until
+  every command the disarm cancelled has stopped, so do pre-disarm motion
+  through such a command rather than driving actuators from the disarm
+  handler itself, which nothing holds back. `:*` doesn't include the
+  pre-disarm state, and
   no command can move the robot into or out of it. A disarm command that ends
   with the robot still armed - cancelled, killed, or claiming success -
   latches the robot in `:error`.
 - A command with `cancel` starts once the commands it cancels have stopped,
-  so their `terminate/2` can't land after its first actuator commands. It is
-  refused with `{:error, :safety_state_changed}` if the robot is disarmed or
-  re-armed while they stop. A disarm doesn't wait: their `terminate/2` and
-  `result/1` may run after it has started. A cancelled command still running after the robot's
-  `:cancel_timeout` (3 seconds by default) is killed without them. Don't call
-  the runtime from a command's `terminate/2` or `result/1`: while a `cancel`
-  is stopping it, the runtime can't answer.
+  so their `terminate/2` can't land after its first actuator commands. Its
+  caller waits meanwhile, but the runtime doesn't. It is refused with
+  `{:error, :safety_state_changed}` if the robot is disarmed or re-armed
+  while they stop, and with `BB.Error.State.Preempted` if a disarm, or
+  another command cancelling its category, arrives first. A disarm doesn't
+  wait: their `terminate/2` and `result/1` may run after it has started. A
+  cancelled command still running after the robot's `:cancel_timeout` (3
+  seconds by default, at most 4) is killed without them.
+- Any command but the disarm command is refused with
+  `{:error, :safety_state_changed}` if the robot's safety state changes at
+  all between its request and its start - disarmed, re-armed, latched in
+  `:error`, or armed and disarmed again - so it never runs under an arming
+  or safety state it wasn't requested in. A change during the command's own
+  `init/1` comes from `BB.Command.await/2` instead, and `handle_command/3`
+  never runs.
+- A disarm request always wins. A disarm command whose robot is disarmed
+  directly, and even re-armed, before it starts starts on whatever the robot
+  is by then: re-armed, it runs normally on the new arming, pre-disarm work
+  and all, and left disarmed, it is treated as a disarm on a disarmed robot.
+  It is never refused with `:safety_state_changed`.
+- A command the runtime drops - for another command's `cancel` option, or a
+  disarm - publishes a final `BB.Command.Event` with status `:cancelled` on
+  `[:command, name, execution_id]` once its process has gone, with the exit
+  reason in `data.reason`. Every other command ends with `:succeeded` or
+  `:failed`, including one stopped with `BB.Command.cancel/1,2`.
 
 ## Writing a command
 

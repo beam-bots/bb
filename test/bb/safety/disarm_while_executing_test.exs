@@ -86,6 +86,29 @@ defmodule BB.Safety.DisarmWhileExecutingTest.Blocks do
   def result(_state), do: {:ok, :done}
 end
 
+defmodule BB.Safety.DisarmWhileExecutingTest.HoldsOnStop do
+  @moduledoc """
+  Stands in for a motion command that sends its actuator a final command as
+  it stops, which it finishes doing only once the test lets it.
+  """
+  use BB.Command
+
+  @impl BB.Command
+  def handle_command(goal, _context, state), do: {:noreply, Map.put(state, :notify, goal.notify)}
+
+  @impl BB.Command
+  def result(_state), do: {:ok, :stopped}
+
+  @impl BB.Command
+  def terminate(_reason, state) do
+    send(state.notify, {:stopping, self()})
+
+    receive do
+      :finish -> :ok
+    end
+  end
+end
+
 defmodule BB.Safety.DisarmWhileExecutingTest.GatedDisarm do
   @moduledoc """
   Pre-disarm work that waits to be released before the hardware is disarmed.
@@ -114,6 +137,57 @@ defmodule BB.Safety.DisarmWhileExecutingTest.GatedDisarm do
         end
     end
   end
+
+  @impl BB.Command
+  def result(state), do: Disarm.result(state)
+end
+
+defmodule BB.Safety.DisarmWhileExecutingTest.GatedInitDisarm do
+  @moduledoc """
+  A disarm command whose `init/1` waits on something, such as hardware, which
+  it does until the test lets it go on.
+  """
+  use BB.Command
+
+  alias BB.Command.Disarm
+
+  @impl BB.Command
+  def init(opts) do
+    test_pid = :persistent_term.get({__MODULE__, opts[:bb].robot})
+    send(test_pid, {:in_init, self()})
+
+    receive do
+      :go -> super(opts)
+    end
+  end
+
+  @impl BB.Command
+  def handle_command(goal, context, state), do: Disarm.handle_command(goal, context, state)
+
+  @impl BB.Command
+  def result(state), do: Disarm.result(state)
+end
+
+defmodule BB.Safety.DisarmWhileExecutingTest.DisarmsInInit do
+  @moduledoc """
+  A disarm command that disarms from its `init/1`, changing the safety state
+  on every start.
+  """
+  use BB.Command
+
+  alias BB.Command.Disarm
+  alias BB.Safety.Controller
+
+  @impl BB.Command
+  def init(opts) do
+    robot = opts[:bb].robot
+    send(:persistent_term.get({__MODULE__, robot}), :in_init)
+    Controller.disarm(robot, [])
+    super(opts)
+  end
+
+  @impl BB.Command
+  def handle_command(goal, context, state), do: Disarm.handle_command(goal, context, state)
 
   @impl BB.Command
   def result(state), do: Disarm.result(state)
@@ -275,6 +349,8 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
   import ExUnit.CaptureLog
 
+  alias BB.Command.Event
+  alias BB.Message
   alias BB.Robot.Runtime
   alias BB.Robot.State, as: RobotState
   alias BB.Safety.Controller
@@ -289,7 +365,14 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     use BB
     import BB.Unit
 
-    alias BB.Safety.DisarmWhileExecutingTest.{Blocks, CallsRuntime, IgnoresDisarm, Records, Waits}
+    alias BB.Safety.DisarmWhileExecutingTest.{
+      Blocks,
+      CallsRuntime,
+      HoldsOnStop,
+      IgnoresDisarm,
+      Records,
+      Waits
+    }
 
     states do
       state :recording
@@ -336,6 +419,11 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
       command :blocks do
         handler Blocks
+        category :background
+      end
+
+      command :holds do
+        handler HoldsOnStop
         category :background
       end
     end
@@ -415,10 +503,11 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     use BB
     import BB.Unit
 
-    alias BB.Safety.DisarmWhileExecutingTest.{GatedDisarm, Leaves, Waits}
+    alias BB.Safety.DisarmWhileExecutingTest.{GatedDisarm, HoldsOnStop, Leaves, Parks, Waits}
 
     commands do
       category :background
+      category :motion
 
       command :arm do
         handler BB.Command.Arm
@@ -445,6 +534,17 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         handler Leaves
         category :background
         allowed_states [:preparing_to_disarm]
+      end
+
+      command :drive do
+        handler HoldsOnStop
+        category :motion
+      end
+
+      command :park do
+        handler Parks
+        category :motion
+        allowed_states [:idle, :preparing_to_disarm]
       end
     end
 
@@ -491,6 +591,79 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         handler HangsWhenTold
         disarm true
         timeout 1
+      end
+    end
+
+    topology do
+      link :base do
+        joint :j1 do
+          type :revolute
+          actuator :servo, BB.Test.MockActuator
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(100 degree_per_second))
+          end
+
+          link :child
+        end
+      end
+    end
+  end
+
+  defmodule GatedInitRobot do
+    @moduledoc false
+    use BB
+    import BB.Unit
+
+    alias BB.Safety.DisarmWhileExecutingTest.GatedInitDisarm
+
+    commands do
+      command :arm do
+        handler BB.Command.Arm
+        allowed_states [:disarmed]
+      end
+
+      command :disarm do
+        handler GatedInitDisarm
+        disarm true
+      end
+    end
+
+    topology do
+      link :base do
+        joint :j1 do
+          type :revolute
+          actuator :servo, BB.Test.MockActuator
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(100 degree_per_second))
+          end
+
+          link :child
+        end
+      end
+    end
+  end
+
+  defmodule DisarmsInInitRobot do
+    @moduledoc false
+    use BB
+    import BB.Unit
+
+    alias BB.Safety.DisarmWhileExecutingTest.DisarmsInInit
+
+    commands do
+      command :arm do
+        handler BB.Command.Arm
+        allowed_states [:disarmed]
+      end
+
+      command :disarm do
+        handler DisarmsInInit
+        allowed_states [:idle, :disarmed]
+        disarm true
       end
     end
 
@@ -706,14 +879,6 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert Runtime.operational_state(Robot) == :disarmed
       refute_received {:DOWN, ^runtime, :process, _, _}
     end
-  end
-
-  describe "BB.Safety.disarm/1, with cancelled commands never killed" do
-    setup do
-      start_supervised!({Robot, cancel_timeout: :infinity})
-      :ok = BB.Safety.arm(Robot)
-      :ok
-    end
 
     test "isn't held up by a command blocked in a callback" do
       command = start_command(Robot.blocks())
@@ -721,10 +886,36 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert_disarms_through_command(Robot)
       assert BB.Safety.state(Robot) == :disarmed
       assert :ok = BB.Safety.arm(Robot)
-      assert Process.alive?(command)
 
       send(command, :release)
       assert_receive {:DOWN, _, :process, ^command, _}
+    end
+
+    test "publishes :cancelled for a command it cancels once that command has stopped" do
+      BB.subscribe(Robot, [:command, :holds])
+      holds = start_command(Robot.holds(notify: self()))
+
+      assert_receive {:bb, [:command, :holds, execution_id],
+                      %Message{payload: %Event{status: :started}}}
+
+      assert_disarms_through_command(Robot)
+      assert_receive {:stopping, ^holds}
+      Runtime.category_availability(Robot)
+
+      refute_received {:bb, [:command, :holds, ^execution_id],
+                       %Message{payload: %Event{status: :cancelled}}}
+
+      send(holds, :finish)
+
+      assert_receive {:bb, [:command, :holds, ^execution_id],
+                      %Message{
+                        payload: %Event{
+                          status: :cancelled,
+                          data: %{reason: {:shutdown, :disarmed}}
+                        }
+                      }}
+
+      refute_received {:bb, [:command, :holds, ^execution_id], _message}
     end
   end
 
@@ -735,11 +926,15 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       :ok
     end
 
-    test "kills a cancelled command blocked in a callback" do
+    test "kills a cancelled command blocked in a callback, and publishes :cancelled for it" do
+      BB.subscribe(Robot, [:command, :blocks])
       command = start_command(Robot.blocks())
 
       assert_disarms_through_command(Robot)
       assert_receive {:DOWN, _, :process, ^command, :killed}, @disarm_timeout
+
+      assert_receive {:bb, [:command, :blocks, _execution_id],
+                      %Message{payload: %Event{status: :cancelled, data: %{reason: :killed}}}}
     end
   end
 
@@ -785,6 +980,8 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     end
 
     test "is given up on, killed, and the robot latched in :error with its hardware disarmed" do
+      BB.subscribe(HangingRobot, [:command, :disarm])
+
       capture_log(fn ->
         assert {:error, {:disarm_command_failed, {:command_failed, :timeout}}} =
                  BB.Safety.disarm(HangingRobot)
@@ -793,9 +990,14 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       assert_receive {:hardware_disarmed, _}
       assert BB.Safety.state(HangingRobot) == :error
 
-      assert_received {:disarm_hanging, command}
-      ref = Process.monitor(command)
-      assert_receive {:DOWN, ^ref, :process, ^command, _}
+      assert_received {:disarm_hanging, _command}
+
+      # The runtime frees the command's slot once it has seen the command go,
+      # which can be after this process has seen it go.
+      assert_receive {:bb, [:command, :disarm, _execution_id],
+                      %Message{
+                        payload: %Event{status: :failed, data: %{reason: {:crashed, :killed}}}
+                      }}
 
       assert :ok = BB.Safety.force_disarm(HangingRobot)
       assert :ok = BB.Safety.arm(HangingRobot)
@@ -905,6 +1107,59 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         assert_disarms_through_command(ParkingRobot)
         assert BB.Safety.state(ParkingRobot) == :disarmed
       end
+    end
+  end
+
+  describe "pre-disarm work while a command the disarm cancelled is still stopping" do
+    setup do
+      :persistent_term.put({BB.Safety.DisarmWhileExecutingTest.GatedDisarm, GatedRobot}, self())
+      start_supervised!(GatedRobot)
+      :ok = BB.Safety.arm(GatedRobot)
+      drive = start_command(GatedRobot.drive(notify: self()))
+      disarming = Task.async(fn -> BB.Safety.disarm(GatedRobot) end)
+      assert_receive {:disarm_waiting, disarm}
+      assert_receive {:stopping, ^drive}
+      %{disarm: disarm, disarming: disarming, drive: drive}
+    end
+
+    test "starts only once that command has stopped", context do
+      BB.subscribe(GatedRobot, [:command, :park])
+      parking = execute_admitted(GatedRobot, :park)
+      refute_received {:bb, [:command, :park, _execution_id], %Message{}}
+
+      send(context.drive, :finish)
+      assert {:ok, park} = Task.await(parking)
+
+      assert_receive {:bb, [:command, :park, _execution_id],
+                      %Message{payload: %Event{status: :started}}}
+
+      assert {:ok, :parked} = BB.Command.await(park)
+      send(context.disarm, :release)
+      assert :ok = Task.await(context.disarming)
+      assert BB.Safety.state(GatedRobot) == :disarmed
+    end
+
+    test "doesn't hold up the disarm command itself", context do
+      assert BB.Safety.state(GatedRobot) == :armed
+      send(context.disarm, :release)
+      assert :ok = Task.await(context.disarming)
+      assert BB.Safety.state(GatedRobot) == :disarmed
+
+      drive = context.drive
+      send(drive, :finish)
+      assert_receive {:DOWN, _, :process, ^drive, _reason}
+    end
+
+    test "is refused if the robot is disarmed directly while it waits", context do
+      parking = execute_admitted(GatedRobot, :park)
+
+      :ok = Controller.disarm(GatedRobot, [])
+      send(context.drive, :finish)
+
+      assert {:error, :safety_state_changed} = Task.await(parking)
+      send(context.disarm, :release)
+      Task.await(context.disarming)
+      assert BB.Safety.state(GatedRobot) == :disarmed
     end
   end
 
@@ -1143,9 +1398,10 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       [{first, _}] =
         Registry.lookup(BB.Process.registry_name(GatedRobot), {BB.Controller.Action, :disarm})
 
+      # A task listed here can have gone by the time it is monitored.
       for task <- Task.Supervisor.children(supervisor) -- [first] do
         ref = Process.monitor(task)
-        assert_receive {:DOWN, ^ref, :process, ^task, :normal}
+        assert_receive {:DOWN, ^ref, :process, ^task, reason} when reason in [:normal, :noproc]
       end
 
       assert Task.Supervisor.children(supervisor) == [first]
@@ -1259,8 +1515,184 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
     end
   end
 
+  describe "a disarm command whose init/1 changes the safety state" do
+    setup do
+      :persistent_term.put(
+        {BB.Safety.DisarmWhileExecutingTest.DisarmsInInit, DisarmsInInitRobot},
+        self()
+      )
+
+      start_supervised!(DisarmsInInitRobot)
+      :ok
+    end
+
+    test "is refused after five starts rather than restarted forever" do
+      assert {:error, :safety_state_changed} = DisarmsInInitRobot.disarm()
+
+      for _start <- 1..5, do: assert_received(:in_init)
+      refute_received :in_init
+      assert BB.Safety.state(DisarmsInInitRobot) == :disarmed
+    end
+
+    test "leaves an armed robot disarmed, and the runtime answering" do
+      :ok = BB.Safety.arm(DisarmsInInitRobot)
+
+      assert {:error, :already_disarmed} = BB.Safety.disarm(DisarmsInInitRobot)
+
+      assert BB.Safety.state(DisarmsInInitRobot) == :disarmed
+      assert Runtime.operational_state(DisarmsInInitRobot) == :idle
+    end
+  end
+
+  describe "a disarm whose robot is disarmed directly while it tells running commands to stop" do
+    setup do
+      :persistent_term.put({BB.Safety.DisarmWhileExecutingTest.GatedDisarm, GatedRobot}, self())
+      start_supervised!(GatedRobot)
+      :ok = BB.Safety.arm(GatedRobot)
+      %{drive: start_command(GatedRobot.drive(notify: self()))}
+    end
+
+    test "and re-armed runs its command on the new arming through BB.Safety.disarm/2, pre-disarm work and all",
+         %{drive: drive} do
+      disarming =
+        while_dropping_commands(GatedRobot, fn -> BB.Safety.disarm(GatedRobot) end, fn ->
+          :ok = Controller.disarm(GatedRobot, [])
+          :ok = Controller.arm(GatedRobot)
+        end)
+
+      disarm = assert_pre_disarm_work_runs(drive)
+      send(disarm, :release)
+
+      assert :ok = Task.await(disarming)
+      assert BB.Safety.state(GatedRobot) == :disarmed
+    end
+
+    test "and re-armed runs its command on the new arming through the generated function, pre-disarm work and all",
+         %{drive: drive} do
+      disarming =
+        while_dropping_commands(GatedRobot, fn -> GatedRobot.disarm() end, fn ->
+          :ok = Controller.disarm(GatedRobot, [])
+          :ok = Controller.arm(GatedRobot)
+        end)
+
+      disarm = assert_pre_disarm_work_runs(drive)
+      assert {:ok, ^disarm} = Task.await(disarming)
+      send(disarm, :release)
+
+      assert {:ok, :disarmed, next_state: :disarmed} = BB.Command.await(disarm)
+      assert BB.Safety.state(GatedRobot) == :disarmed
+    end
+
+    test "runs its command as on a disarmed robot", %{drive: drive} do
+      disarming =
+        while_dropping_commands(GatedRobot, fn -> GatedRobot.disarm() end, fn ->
+          :ok = Controller.disarm(GatedRobot, [])
+        end)
+
+      assert_receive {:disarm_waiting, disarm}
+      assert {:ok, ^disarm} = Task.await(disarming)
+      refute Runtime.operational_state(GatedRobot) == :preparing_to_disarm
+      send(drive, :finish)
+      send(disarm, :release)
+
+      assert {:error, :already_disarmed} = BB.Command.await(disarm)
+      assert BB.Safety.state(GatedRobot) == :disarmed
+    end
+  end
+
+  describe "a disarm whose robot's safety state changes while its command's init/1 runs" do
+    setup do
+      :persistent_term.put(
+        {BB.Safety.DisarmWhileExecutingTest.GatedInitDisarm, GatedInitRobot},
+        self()
+      )
+
+      start_supervised!(GatedInitRobot)
+      :ok = BB.Safety.arm(GatedInitRobot)
+      :ok
+    end
+
+    test "starts its command again on the new arming if the robot was re-armed meanwhile" do
+      disarming = Task.async(fn -> BB.Safety.disarm(GatedInitRobot) end)
+      assert_receive {:in_init, refused}
+
+      :ok = Controller.disarm(GatedInitRobot, [])
+      :ok = Controller.arm(GatedInitRobot)
+
+      log =
+        capture_log(fn ->
+          send(refused, :go)
+          assert_receive {:in_init, disarm}
+          refute disarm == refused
+          send(disarm, :go)
+          assert :ok = Task.await(disarming)
+        end)
+
+      refute log =~ "could not start"
+      refute log =~ "failed"
+      assert BB.Safety.state(GatedInitRobot) == :disarmed
+    end
+
+    test "is answered as a direct disarm would be if the robot was disarmed meanwhile" do
+      disarming = Task.async(fn -> BB.Safety.disarm(GatedInitRobot) end)
+      assert_receive {:in_init, disarm}
+
+      :ok = Controller.disarm(GatedInitRobot, [])
+      send(disarm, :go)
+
+      assert {:error, :already_disarmed} = Task.await(disarming)
+      assert BB.Safety.state(GatedInitRobot) == :disarmed
+    end
+  end
+
   defp register_reporter(robot) do
     :ok = BB.Safety.register(Reports, robot: robot, path: [:reporter], opts: [test_pid: self()])
+  end
+
+  # Runs the command from a task, and returns once the runtime has taken the
+  # request in.
+  defp execute_admitted(robot, command) do
+    runtime = BB.Process.whereis(robot, Runtime)
+    :erlang.trace(runtime, true, [:receive])
+    task = Task.async(fn -> Runtime.execute(robot, command, %{}) end)
+    task_pid = task.pid
+
+    assert_receive {:trace, ^runtime, :receive,
+                    {:"$gen_call", {^task_pid, _tag}, {:execute, ^command, _goal, _execution_id}}}
+
+    :erlang.trace(runtime, false, [:receive])
+    Runtime.category_availability(robot)
+    task
+  end
+
+  # Runs the request from a task, holding the task supervisor suspended until
+  # the runtime has asked it to stop a running command and `meanwhile` has run.
+  defp while_dropping_commands(robot, request, meanwhile) do
+    runtime = BB.Process.whereis(robot, Runtime)
+    task_supervisor = BB.Process.whereis(robot, BB.TaskSupervisor)
+
+    :erlang.trace(task_supervisor, true, [:receive])
+    :sys.suspend(task_supervisor)
+    task = Task.async(request)
+    assert_receive {:trace, ^task_supervisor, :receive, {:"$gen_call", {^runtime, _}, _}}
+    :erlang.trace(task_supervisor, false, [:receive])
+
+    meanwhile.()
+    :sys.resume(task_supervisor)
+    task
+  end
+
+  defp assert_pre_disarm_work_runs(drive) do
+    assert_receive {:disarm_waiting, disarm}
+    assert Runtime.operational_state(GatedRobot) == :preparing_to_disarm
+
+    parking = execute_admitted(GatedRobot, :park)
+    assert_receive {:stopping, ^drive}
+    send(drive, :finish)
+
+    assert {:ok, park} = Task.await(parking)
+    assert {:ok, :parked} = BB.Command.await(park)
+    disarm
   end
 
   defp assert_disarms_through_command(robot) do

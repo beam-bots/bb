@@ -28,6 +28,8 @@ Each `param` needs a `type` (`:float`, `:integer`, `:boolean`, `:string`,
 either bound can be given on its own. Bounds on a `{:unit, _}` parameter are
 units themselves (`min: ~u(0 meter)`); bounds on a non-numeric type, a `min`
 above its `max`, or a `default` outside its own bounds are compile errors.
+So is a topology `param([...])` that names a parameter which doesn't exist,
+or a non-unit parameter where the field needs a unit.
 
 ## Reading and writing at runtime
 
@@ -59,6 +61,28 @@ A change is more than a stored value — it propagates two ways:
 
   # in MyController:
   def handle_options(new_opts, state), do: {:ok, reconfigure(state, new_opts)}
+  ```
+
+- **A component can refuse a value it can't use.** `handle_options/2` returns
+  `{:error, reason}` - before touching the hardware - and the component keeps
+  running on the options it had. A value failing the component's
+  `options_schema/0` is refused the same way. The runtime publishes
+  `BB.Parameter.Rejected` on `[:param_rejected | path]` and puts the parameter
+  back to the value the component kept; `set/3` has already returned `:ok` by
+  then. `init/1` can refuse the values it starts with too, on any start
+  including a restart while armed, and starts again on the parameters'
+  declared defaults. That changes the parameter for every component taking
+  it, so give a parameter that limits the hardware a conservative default.
+  Parameters the topology reads (joint limits, origins, transmissions) are reported but never put
+  back, whichever component refused them. Never refuse a change that makes the hardware safer (a
+  lower limit) - stop with `{:stop, reason}` instead.
+
+  ```elixir
+  def handle_options(new_opts, state) do
+    if supported_width?(new_opts[:width]),
+      do: {:ok, reconfigure(state, new_opts)},
+      else: {:error, :unsupported_width}
+  end
   ```
 
 - **Every change is published on `[:param | path]`.** Any process can

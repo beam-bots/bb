@@ -10,6 +10,9 @@ defmodule BB.Dsl.ParameterTransformer do
   - `__bb_parameter_schema__/0` - Returns the Spark.Options schema for validation
   - `__bb_default_parameters__/0` - Returns default values as `{path, value}` tuples
 
+  It also persists the schema as `:bb_parameter_schema`, so transformers that
+  run after it can read it without the module having been compiled.
+
   At runtime, these are used by `BB.Robot.Runtime` to register parameters with
   proper validation schemas.
 
@@ -40,6 +43,8 @@ defmodule BB.Dsl.ParameterTransformer do
 
     with {:ok, schema_opts, defaults} <-
            dsl |> Transformer.get_entities([:parameters]) |> collect_parameters([], module) do
+      dsl = Transformer.persist(dsl, :bb_parameter_schema, schema_opts)
+
       if Enum.empty?(schema_opts) do
         inject_empty_functions(dsl)
       else

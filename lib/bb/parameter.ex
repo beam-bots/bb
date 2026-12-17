@@ -72,6 +72,84 @@ defmodule BB.Parameter do
 
       BB.PubSub.subscribe(MyRobot, [:param, :controller, :pid])
       # Receives: {:bb, [:param, :controller, :pid, :kp], %BB.Message{}}
+
+  ## Refusing a value
+
+  A value that passes the parameter's declared schema may still be one a
+  component can't use - a resolution a camera can't produce, a gain a servo's
+  register won't hold. A component that takes the parameter through
+  `param/1` refuses it by returning `{:error, reason}` from `handle_options/2`,
+  and a value that fails the component's own `options_schema/0` is refused
+  the same way, with the `Spark.Options.ValidationError` as the reason. The
+  component keeps running on the options it had, and its server:
+
+  - logs a warning carrying a `BB.Error.Invalid.Parameter.Rejected`;
+  - emits `[:bb, :parameter, :rejected]` telemetry;
+  - asks the runtime to publish `BB.Parameter.Rejected` on
+    `[:param_rejected | path]` and to put the parameter back to the value the
+    component kept - the one it is running on, through its options or its
+    joint's transmission. That is not necessarily the value the change
+    replaced: when several changes queue up behind each other, the component
+    may never have taken it. The runtime persists that value and publishes it as a
+    `BB.Parameter.Changed` with `source: :rejected`, so every other component
+    and bridge sees the value go back.
+
+  The runtime only puts the value back while the parameter still holds the
+  refused one, so a newer `set/3` is never overwritten. A value that was
+  itself put back is never put back again when it is refused: it is reported
+  and left alone, so two components that disagree can't write it back and
+  forth.
+
+  Changes are applied asynchronously, so `set/3` has returned `:ok` long
+  before a component refuses. Subscribe to `[:param_rejected]` to hear about
+  every refusal, or to `[:param_rejected | path]` for one parameter:
+
+      BB.PubSub.subscribe(MyRobot, [:param_rejected])
+      # Receives: {:bb, [:param_rejected, :camera, :width], %BB.Message{
+      #   payload: %BB.Parameter.Rejected{}}}
+
+  A component should not refuse a change that makes its hardware safer, such
+  as a lower speed or effort limit: refusing keeps the old, less safe value in
+  force. It should stop instead, by returning `{:stop, reason}`.
+
+  ### At start-up
+
+  A component can also be started on a value it can't use - one persisted by
+  the parameter store, set while it wasn't running, or written for different
+  hardware. This applies to every start, not just the robot's: a component
+  its supervisor restarts, which can happen while the robot is armed, falls
+  back in the same way. Its `init/1` refuses by returning `{:error, reason}`, and a value
+  failing its `options_schema/0` is refused the same way. Each refused
+  parameter is reported as above, every one whose declared default differs
+  from its value is put back to that default (persisted, and published with
+  `source: :rejected`), and `init/1` is called once more with the defaults. If
+  the defaults are refused too, or none of the refused parameters had a
+  different default to go back to, the component stops as it would have
+  before, and its supervisor restarts it or gives up.
+
+  A refusal from `init/1` covers every parameter the component takes. A
+  failed `options_schema/0` covers only the parameter behind the option it
+  failed on, and a failure on an option no parameter sets stops the component
+  straight away, leaving every parameter's value as it was.
+
+  The parameters the robot's topology reads - those behind a joint's origin,
+  axis, limits or dynamics, or a sensor's or actuator's transmission - are
+  reported with the rest but never put back, whichever component refuses
+  them: one taking a transmission parameter as an option is held to this
+  just as the sensor or actuator with the transmission is. They shape the
+  robot for every component, so putting one back would move what the others
+  drive or measure, or the limits they are held to, armed or not. A component
+  that refuses because of one of them therefore stops once the defaults of
+  its other parameters are refused too.
+
+  Going back to the defaults is not local to the component. The store holds
+  one value per parameter, so every other component taking a parameter that
+  is put back is changed to the default too, through its
+  `handle_options/2`. And it can loosen a limit: if an operator stored a
+  speed or effort limit below its declared default, and `init/1` refuses
+  because of some other parameter, the component starts on the higher
+  default and the store is changed to say so. Declare a parameter that limits
+  the hardware with a conservative default.
   """
 
   alias BB.Robot.Runtime
@@ -123,7 +201,10 @@ defmodule BB.Parameter do
   The value is validated against the registered schema (if any) before being
   stored. On success, a change notification is published via PubSub.
 
-  Returns `:ok` on success, `{:error, reason}` on validation failure.
+  Returns `:ok` on success, `{:error, reason}` on validation failure. `:ok`
+  means the value was stored and published, not that every component has
+  taken it: one that can't use it refuses it afterwards, and the runtime puts
+  back the value that component is running on. See "Refusing a value" above.
 
   ## Examples
 
@@ -140,6 +221,10 @@ defmodule BB.Parameter do
 
   All parameters are validated before any are written. If any validation fails,
   no parameters are changed.
+
+  Each parameter is published separately once written, and a component that
+  refuses one has only that one put back, so a batch can end up partly
+  reverted. See "Refusing a value" above.
 
   ## Examples
 

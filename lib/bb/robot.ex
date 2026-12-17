@@ -75,6 +75,13 @@ defmodule BB.Robot do
           reversed?: boolean() | nil
         }
 
+  @typedoc """
+  A sensor's place in the robot.
+
+  `attached_to` is `{:link, name}` or `{:joint, name}` for a sensor declared
+  in the topology, and `:robot` for one declared in the `sensors` section.
+  `transmission` is only ever non-`nil` for a joint-attached sensor.
+  """
   @type sensor_info :: %{
           name: atom(),
           attached_to: {:link, atom()} | {:joint, atom()} | :robot,

@@ -41,7 +41,11 @@ defmodule BB.Message.Estimator.Pose do
 
   use BB.Message,
     schema: [
-      transform: [type: transform_type(), required: true, doc: "Pose as Transform"],
+      transform: [
+        type: transform_type(),
+        required: true,
+        doc: "Pose as Transform, translation in metres"
+      ],
       covariance: [
         type: {:or, [covariance6_type(), nil]},
         required: false,

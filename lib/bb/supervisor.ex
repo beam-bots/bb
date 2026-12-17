@@ -108,13 +108,11 @@ defmodule BB.Supervisor do
       omitted.
 
     * `:cancel_timeout` - How long, in milliseconds, a cancelled command has to
-      stop before it is killed: a positive integer, or `:infinity` (default
-      `3000`). The runtime stops the commands a command cancels together, and
-      waits for them before starting it, so keep this below the 5 second
-      `BB.Robot.Runtime.execute/3` call timeout. With `:infinity`, a cancelled
-      command that never stops blocks the runtime for good: no command can
-      start, and `MyRobot.disarm()` can't get through, although
-      `BB.Safety.disarm/2` still disarms directly once its call times out.
+      stop before it is killed: a positive integer of at most `4000` (default
+      `3000`). A command that cancels others starts only once they have
+      stopped, and its caller's `BB.Robot.Runtime.execute/3` call waits 5
+      seconds, so a longer timeout, or `:infinity`, raises an `ArgumentError`
+      as the robot starts.
 
   All options are also passed through to sensor, actuator, and controller
   child processes via the `:bb` key in their start options.

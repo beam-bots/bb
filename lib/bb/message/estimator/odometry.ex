@@ -44,7 +44,11 @@ defmodule BB.Message.Estimator.Odometry do
 
   use BB.Message,
     schema: [
-      pose: [type: transform_type(), required: true, doc: "Pose component as Transform"],
+      pose: [
+        type: transform_type(),
+        required: true,
+        doc: "Pose component as Transform, translation in metres"
+      ],
       twist: [
         type: {:struct, BB.Message.Geometry.Twist},
         required: true,
