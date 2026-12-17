@@ -214,6 +214,9 @@ defmodule BB.Dsl do
     A mechanical transmission between this attachment (actuator or sensor)
     and its joint.
 
+    Only joint-attached sensors may declare one: a `transmission` on a
+    robot-level or link-level sensor fails the compile.
+
     Captures the relationship between joint-space and this attachment's
     own coordinate space: gear reduction, zero-offset, and polarity.
     Actuators with a non-identity transmission have URDF equivalents via
@@ -1377,6 +1380,7 @@ defmodule BB.Dsl do
       __MODULE__.DefaultNameTransformer,
       __MODULE__.TopologyTransformer,
       __MODULE__.ValidateLimitUnitsTransformer,
+      __MODULE__.ValidateSensorTransmissionsTransformer,
       __MODULE__.SupervisorTransformer,
       __MODULE__.UniquenessTransformer,
       __MODULE__.ValidateChildSpecBehavioursTransformer,

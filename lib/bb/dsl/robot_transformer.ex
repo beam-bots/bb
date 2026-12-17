@@ -8,7 +8,8 @@ defmodule BB.Dsl.RobotTransformer do
 
   This transformer runs after the TopologyTransformer and UniquenessTransformer to
   ensure the DSL is fully validated, then builds the optimised `BB.Robot`
-  struct and injects an accessor function into the robot module.
+  struct from the topology and the robot-level `sensors` section, and injects
+  an accessor function into the robot module.
   """
   use Spark.Dsl.Transformer
   alias BB.Dsl.Link
@@ -40,7 +41,9 @@ defmodule BB.Dsl.RobotTransformer do
         {:ok, dsl}
 
       [root_link] ->
-        robot = Builder.build_from_dsl(module, root_link)
+        robot =
+          Builder.build_from_dsl(module, root_link, Transformer.get_entities(dsl, [:sensors]))
+
         inject_robot_accessor(dsl, module, robot)
     end
   end
