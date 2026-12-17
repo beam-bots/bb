@@ -177,10 +177,16 @@ defmodule BB.Actuator do
 
       {:bb, :command_rejected, actuator_name, command_id, error}
 
-  when it refuses, and nothing at all when it accepts. `error` is the same
-  `BB.Error` struct `:pubsub` would have returned. `command_id` is whatever the
-  caller passed as `:command_id`, and is `nil` if it passed none - correlating
-  a reply with the command that caused it means setting one.
+  when it refuses, and nothing at all when it accepts. A refusal from either
+  layer is reported alike: the framework's checks (an unsupported payload, a
+  disarmed robot, a missing or stale arm epoch), or the driver answering
+  `c:handle_command/2` with `{:error, reason}` - a hardware write that failed,
+  say. `error` is whatever `:pubsub` would have returned: the framework's
+  `BB.Error` struct, or the driver's `reason` exactly as it gave it, which
+  drivers in this ecosystem make a `BB.Error` by convention but need not.
+  `command_id` is whatever the caller passed as `:command_id`, and is `nil` if
+  it passed none - correlating a reply with the command that caused it means
+  setting one.
 
       ref = make_ref()
 
@@ -192,13 +198,22 @@ defmodule BB.Actuator do
         )
 
       receive do
-        {:bb, :command_rejected, :servo, ^ref, error} -> Logger.error(Exception.message(error))
+        {:bb, :command_rejected, :servo, ^ref, error} -> Logger.error(inspect(error))
       after
         0 -> :ok
       end
 
   The reply goes to whichever process made the call, so a command sent from
-  inside a `Task` is answered to the task and not to whoever started it.
+  inside a `Task` is answered to the task and not to whoever started it. A
+  caller that sets the option must also handle the message: a loop commanding a
+  driver that refuses every tick gets one per tick, and its mailbox grows if
+  it never reads them.
+
+  Only a refusal made while the command is being handled is reported. A driver
+  that accepts a command and fails afterwards - a stall or an overload noticed
+  later - has nothing to answer, and one that crashes or returns `{:stop, ...}`
+  from `c:handle_command/2` takes the actuator down rather than replying.
+  Neither reaches the caller here.
 
   The option is `:direct` only, and raises `Spark.Options.ValidationError`
   anywhere else: `:pubsub` returns the refusal already, and a `:broadcast`
@@ -277,11 +292,17 @@ defmodule BB.Actuator do
   the robot is armed and translated the payload from joint-space into
   motor-space, so the values are ready to write to hardware.
 
-  The reply is used only by callers that wait for one - those that chose
+  The reply is used by callers that wait for one - those that chose
   `delivery: :pubsub`. Returning `{:noreply, state}` replies `{:ok, :accepted}`
   to such a caller, which the send functions report as `:ok`. Only an
-  `{:error, reason}` reply tells a caller its command was refused, and under
-  `:broadcast` or `:direct` it is discarded along with the rest.
+  `{:error, reason}` reply tells a caller its command was refused. Under
+  `:direct` that one reply also reaches a caller that asked for
+  `reply_on_reject?`, as `{:bb, :command_rejected, ...}`; every other reply
+  under `:broadcast` or `:direct` is discarded.
+
+  So when a hardware write fails, reply `{:error, reason}` - ideally a
+  `BB.Error` such as `BB.Error.Hardware.DeviceError` - rather than
+  `{:noreply, state}`. It is the only way the caller hears about it.
 
       @impl BB.Actuator
       def handle_command(%BB.Message{payload: %Command.Position{} = cmd}, state) do
@@ -680,8 +701,9 @@ defmodule BB.Actuator do
 
   @reply_on_reject_doc """
   Have the actuator send `{:bb, :command_rejected, actuator_name, command_id, \
-  error}` to the calling process when it refuses the command, rather than \
-  refusing in silence. Valid only with `delivery: :direct`.\
+  error}` to the calling process when it refuses the command, whether the \
+  framework or the driver refuses it, rather than refusing in silence. Valid \
+  only with `delivery: :direct`.\
   """
 
   # Spelled out per command rather than shared, because the default is the one
@@ -843,14 +865,16 @@ defmodule BB.Actuator do
   > #### `:broadcast` and `:direct` cannot report a refusal {: .warning}
   >
   > Neither waits for the actuator, so both return `:ok` whether the command
-  > was accepted or thrown out. The refusal reaches the log and a
-  > `[:bb, :actuator, :rejected]` telemetry event, and nowhere else — matching
-  > on `{:error, reason}` there is a branch that can never run.
+  > was accepted or thrown out. A refusal by the framework reaches the log and
+  > a `[:bb, :actuator, :rejected]` telemetry event, and one by the driver
+  > reaches whatever the driver logs, and nowhere else — matching on
+  > `{:error, reason}` there is a branch that can never run.
   >
-  > This is how a disarmed robot, an unsupported payload or a stale arm epoch
-  > goes unnoticed. Under `:direct`, `reply_on_reject?: true` has the actuator
-  > message the caller instead of staying silent; `:broadcast` has no such
-  > remedy, because a published command has no one caller to answer.
+  > This is how a disarmed robot, an unsupported payload, a stale arm epoch or
+  > a hardware write the driver refused goes unnoticed. Under `:direct`,
+  > `reply_on_reject?: true` has the actuator message the caller about any of
+  > them instead of staying silent; `:broadcast` has no such remedy, because a
+  > published command has no one caller to answer.
   >
 
   ## Commanding several joints
@@ -1086,8 +1110,9 @@ defmodule BB.Actuator do
   > #### A stop you didn't wait for is a stop you can't confirm {: .warning}
   >
   > Under the default `:broadcast` this returns `:ok` even when the robot is
-  > disarmed, the arm epoch is stale, or the driver never declared
-  > `Command.Stop` - none of which stop the joint. Use `delivery: :pubsub` when
+  > disarmed, the arm epoch is stale, the driver never declared
+  > `Command.Stop`, or the driver refused the stop itself - none of which stop
+  > the joint. Use `delivery: :pubsub` when
   > the stop has to be confirmed, or `delivery: :direct` with
   > `reply_on_reject?: true` when it has to be prompt and you still want to
   > hear about a refusal.

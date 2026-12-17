@@ -48,8 +48,13 @@ defmodule BB.Actuator.Server do
 
       {:bb, :command_rejected, actuator_name, command_id, error}
 
-  to `reply_to`. `nil` there means nobody is listening, which is the case for
-  every published command - the topic has no one caller to answer.
+  to `reply_to`. That covers both a refusal by the checks above and the
+  driver's own: a `{:reply, {:error, reason}, state}` reply from
+  `c:BB.Actuator.handle_command/2` (or its four-element form) is reported with
+  `reason` as `error`, exactly as the driver gave it. A driver that accepts a
+  command and fails later, or that stops the server, is not reported here.
+  `nil` there means nobody is listening, which is the case for every published
+  command - the topic has no one caller to answer.
   """
 
   use GenServer
@@ -345,7 +350,7 @@ defmodule BB.Actuator.Server do
       :ok ->
         message
         |> Transmission.apply_to_command(state.transmission)
-        |> delegate_handle_command(transport, state)
+        |> delegate_handle_command(transport, reply_to, state)
 
       {:error, reason, error} ->
         refuse(message, reason, error, transport, reply_to, state)
@@ -440,8 +445,9 @@ defmodule BB.Actuator.Server do
   # Every refusal `authorise/2` can produce comes through here, so an
   # unsupported payload, a disarmed robot and a stale arm epoch are all
   # reported alike — the last of these being the one the cast transport could
-  # never see before.
-  @spec notify_rejection(pid() | nil, Message.t(), Exception.t(), t()) :: :ok
+  # never see before. So does a driver's `{:error, reason}` reply, whose reason
+  # is passed on as the driver gave it, the same as the call transport does.
+  @spec notify_rejection(pid() | nil, Message.t(), term(), t()) :: :ok
   defp notify_rejection(nil, _message, _error, _state), do: :ok
 
   defp notify_rejection(reply_to, message, error, state) when is_pid(reply_to) do
@@ -450,12 +456,15 @@ defmodule BB.Actuator.Server do
     :ok
   end
 
-  defp delegate_handle_command(message, transport, state) do
+  defp delegate_handle_command(message, transport, reply_to, state) do
     case state.callback_module.handle_command(message, state.user_state) do
       {:reply, reply, new_user_state} ->
+        notify_driver_refusal(reply, reply_to, message, state)
         command_reply(transport, reply, %{state | user_state: new_user_state})
 
       {:reply, reply, new_user_state, timeout_or_continue} ->
+        notify_driver_refusal(reply, reply_to, message, state)
+
         command_reply(
           transport,
           reply,
@@ -479,8 +488,19 @@ defmodule BB.Actuator.Server do
     end
   end
 
-  # Only the synchronous transport has anywhere to put a reply; the others are
-  # fire-and-forget and the server is answering `handle_cast`/`handle_info`.
+  # Published and called commands carry no `reply_to`, so only a cast whose
+  # caller asked for `reply_on_reject?` hears about a driver's refusal here —
+  # the call transport gets the same error as its reply instead.
+  @spec notify_driver_refusal(term(), pid() | nil, Message.t(), t()) :: :ok
+  defp notify_driver_refusal({:error, error}, reply_to, message, state),
+    do: notify_rejection(reply_to, message, error, state)
+
+  defp notify_driver_refusal(_reply, _reply_to, _message, _state), do: :ok
+
+  # Only the synchronous transport can put the reply itself anywhere; the
+  # others are fire-and-forget and the server is answering
+  # `handle_cast`/`handle_info`. A refusal reaches a cast's caller through
+  # `notify_rejection/4` instead.
   defp command_reply(transport, reply, state, timeout_or_continue \\ nil)
   defp command_reply(:call, reply, state, nil), do: {:reply, reply, state}
 

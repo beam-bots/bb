@@ -5,6 +5,7 @@
 defmodule BB.Actuator.DeliveryTest do
   use ExUnit.Case
 
+  alias BB.Error.Hardware.DeviceError
   alias BB.Error.State.ActuatorNotRunning
   alias BB.Error.State.NotArmed
   alias BB.Error.State.StaleEpoch
@@ -120,6 +121,127 @@ defmodule BB.Actuator.DeliveryTest do
     end
   end
 
+  # A driver that refuses every command itself, after the framework's checks
+  # have passed — standing in for hardware that rejects a write. `reply` picks
+  # what it answers `handle_command/2` with.
+  defmodule RefusingActuator do
+    @moduledoc false
+    use BB.Actuator,
+      options_schema: [
+        reply: [
+          type: {:in, [:device_error, :device_error_and_continue, :overloaded, :ok]},
+          required: true,
+          doc: "How the driver answers every command"
+        ]
+      ]
+
+    alias BB.Error.Hardware.DeviceError
+
+    @impl BB.Actuator
+    def disarm(_opts), do: :ok
+
+    @impl BB.Actuator
+    def capabilities(_opts), do: [:position_feedback]
+
+    @impl BB.Actuator
+    def init(opts) do
+      bb = Keyword.fetch!(opts, :bb)
+      BB.Safety.register(__MODULE__, robot: bb.robot, path: bb.path)
+
+      {:ok,
+       %{
+         recipient: :persistent_term.get({__MODULE__, bb.robot}),
+         reply: Keyword.fetch!(opts, :reply)
+       }}
+    end
+
+    @impl BB.Actuator
+    def handle_command(_message, %{reply: :device_error} = state),
+      do: {:reply, {:error, device_error()}, state}
+
+    def handle_command(_message, %{reply: :device_error_and_continue} = state),
+      do: {:reply, {:error, device_error()}, state, {:continue, :noted}}
+
+    def handle_command(_message, %{reply: :overloaded} = state),
+      do: {:reply, {:error, :overloaded}, state}
+
+    def handle_command(_message, %{reply: :ok} = state),
+      do: {:reply, {:ok, :moved}, state}
+
+    @impl BB.Actuator
+    def handle_continue(:noted, state) do
+      send(state.recipient, :continued)
+      {:noreply, state}
+    end
+
+    defp device_error,
+      do: DeviceError.exception(device: :servo, error_code: 3, description: "write refused")
+  end
+
+  defmodule RefusingRobot do
+    use BB
+
+    topology do
+      link :base do
+        joint :shoulder do
+          type :revolute
+
+          limit do
+            effort(~u(10 newton_meter))
+            velocity(~u(180 degree_per_second))
+          end
+
+          actuator :motor, {BB.Actuator.DeliveryTest.RefusingActuator, reply: :device_error}
+
+          link :upper_arm do
+            joint :elbow do
+              type :revolute
+
+              limit do
+                effort(~u(10 newton_meter))
+                velocity(~u(180 degree_per_second))
+              end
+
+              actuator :continuing_motor,
+                       {BB.Actuator.DeliveryTest.RefusingActuator,
+                        reply: :device_error_and_continue}
+
+              link :forearm do
+                joint :wrist do
+                  type :revolute
+
+                  limit do
+                    effort(~u(10 newton_meter))
+                    velocity(~u(180 degree_per_second))
+                  end
+
+                  actuator :overloaded_motor,
+                           {BB.Actuator.DeliveryTest.RefusingActuator, reply: :overloaded}
+
+                  link :hand do
+                    joint :finger do
+                      type :revolute
+
+                      limit do
+                        effort(~u(10 newton_meter))
+                        velocity(~u(180 degree_per_second))
+                      end
+
+                      actuator :accepting_motor,
+                               {BB.Actuator.DeliveryTest.RefusingActuator, reply: :ok}
+
+                      link :fingertip
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   @actuator_topic [:actuator, :base, :shoulder, :motor]
 
   @waypoints [[position: 0.1, time_from_start: 100], [position: 0.2, time_from_start: 200]]
@@ -142,7 +264,8 @@ defmodule BB.Actuator.DeliveryTest do
   # A message is handled before a later call from the same sender, so once this
   # returns anything the motor sent while handling the test's earlier casts is
   # already in the test's mailbox.
-  defp settle_motor(robot), do: :sys.get_state(BB.Process.whereis(robot, :motor))
+  defp settle_motor(robot, actuator \\ :motor),
+    do: :sys.get_state(BB.Process.whereis(robot, actuator))
 
   defp start_robot(robot_module) do
     :persistent_term.put({BB.Test.RecordingActuator, robot_module}, self())
@@ -399,6 +522,97 @@ defmodule BB.Actuator.DeliveryTest do
                  )
 
         assert_receive {:bb, :command_rejected, :motor, nil, %NotArmed{}}, 500
+      end
+    end
+  end
+
+  describe "reply_on_reject? reports the driver's own refusal" do
+    setup do
+      :persistent_term.put({RefusingActuator, RefusingRobot}, self())
+      start_supervised!(RefusingRobot)
+      on_exit(fn -> :persistent_term.erase({RefusingActuator, RefusingRobot}) end)
+      :ok = BB.Safety.arm(RefusingRobot)
+      :ok
+    end
+
+    test "an error reply reaches a :direct caller that asked" do
+      command_id = make_ref()
+
+      assert :ok =
+               BB.Actuator.set_position(RefusingRobot, :motor, 0.5,
+                 delivery: :direct,
+                 command_id: command_id,
+                 reply_on_reject?: true
+               )
+
+      assert_receive {:bb, :command_rejected, :motor, ^command_id,
+                      %DeviceError{device: :servo, error_code: 3}},
+                     500
+    end
+
+    test "the four-element error reply is reported, and its continue still runs" do
+      command_id = make_ref()
+
+      assert :ok =
+               BB.Actuator.set_position(RefusingRobot, :continuing_motor, 0.5,
+                 delivery: :direct,
+                 command_id: command_id,
+                 reply_on_reject?: true
+               )
+
+      assert_receive {:bb, :command_rejected, :continuing_motor, ^command_id, %DeviceError{}},
+                     500
+
+      assert_receive :continued, 500
+    end
+
+    test "a reason that isn't an exception is passed on as the driver gave it" do
+      command_id = make_ref()
+
+      assert :ok =
+               BB.Actuator.set_position(RefusingRobot, :overloaded_motor, 0.5,
+                 delivery: :direct,
+                 command_id: command_id,
+                 reply_on_reject?: true
+               )
+
+      assert_receive {:bb, :command_rejected, :overloaded_motor, ^command_id, :overloaded}, 500
+    end
+
+    test "nothing is sent to a caller that didn't ask" do
+      assert :ok = BB.Actuator.set_position(RefusingRobot, :motor, 0.5, delivery: :direct)
+      settle_motor(RefusingRobot)
+      refute_received {:bb, :command_rejected, _, _, _}
+    end
+
+    test "a successful reply is answered with silence" do
+      assert :ok =
+               BB.Actuator.set_position(RefusingRobot, :accepting_motor, 0.5,
+                 delivery: :direct,
+                 command_id: make_ref(),
+                 reply_on_reject?: true
+               )
+
+      settle_motor(RefusingRobot, :accepting_motor)
+      refute_received {:bb, :command_rejected, _, _, _}
+    end
+
+    test "a :pubsub caller is answered with the error and not told twice" do
+      assert {:error, %DeviceError{}} =
+               BB.Actuator.set_position(RefusingRobot, :motor, 0.5, delivery: :pubsub)
+
+      refute_received {:bb, :command_rejected, _, _, _}
+    end
+
+    for {name, _payload, fun, args} <- @commands, name != "position" do
+      test "#{name} reports the driver's refusal too" do
+        assert :ok =
+                 send_command(RefusingRobot, unquote(fun), unquote(args),
+                   delivery: :direct,
+                   reply_on_reject?: true
+                 )
+
+        assert_receive {:bb, :command_rejected, :motor, nil, %DeviceError{}}, 500
       end
     end
   end
