@@ -51,7 +51,8 @@ end
 
 Build a payload with its module's generated `new/2` — `Module.new(frame_id,
 attrs)` validates against the payload schema and returns
-`{:ok, %BB.Message{}}`. The first argument is the frame id (an atom naming the
+`{:ok, %BB.Message{}}`. `Module.new!(frame_id, attrs)` is generated alongside it
+and raises instead. The first argument is the frame id (an atom naming the
 coordinate frame, conventionally the sensor's own name).
 
 Physical quantities in a payload are SI — metres, radians, kelvin, volts —
