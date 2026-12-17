@@ -374,6 +374,42 @@ Invalid parameter value.
 
 **Severity:** `:error`
 
+### Parameter.Rejected
+
+A component refused a parameter value that passed the parameter's declared schema - its `handle_options/2` or `init/1` returned `{:error, reason}`, or the value failed its `options_schema/0`. A running component keeps the value it had. One refusing the values it is started with goes back to its parameters' declared defaults, or stops if it refuses those too. Carried by `BB.Parameter.Rejected`; see "Refusing a value" in `BB.Parameter`.
+
+**Module:** `BB.Error.Invalid.Parameter.Rejected`
+
+**Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `param_path` | `[atom]` | The parameter whose value was refused |
+| `value` | `term` | The refused value |
+| `component` | `[atom] \| module` | The refusing component's path, or its handler module for a command |
+| `reason` | `term` | The reason the component gave |
+
+**Severity:** `:warning`
+
+### Reading
+
+A reading a `BB.Controller.Threshold` limit can't be checked against: the
+monitored field holds something other than a number or `nil`, or a nested
+field's path runs through something other than a map or `nil`. The controller
+fires its action, as for a trip, then raises this and crashes.
+
+**Module:** `BB.Error.Invalid.Reading`
+
+**Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `controller` | `atom` | The controller's DSL name |
+| `field` | `atom \| [atom]` | The controller's `:field` option |
+| `value` | `term` | What was found in place of a number, or of a map along a nested path |
+
+**Severity:** `:error`
+
 ### Topology
 
 Invalid topology definition.

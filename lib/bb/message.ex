@@ -38,11 +38,12 @@ defmodule BB.Message do
       end
 
       {:ok, msg} = MyPayload.new(:base_link, value: 1.5)
+      msg = MyPayload.new!(:base_link, value: 1.5)
 
   The macro will:
   - Validate struct fields match schema keys at compile time
   - Implement the `schema/0` callback
-  - Generate a `new/2` helper function
+  - Generate `new/2` and `new!/2` helpers, which call `new/4` and `new!/4`
 
   Note: `defstruct` must be defined before `use BB.Message`.
 
@@ -113,6 +114,11 @@ defmodule BB.Message do
       @spec new(atom(), keyword()) :: {:ok, BB.Message.t()} | {:error, term()}
       def new(frame_id, attrs) when is_atom(frame_id) and is_list(attrs) do
         BB.Message.new(__MODULE__, frame_id, attrs)
+      end
+
+      @spec new!(atom(), keyword()) :: BB.Message.t()
+      def new!(frame_id, attrs) when is_atom(frame_id) and is_list(attrs) do
+        BB.Message.new!(__MODULE__, frame_id, attrs)
       end
     end
   end

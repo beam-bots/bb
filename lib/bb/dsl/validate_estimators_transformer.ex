@@ -2,9 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-defmodule BB.Dsl.Verifiers.ValidateEstimators do
+defmodule BB.Dsl.ValidateEstimatorsTransformer do
   @moduledoc """
-  Validates `estimator` entities declared in the DSL.
+  Validates `estimator` entities declared in the DSL, failing the compile if
+  one is invalid.
 
   Checks:
 
@@ -19,6 +20,9 @@ defmodule BB.Dsl.Verifiers.ValidateEstimators do
   - No cycles in the estimator dependency graph.
   - `sync_tolerance` is only declared on multi-input estimators (a stray
     `sync_tolerance` on a single-input estimator is a likely mistake).
+  - Every `on_degraded`, `on_lost` and `on_recovered` names a declared
+    command. The estimator server discards the result of running one, so a
+    misspelt health reaction would otherwise never fire.
 
   Path resolution is intentionally loose at this stage: any path beginning
   with `[:sensor, ...]` or `[:estimator, ...]` that matches a declared
@@ -26,7 +30,7 @@ defmodule BB.Dsl.Verifiers.ValidateEstimators do
   paths are not supported (use a controller-level subscription instead).
   """
 
-  use Spark.Dsl.Verifier
+  use Spark.Dsl.Transformer
 
   alias BB.Dsl.Command
   alias BB.Dsl.Estimator
@@ -34,25 +38,37 @@ defmodule BB.Dsl.Verifiers.ValidateEstimators do
   alias BB.Dsl.Joint
   alias BB.Dsl.Link
   alias BB.Dsl.Sensor
-  alias Spark.Dsl.Verifier
+  alias Spark.Dsl.Transformer
   alias Spark.Error.DslError
 
+  @doc false
   @impl true
-  def verify(dsl_state) do
-    robot = Verifier.get_persisted(dsl_state, :module)
+  def after?(BB.Dsl.UniquenessTransformer), do: true
+  def after?(_), do: false
+
+  @doc false
+  @impl true
+  def before?(BB.Dsl.RobotTransformer), do: true
+  def before?(_), do: false
+
+  @doc false
+  @impl true
+  def transform(dsl_state) do
+    robot = Transformer.get_persisted(dsl_state, :module)
     catalogue = build_catalogue(dsl_state)
     command_names = collect_command_names(dsl_state)
 
     with :ok <- validate_estimator_shapes(catalogue, robot),
          :ok <- validate_input_paths(catalogue, robot),
-         :ok <- validate_commands(catalogue, command_names, robot) do
-      validate_no_cycles(catalogue, robot)
+         :ok <- validate_commands(catalogue, command_names, robot),
+         :ok <- validate_no_cycles(catalogue, robot) do
+      {:ok, dsl_state}
     end
   end
 
   defp collect_command_names(dsl_state) do
     dsl_state
-    |> Verifier.get_entities([:commands])
+    |> Transformer.get_entities([:commands])
     |> Enum.filter(&is_struct(&1, Command))
     |> Enum.map(& &1.name)
     |> MapSet.new()
@@ -103,12 +119,12 @@ defmodule BB.Dsl.Verifiers.ValidateEstimators do
   defp build_catalogue(dsl_state) do
     {estimators, publisher_paths} =
       dsl_state
-      |> Verifier.get_entities([:sensors])
+      |> Transformer.get_entities([:sensors])
       |> collect_sensors([], MapSet.new(), [])
 
     {estimators, publisher_paths} =
       dsl_state
-      |> Verifier.get_entities([:topology])
+      |> Transformer.get_entities([:topology])
       |> collect_topology([], publisher_paths, estimators)
 
     %{estimators: estimators, publisher_paths: publisher_paths}

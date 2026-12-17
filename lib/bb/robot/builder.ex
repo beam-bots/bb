@@ -23,15 +23,21 @@ defmodule BB.Robot.Builder do
   @spec build(module()) :: Robot.t()
   def build(robot_module) when is_atom(robot_module) do
     [root_dsl_link] = Dsl.Info.topology(robot_module)
-    build_from_dsl(robot_module, root_dsl_link)
+    build_from_dsl(robot_module, root_dsl_link, Dsl.Info.sensors(robot_module))
   end
 
   @doc """
-  Build a Robot struct from a DSL root link.
+  Build a Robot struct from a DSL root link and the robot-level sensors
+  declared in the `sensors` section.
+
+  Robot-level sensors are recorded in `sensors` with `attached_to: :robot`.
   """
-  @spec build_from_dsl(atom(), Dsl.Link.t()) :: Robot.t()
-  def build_from_dsl(name, %Dsl.Link{} = root_dsl_link) do
-    {links, joints, sensors, actuators, param_subscriptions} = collect_all(root_dsl_link)
+  @spec build_from_dsl(atom(), Dsl.Link.t(), [Dsl.Sensor.t()]) :: Robot.t()
+  def build_from_dsl(name, %Dsl.Link{} = root_dsl_link, robot_sensors)
+      when is_list(robot_sensors) do
+    {links, joints, sensors, actuators, param_subscriptions} =
+      collect_all(root_dsl_link, robot_sensors)
+
     topology = build_topology(root_dsl_link.name, links, joints)
 
     %Robot{
@@ -46,7 +52,7 @@ defmodule BB.Robot.Builder do
     }
   end
 
-  defp collect_all(root_dsl_link) do
+  defp collect_all(root_dsl_link, robot_sensors) do
     acc = %{
       links: %{},
       joints: %{},
@@ -55,6 +61,7 @@ defmodule BB.Robot.Builder do
       param_subscriptions: %{}
     }
 
+    acc = collect_sensors_off_joint(robot_sensors, :robot, acc)
     acc = collect_link(root_dsl_link, nil, acc)
 
     {acc.links, acc.joints, acc.sensors, acc.actuators, acc.param_subscriptions}
@@ -64,7 +71,7 @@ defmodule BB.Robot.Builder do
     link = convert_link(dsl_link, parent_joint_name)
     acc = put_in(acc.links[link.name], link)
 
-    acc = collect_link_sensors(dsl_link.sensors, link.name, acc)
+    acc = collect_sensors_off_joint(dsl_link.sensors, {:link, link.name}, acc)
 
     Enum.reduce(dsl_link.joints, acc, fn dsl_joint, acc ->
       collect_joint(dsl_joint, link.name, acc)
@@ -92,12 +99,13 @@ defmodule BB.Robot.Builder do
     %{acc | param_subscriptions: merged}
   end
 
-  defp collect_link_sensors(sensors, link_name, acc) do
-    # Link-level sensors are not joint-attached; transmissions don't apply.
+  defp collect_sensors_off_joint(sensors, attached_to, acc) do
+    # `BB.Dsl.ValidateSensorTransmissionsTransformer` rejects a transmission on a
+    # sensor that isn't joint-attached, so there is never one to convert here.
     Enum.reduce(sensors, acc, fn %Dsl.Sensor{name: name}, acc ->
       put_in(acc.sensors[name], %{
         name: name,
-        attached_to: {:link, link_name},
+        attached_to: attached_to,
         transmission: nil
       })
     end)

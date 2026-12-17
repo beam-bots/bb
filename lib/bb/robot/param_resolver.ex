@@ -76,6 +76,12 @@ defmodule BB.Robot.ParamResolver do
     %{robot | joints: Map.put(robot.joints, joint_name, updated_joint)}
   end
 
+  # Each attachment's server resolves its own transmission against the store
+  # through `BB.Transmission.Resolver`, so nothing reads it from this struct.
+  defp update_field(robot, {kind, _attachment_name, [:transmission | _]}, _value)
+       when kind in [:actuator, :sensor],
+       do: robot
+
   defp apply_field_update(joint, [:origin, :x], value) do
     si_value = Units.to_meters(value)
     update_origin_position(joint, 0, si_value)

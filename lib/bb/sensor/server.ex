@@ -32,8 +32,10 @@ defmodule BB.Sensor.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :transmission,
     :transmission_subscriptions,
+    :transmission_values,
     :sensor_name,
     :joint_name,
     :bb,
@@ -44,9 +46,11 @@ defmodule BB.Sensor.Server do
           callback_module: module(),
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           transmission: Transmission.t() | nil,
-          transmission_subscriptions: %{atom() => [atom()]},
+          transmission_subscriptions: TransmissionResolver.subscriptions(),
+          transmission_values: TransmissionResolver.values(),
           sensor_name: atom() | nil,
           joint_name: atom() | nil,
           bb: %{robot: module(), path: [atom()]},
@@ -72,50 +76,37 @@ defmodule BB.Sensor.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
 
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
     sensor_name = List.last(bb.path)
     joint_name = joint_name_for_sensor(bb, sensor_name)
 
-    {transmission, transmission_subscriptions} =
+    {transmission, transmission_subscriptions, transmission_values} =
       if joint_name do
         TransmissionResolver.resolve_and_subscribe(bb.robot, :sensor, sensor_name)
       else
-        {nil, %{}}
+        {nil, %{}, %{}}
       end
 
-    sensor_profile = %SensorProfile{joint_name: joint_name, transmission: transmission}
-    resolved_opts = Keyword.put(resolved_opts, :sensor_profile, sensor_profile)
+    base = %__MODULE__{
+      callback_module: callback_module,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      transmission: transmission,
+      transmission_subscriptions: transmission_subscriptions,
+      transmission_values: transmission_values,
+      sensor_name: sensor_name,
+      joint_name: joint_name,
+      bb: bb
+    }
 
-    case OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      {:error, error} ->
-        {:stop, error}
-
-      {:ok, resolved_opts} ->
-        base = %__MODULE__{
-          callback_module: callback_module,
-          resolved_opts: resolved_opts,
-          raw_opts: raw_opts,
-          param_subscriptions: param_subscriptions,
-          transmission: transmission,
-          transmission_subscriptions: transmission_subscriptions,
-          sensor_name: sensor_name,
-          joint_name: joint_name,
-          bb: bb
-        }
-
-        case callback_module.init(resolved_opts) do
-          {:ok, user_state} ->
-            {:ok, %{base | user_state: user_state}}
-
-          {:ok, user_state, timeout_or_continue} ->
-            {:ok, %{base | user_state: user_state}, timeout_or_continue}
-
-          {:stop, reason} ->
-            {:stop, reason}
-
-          :ignore ->
-            :ignore
-        end
-    end
+    ParamResolution.init_with_fallback(
+      bb.robot,
+      bb.path,
+      param_subscriptions,
+      Map.merge(transmission_values, param_values),
+      &start(base, &1)
+    )
   end
 
   defp joint_name_for_sensor(%{robot: robot_module}, sensor_name) do
@@ -126,56 +117,37 @@ defmodule BB.Sensor.Server do
   end
 
   @impl GenServer
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
-    {transmission_changed?, state} =
-      case TransmissionResolver.handle_change(
-             param_path,
-             state.transmission,
-             state.transmission_subscriptions,
-             state.bb.robot,
-             :sensor,
-             state.sensor_name
-           ) do
-        {:changed, new_transmission} ->
-          {true, %{state | transmission: new_transmission}}
-
-        :ignored ->
-          {false, state}
-      end
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
+    transmission_result =
+      TransmissionResolver.handle_change(
+        param_path,
+        state.transmission,
+        state.transmission_subscriptions,
+        state.transmission_values,
+        state.bb.robot,
+        :sensor,
+        state.sensor_name
+      )
 
     param_result =
       ParamResolution.handle_change(
         param_path,
         state.param_subscriptions,
-        state.raw_opts,
+        state.param_values,
         state.bb.robot
       )
 
-    if transmission_changed? or match?({:changed, _}, param_result) do
-      base_opts =
-        case param_result do
-          {:changed, opts} -> opts
-          :ignored -> Keyword.delete(state.resolved_opts, :sensor_profile)
-        end
+    case {transmission_result, param_result} do
+      {:ignored, :ignored} ->
+        {:noreply, state}
 
-      new_resolved =
-        Keyword.put(
-          base_opts,
-          :sensor_profile,
-          %SensorProfile{joint_name: state.joint_name, transmission: state.transmission}
+      _ ->
+        apply_change(
+          state,
+          changed,
+          changed_or(transmission_result, {state.transmission, state.transmission_values}),
+          changed_or(param_result, state.param_values)
         )
-
-      with {:ok, new_resolved} <-
-             OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
-           {:ok, new_user_state} <-
-             state.callback_module.handle_options(new_resolved, state.user_state) do
-        {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
-      else
-        {:stop, reason} -> {:stop, reason, state}
-        {:error, error} -> {:stop, error, state}
-      end
-    else
-      {:noreply, state}
     end
   end
 
@@ -246,5 +218,85 @@ defmodule BB.Sensor.Server do
   @impl GenServer
   def terminate(reason, state) do
     state.callback_module.terminate(reason, state.user_state)
+  end
+
+  defp start(base, values) do
+    param_values = Map.take(values, Map.keys(base.param_subscriptions))
+
+    resolved_opts =
+      base.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:sensor_profile, %SensorProfile{
+        joint_name: base.joint_name,
+        transmission: base.transmission
+      })
+
+    with {:ok, resolved_opts} <-
+           OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
+      state = %{base | resolved_opts: resolved_opts, param_values: param_values}
+
+      case base.callback_module.init(resolved_opts) do
+        {:ok, user_state} ->
+          {:ok, %{state | user_state: user_state}}
+
+        {:ok, user_state, timeout_or_continue} ->
+          {:ok, %{state | user_state: user_state}, timeout_or_continue}
+
+        {:error, reason} ->
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+
+        :ignore ->
+          :ignore
+      end
+    end
+  end
+
+  defp changed_or({:changed, transmission, values}, _current), do: {transmission, values}
+  defp changed_or({:changed, value}, _current), do: value
+  defp changed_or(:ignored, current), do: current
+
+  # The transmission and parameter values only reach the state once the sensor
+  # has accepted them, so a refusal leaves it running on what it had.
+  defp apply_change(state, changed, {transmission, transmission_values}, param_values) do
+    new_resolved =
+      state.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:sensor_profile, %SensorProfile{
+        joint_name: state.joint_name,
+        transmission: transmission
+      })
+
+    with {:ok, new_resolved} <-
+           OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
+         {:ok, new_user_state} <-
+           state.callback_module.handle_options(new_resolved, state.user_state) do
+      {:noreply,
+       %{
+         state
+         | resolved_opts: new_resolved,
+           param_values: param_values,
+           transmission: transmission,
+           transmission_values: transmission_values,
+           user_state: new_user_state
+       }}
+    else
+      {:stop, reason} ->
+        {:stop, reason, state}
+
+      {:error, reason} ->
+        ParamResolution.reject(
+          state.bb.robot,
+          state.bb.path,
+          changed,
+          Map.merge(state.transmission_values, state.param_values),
+          Map.merge(transmission_values, param_values),
+          reason
+        )
+
+        {:noreply, state}
+    end
   end
 end

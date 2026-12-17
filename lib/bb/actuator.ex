@@ -103,7 +103,9 @@ defmodule BB.Actuator do
       actuator :motor, {MyMotor, max_effort: param([:motion, :max_effort])}
 
   When the parameter changes, `handle_options/2` is called with the new resolved
-  options. Override it to update your state accordingly.
+  options. Override it to update your state accordingly, or return
+  `{:error, reason}` to refuse a value you can't use - see
+  `c:handle_options/2`.
 
   ### Auto-injected Options
 
@@ -177,10 +179,16 @@ defmodule BB.Actuator do
 
       {:bb, :command_rejected, actuator_name, command_id, error}
 
-  when it refuses, and nothing at all when it accepts. `error` is the same
-  `BB.Error` struct `:pubsub` would have returned. `command_id` is whatever the
-  caller passed as `:command_id`, and is `nil` if it passed none - correlating
-  a reply with the command that caused it means setting one.
+  when it refuses, and nothing at all when it accepts. A refusal from either
+  layer is reported alike: the framework's checks (an unsupported payload, a
+  disarmed robot, a missing or stale arm epoch), or the driver answering
+  `c:handle_command/2` with `{:error, reason}` - a hardware write that failed,
+  say. `error` is whatever `:pubsub` would have returned: the framework's
+  `BB.Error` struct, or the driver's `reason` exactly as it gave it, which
+  drivers in this ecosystem make a `BB.Error` by convention but need not.
+  `command_id` is whatever the caller passed as `:command_id`, and is `nil` if
+  it passed none - correlating a reply with the command that caused it means
+  setting one.
 
       ref = make_ref()
 
@@ -192,13 +200,22 @@ defmodule BB.Actuator do
         )
 
       receive do
-        {:bb, :command_rejected, :servo, ^ref, error} -> Logger.error(Exception.message(error))
+        {:bb, :command_rejected, :servo, ^ref, error} -> Logger.error(inspect(error))
       after
         0 -> :ok
       end
 
   The reply goes to whichever process made the call, so a command sent from
-  inside a `Task` is answered to the task and not to whoever started it.
+  inside a `Task` is answered to the task and not to whoever started it. A
+  caller that sets the option must also handle the message: a loop commanding a
+  driver that refuses every tick gets one per tick, and its mailbox grows if
+  it never reads them.
+
+  Only a refusal made while the command is being handled is reported. A driver
+  that accepts a command and fails afterwards - a stall or an overload noticed
+  later - has nothing to answer, and one that crashes or returns `{:stop, ...}`
+  from `c:handle_command/2` takes the actuator down rather than replying.
+  Neither reaches the caller here.
 
   The option is `:direct` only, and raises `Spark.Options.ValidationError`
   anywhere else: `:pubsub` returns the refusal already, and a `:broadcast`
@@ -262,10 +279,27 @@ defmodule BB.Actuator do
 
   Return `{:ok, state}` or `{:ok, state, timeout_or_continue}` on success,
   `{:stop, reason}` to abort startup, or `:ignore` to skip this actuator.
+
+  Return `{:error, reason}` to refuse the parameter values the options were
+  resolved from, before touching any hardware. The refusal is reported as one
+  from `c:handle_options/2` is, every option taken from a parameter is put
+  back to the parameter's declared default, and `init/1` is called once more
+  with the defaults. Parameters the robot's topology reads - the joint's
+  transmission or limits, say - are reported too but never put back, because
+  every other component depends on them. The actuator stops if the defaults
+  are refused too, or if no parameter could be put back. This happens on
+  every start, including a restart while the robot is armed. Return
+  `{:stop, reason}` for anything else, such as hardware that can't be
+  reached. See "Refusing a value" in `BB.Parameter`.
+
+  The defaults may be less conservative than the refused values - a higher
+  speed or effort limit than the one stored - so give a parameter that limits
+  the hardware a conservative default.
   """
   @callback init(opts :: keyword()) ::
               {:ok, state :: term()}
               | {:ok, state :: term(), timeout() | :hibernate | {:continue, term()}}
+              | {:error, reason :: term()}
               | {:stop, reason :: term()}
               | :ignore
 
@@ -277,11 +311,17 @@ defmodule BB.Actuator do
   the robot is armed and translated the payload from joint-space into
   motor-space, so the values are ready to write to hardware.
 
-  The reply is used only by callers that wait for one - those that chose
+  The reply is used by callers that wait for one - those that chose
   `delivery: :pubsub`. Returning `{:noreply, state}` replies `{:ok, :accepted}`
   to such a caller, which the send functions report as `:ok`. Only an
-  `{:error, reason}` reply tells a caller its command was refused, and under
-  `:broadcast` or `:direct` it is discarded along with the rest.
+  `{:error, reason}` reply tells a caller its command was refused. Under
+  `:direct` that one reply also reaches a caller that asked for
+  `reply_on_reject?`, as `{:bb, :command_rejected, ...}`; every other reply
+  under `:broadcast` or `:direct` is discarded.
+
+  So when a hardware write fails, reply `{:error, reason}` - ideally a
+  `BB.Error` such as `BB.Error.Hardware.DeviceError` - rather than
+  `{:noreply, state}`. It is the only way the caller hears about it.
 
       @impl BB.Actuator
       def handle_command(%BB.Message{payload: %Command.Position{} = cmd}, state) do
@@ -338,10 +378,24 @@ defmodule BB.Actuator do
   Called when a referenced parameter changes. The `new_opts` contain all options
   with the updated parameter value(s) resolved.
 
-  Return `{:ok, new_state}` to update state, or `{:stop, reason}` to shut down.
+  Return:
+
+  - `{:ok, new_state}` to accept the new options.
+  - `{:error, reason}` to refuse them. The actuator keeps running on its previous
+    options and state, and the runtime puts the parameter back to the value
+    the actuator kept and publishes `BB.Parameter.Rejected`. Leave the hardware
+    exactly as it was: refusing after applying part of a change is a bug.
+    Prefer a `BB.Error` for `reason`.
+  - `{:stop, reason}` to shut down.
+
+  Don't refuse a change that makes the hardware safer, such as a lower speed or
+  effort limit: refusing keeps the old, less safe value in force. Stop instead.
+  See "Refusing a value" in `BB.Parameter`.
   """
   @callback handle_options(new_opts :: keyword(), state :: term()) ::
-              {:ok, new_state :: term()} | {:stop, reason :: term()}
+              {:ok, new_state :: term()}
+              | {:error, reason :: term()}
+              | {:stop, reason :: term()}
 
   @doc """
   Handle synchronous calls other than commands.
@@ -680,8 +734,9 @@ defmodule BB.Actuator do
 
   @reply_on_reject_doc """
   Have the actuator send `{:bb, :command_rejected, actuator_name, command_id, \
-  error}` to the calling process when it refuses the command, rather than \
-  refusing in silence. Valid only with `delivery: :direct`.\
+  error}` to the calling process when it refuses the command, whether the \
+  framework or the driver refuses it, rather than refusing in silence. Valid \
+  only with `delivery: :direct`.\
   """
 
   # Spelled out per command rather than shared, because the default is the one
@@ -843,14 +898,16 @@ defmodule BB.Actuator do
   > #### `:broadcast` and `:direct` cannot report a refusal {: .warning}
   >
   > Neither waits for the actuator, so both return `:ok` whether the command
-  > was accepted or thrown out. The refusal reaches the log and a
-  > `[:bb, :actuator, :rejected]` telemetry event, and nowhere else — matching
-  > on `{:error, reason}` there is a branch that can never run.
+  > was accepted or thrown out. A refusal by the framework reaches the log and
+  > a `[:bb, :actuator, :rejected]` telemetry event, and one by the driver
+  > reaches whatever the driver logs, and nowhere else — matching on
+  > `{:error, reason}` there is a branch that can never run.
   >
-  > This is how a disarmed robot, an unsupported payload or a stale arm epoch
-  > goes unnoticed. Under `:direct`, `reply_on_reject?: true` has the actuator
-  > message the caller instead of staying silent; `:broadcast` has no such
-  > remedy, because a published command has no one caller to answer.
+  > This is how a disarmed robot, an unsupported payload, a stale arm epoch or
+  > a hardware write the driver refused goes unnoticed. Under `:direct`,
+  > `reply_on_reject?: true` has the actuator message the caller about any of
+  > them instead of staying silent; `:broadcast` has no such remedy, because a
+  > published command has no one caller to answer.
   >
 
   ## Commanding several joints
@@ -1086,8 +1143,9 @@ defmodule BB.Actuator do
   > #### A stop you didn't wait for is a stop you can't confirm {: .warning}
   >
   > Under the default `:broadcast` this returns `:ok` even when the robot is
-  > disarmed, the arm epoch is stale, or the driver never declared
-  > `Command.Stop` - none of which stop the joint. Use `delivery: :pubsub` when
+  > disarmed, the arm epoch is stale, the driver never declared
+  > `Command.Stop`, or the driver refused the stop itself - none of which stop
+  > the joint. Use `delivery: :pubsub` when
   > the stop has to be confirmed, or `delivery: :direct` with
   > `reply_on_reject?: true` when it has to be prompt and you still want to
   > hear about a refusal.

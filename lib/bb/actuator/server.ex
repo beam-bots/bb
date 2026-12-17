@@ -48,8 +48,13 @@ defmodule BB.Actuator.Server do
 
       {:bb, :command_rejected, actuator_name, command_id, error}
 
-  to `reply_to`. `nil` there means nobody is listening, which is the case for
-  every published command - the topic has no one caller to answer.
+  to `reply_to`. That covers both a refusal by the checks above and the
+  driver's own: a `{:reply, {:error, reason}, state}` reply from
+  `c:BB.Actuator.handle_command/2` (or its four-element form) is reported with
+  `reason` as `error`, exactly as the driver gave it. A driver that accepts a
+  command and fails later, or that stops the server, is not reported here.
+  `nil` there means nobody is listening, which is the case for every published
+  command - the topic has no one caller to answer.
   """
 
   use GenServer
@@ -76,10 +81,12 @@ defmodule BB.Actuator.Server do
     :resolved_opts,
     :raw_opts,
     :param_subscriptions,
+    :param_values,
     :command_topic,
     :command_payloads,
     :transmission,
     :transmission_subscriptions,
+    :transmission_values,
     :joint,
     :joint_name,
     :actuator_name,
@@ -91,11 +98,13 @@ defmodule BB.Actuator.Server do
           callback_module: module(),
           resolved_opts: keyword(),
           raw_opts: keyword(),
-          param_subscriptions: %{[atom()] => atom()},
+          param_subscriptions: ParamResolution.subscriptions(),
+          param_values: ParamResolution.values(),
           command_topic: [atom()],
           command_payloads: [module()],
           transmission: Transmission.t() | nil,
-          transmission_subscriptions: %{atom() => [atom()]},
+          transmission_subscriptions: TransmissionResolver.subscriptions(),
+          transmission_values: TransmissionResolver.values(),
           joint: map() | nil,
           joint_name: atom() | nil,
           actuator_name: atom() | nil,
@@ -124,63 +133,41 @@ defmodule BB.Actuator.Server do
     {param_subscriptions, resolved_opts} =
       ParamResolution.resolve_and_subscribe(raw_opts, bb.robot)
 
+    param_values = ParamResolution.values(param_subscriptions, resolved_opts)
+
     command_topic = [:actuator | bb.path]
 
     actuator_name = List.last(bb.path)
     {joint, joint_name} = joint_for_actuator(bb)
 
-    {transmission, transmission_subscriptions} =
+    {transmission, transmission_subscriptions, transmission_values} =
       if actuator_name do
         TransmissionResolver.resolve_and_subscribe(bb.robot, :actuator, actuator_name)
       else
-        {nil, %{}}
+        {nil, %{}, %{}}
       end
 
-    motor_profile = MotorProfile.from_joint(joint, transmission)
-    resolved_opts = Keyword.put(resolved_opts, :motor_profile, motor_profile)
+    base = %__MODULE__{
+      callback_module: callback_module,
+      raw_opts: raw_opts,
+      param_subscriptions: param_subscriptions,
+      command_topic: command_topic,
+      transmission: transmission,
+      transmission_subscriptions: transmission_subscriptions,
+      transmission_values: transmission_values,
+      joint: joint,
+      joint_name: joint_name,
+      actuator_name: actuator_name,
+      bb: bb
+    }
 
-    case OptionsSchema.validate(callback_module, resolved_opts, @framework_keys) do
-      {:error, error} ->
-        {:stop, error}
-
-      {:ok, resolved_opts} ->
-        # Asked after validation, because a driver may derive its accepted
-        # payloads from its own options. The same list gates every transport,
-        # so narrowing holds for cast and call too, not just the published path.
-        #
-        command_payloads = callback_module.command_payloads(resolved_opts)
-
-        BB.PubSub.subscribe(bb.robot, command_topic, message_types: command_payloads)
-
-        base = %__MODULE__{
-          callback_module: callback_module,
-          resolved_opts: resolved_opts,
-          raw_opts: raw_opts,
-          param_subscriptions: param_subscriptions,
-          command_topic: command_topic,
-          command_payloads: command_payloads,
-          transmission: transmission,
-          transmission_subscriptions: transmission_subscriptions,
-          joint: joint,
-          joint_name: joint_name,
-          actuator_name: actuator_name,
-          bb: bb
-        }
-
-        case callback_module.init(resolved_opts) do
-          {:ok, user_state} ->
-            {:ok, %{base | user_state: user_state}}
-
-          {:ok, user_state, timeout_or_continue} ->
-            {:ok, %{base | user_state: user_state}, timeout_or_continue}
-
-          {:stop, reason} ->
-            {:stop, reason}
-
-          :ignore ->
-            :ignore
-        end
-    end
+    ParamResolution.init_with_fallback(
+      bb.robot,
+      bb.path,
+      param_subscriptions,
+      Map.merge(transmission_values, param_values),
+      &start(base, &1)
+    )
   end
 
   defp joint_for_actuator(%{robot: robot_module, path: path}) do
@@ -196,56 +183,37 @@ defmodule BB.Actuator.Server do
   end
 
   @impl GenServer
-  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{}}}, state) do
-    {transmission_changed?, state} =
-      case TransmissionResolver.handle_change(
-             param_path,
-             state.transmission,
-             state.transmission_subscriptions,
-             state.bb.robot,
-             :actuator,
-             state.actuator_name
-           ) do
-        {:changed, new_transmission} ->
-          {true, %{state | transmission: new_transmission}}
-
-        :ignored ->
-          {false, state}
-      end
+  def handle_info({:bb, [:param | param_path], %{payload: %ParameterChanged{} = changed}}, state) do
+    transmission_result =
+      TransmissionResolver.handle_change(
+        param_path,
+        state.transmission,
+        state.transmission_subscriptions,
+        state.transmission_values,
+        state.bb.robot,
+        :actuator,
+        state.actuator_name
+      )
 
     param_result =
       ParamResolution.handle_change(
         param_path,
         state.param_subscriptions,
-        state.raw_opts,
+        state.param_values,
         state.bb.robot
       )
 
-    if transmission_changed? or match?({:changed, _}, param_result) do
-      base_opts =
-        case param_result do
-          {:changed, opts} -> opts
-          :ignored -> Keyword.delete(state.resolved_opts, :motor_profile)
-        end
+    case {transmission_result, param_result} do
+      {:ignored, :ignored} ->
+        {:noreply, state}
 
-      new_resolved =
-        Keyword.put(
-          base_opts,
-          :motor_profile,
-          MotorProfile.from_joint(state.joint, state.transmission)
+      _ ->
+        apply_change(
+          state,
+          changed,
+          changed_or(transmission_result, {state.transmission, state.transmission_values}),
+          changed_or(param_result, state.param_values)
         )
-
-      with {:ok, new_resolved} <-
-             OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
-           {:ok, new_user_state} <-
-             state.callback_module.handle_options(new_resolved, state.user_state) do
-        {:noreply, %{state | resolved_opts: new_resolved, user_state: new_user_state}}
-      else
-        {:stop, reason} -> {:stop, reason, state}
-        {:error, error} -> {:stop, error, state}
-      end
-    else
-      {:noreply, state}
     end
   end
 
@@ -345,7 +313,7 @@ defmodule BB.Actuator.Server do
       :ok ->
         message
         |> Transmission.apply_to_command(state.transmission)
-        |> delegate_handle_command(transport, state)
+        |> delegate_handle_command(transport, reply_to, state)
 
       {:error, reason, error} ->
         refuse(message, reason, error, transport, reply_to, state)
@@ -440,8 +408,9 @@ defmodule BB.Actuator.Server do
   # Every refusal `authorise/2` can produce comes through here, so an
   # unsupported payload, a disarmed robot and a stale arm epoch are all
   # reported alike — the last of these being the one the cast transport could
-  # never see before.
-  @spec notify_rejection(pid() | nil, Message.t(), Exception.t(), t()) :: :ok
+  # never see before. So does a driver's `{:error, reason}` reply, whose reason
+  # is passed on as the driver gave it, the same as the call transport does.
+  @spec notify_rejection(pid() | nil, Message.t(), term(), t()) :: :ok
   defp notify_rejection(nil, _message, _error, _state), do: :ok
 
   defp notify_rejection(reply_to, message, error, state) when is_pid(reply_to) do
@@ -450,12 +419,15 @@ defmodule BB.Actuator.Server do
     :ok
   end
 
-  defp delegate_handle_command(message, transport, state) do
+  defp delegate_handle_command(message, transport, reply_to, state) do
     case state.callback_module.handle_command(message, state.user_state) do
       {:reply, reply, new_user_state} ->
+        notify_driver_refusal(reply, reply_to, message, state)
         command_reply(transport, reply, %{state | user_state: new_user_state})
 
       {:reply, reply, new_user_state, timeout_or_continue} ->
+        notify_driver_refusal(reply, reply_to, message, state)
+
         command_reply(
           transport,
           reply,
@@ -479,8 +451,19 @@ defmodule BB.Actuator.Server do
     end
   end
 
-  # Only the synchronous transport has anywhere to put a reply; the others are
-  # fire-and-forget and the server is answering `handle_cast`/`handle_info`.
+  # Published and called commands carry no `reply_to`, so only a cast whose
+  # caller asked for `reply_on_reject?` hears about a driver's refusal here —
+  # the call transport gets the same error as its reply instead.
+  @spec notify_driver_refusal(term(), pid() | nil, Message.t(), t()) :: :ok
+  defp notify_driver_refusal({:error, error}, reply_to, message, state),
+    do: notify_rejection(reply_to, message, error, state)
+
+  defp notify_driver_refusal(_reply, _reply_to, _message, _state), do: :ok
+
+  # Only the synchronous transport can put the reply itself anywhere; the
+  # others are fire-and-forget and the server is answering
+  # `handle_cast`/`handle_info`. A refusal reaches a cast's caller through
+  # `notify_rejection/4` instead.
   defp command_reply(transport, reply, state, timeout_or_continue \\ nil)
   defp command_reply(:call, reply, state, nil), do: {:reply, reply, state}
 
@@ -509,5 +492,94 @@ defmodule BB.Actuator.Server do
   @impl GenServer
   def terminate(reason, state) do
     state.callback_module.terminate(reason, state.user_state)
+  end
+
+  defp start(base, values) do
+    param_values = Map.take(values, Map.keys(base.param_subscriptions))
+
+    resolved_opts =
+      base.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:motor_profile, MotorProfile.from_joint(base.joint, base.transmission))
+
+    with {:ok, resolved_opts} <-
+           OptionsSchema.validate(base.callback_module, resolved_opts, @framework_keys) do
+      # Asked after validation, because a driver may derive its accepted
+      # payloads from its own options. The same list gates every transport,
+      # so narrowing holds for cast and call too, not just the published path.
+      #
+      command_payloads = base.callback_module.command_payloads(resolved_opts)
+
+      BB.PubSub.subscribe(base.bb.robot, base.command_topic, message_types: command_payloads)
+
+      state = %{
+        base
+        | resolved_opts: resolved_opts,
+          param_values: param_values,
+          command_payloads: command_payloads
+      }
+
+      case base.callback_module.init(resolved_opts) do
+        {:ok, user_state} ->
+          {:ok, %{state | user_state: user_state}}
+
+        {:ok, user_state, timeout_or_continue} ->
+          {:ok, %{state | user_state: user_state}, timeout_or_continue}
+
+        {:error, reason} ->
+          # Starting again on other options may accept other payloads.
+          BB.PubSub.unsubscribe(base.bb.robot, base.command_topic)
+          {:error, reason}
+
+        {:stop, reason} ->
+          {:stop, reason}
+
+        :ignore ->
+          :ignore
+      end
+    end
+  end
+
+  defp changed_or({:changed, transmission, values}, _current), do: {transmission, values}
+  defp changed_or({:changed, value}, _current), do: value
+  defp changed_or(:ignored, current), do: current
+
+  # The transmission and parameter values only reach the state once the
+  # actuator has accepted them, so a refusal leaves it running on what it had.
+  defp apply_change(state, changed, {transmission, transmission_values}, param_values) do
+    new_resolved =
+      state.raw_opts
+      |> ParamResolution.substitute(param_values)
+      |> Keyword.put(:motor_profile, MotorProfile.from_joint(state.joint, transmission))
+
+    with {:ok, new_resolved} <-
+           OptionsSchema.validate(state.callback_module, new_resolved, @framework_keys),
+         {:ok, new_user_state} <-
+           state.callback_module.handle_options(new_resolved, state.user_state) do
+      {:noreply,
+       %{
+         state
+         | resolved_opts: new_resolved,
+           param_values: param_values,
+           transmission: transmission,
+           transmission_values: transmission_values,
+           user_state: new_user_state
+       }}
+    else
+      {:stop, reason} ->
+        {:stop, reason, state}
+
+      {:error, reason} ->
+        ParamResolution.reject(
+          state.bb.robot,
+          state.bb.path,
+          changed,
+          Map.merge(state.transmission_values, state.param_values),
+          Map.merge(transmission_values, param_values),
+          reason
+        )
+
+        {:noreply, state}
+    end
   end
 end

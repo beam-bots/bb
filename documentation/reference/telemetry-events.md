@@ -251,6 +251,27 @@ Emitted by a `BB.Loop` on each tick or observation that has a valid time delta. 
 | `clock` | `{:rate, float} \| :external` | The loop's clock, with rates in hertz |
 | `label` | `atom \| nil` | The `:label` given to `BB.Loop.new/2`, which tells apart loops that share a path; `nil` if unset |
 
+## Parameter Events
+
+### `[:bb, :parameter, :rejected]`
+
+Counter emitted by a component's server when the component refuses a parameter value - its `handle_options/2` or `init/1` returned `{:error, reason}`, or the value failed its `options_schema/0`. A running component keeps the value it had. One refusing the values it is started with goes back to its parameters' declared defaults, or stops if it refuses those too. See "Refusing a value" in `BB.Parameter`.
+
+**Measurements:**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `count` | `integer` | Always `1` |
+
+**Metadata:**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `robot` | `atom` | Robot module |
+| `path` | `[atom]` | The parameter whose value was refused |
+| `component` | `[atom] \| module` | The refusing component's path, or its handler module for a command |
+| `reason` | `term` | The reason the component gave |
+
 ## Diagnostic Events
 
 > #### Deprecated {: .warning}

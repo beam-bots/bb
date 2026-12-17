@@ -214,7 +214,11 @@ defmodule BB.Safety do
   and its category's limit. A disarm requested while the disarm command is
   already running waits for that command rather than starting another. While
   it runs, the robot is in its pre-disarm state, where only commands that
-  list that state in `allowed_states` can start. If
+  list that state in `allowed_states` can start. If the robot is disarmed
+  directly, and even re-armed, before the command starts, the command starts
+  on whatever the robot is by then: re-armed, it disarms the new arming,
+  pre-disarm work and all, and left disarmed, it is treated as a disarm on a
+  disarmed robot. If
   the command still can't start, for example because the runtime has
   stopped, this function disarms the hardware directly through the safety
   controller, skipping the command's pre-disarm work, rather than leaving the
@@ -241,9 +245,6 @@ defmodule BB.Safety do
         Controller.disarm(robot_module, opts)
 
       command_name ->
-        # The command may be refused - while an arm command is still running,
-        # the robot is `:disarmed` - and must not leave that arm to go ahead.
-        Controller.fence_arming(robot_module)
         route_disarm(robot_module, command_name, opts)
     end
   end
