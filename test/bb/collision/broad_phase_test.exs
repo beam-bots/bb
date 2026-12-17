@@ -6,6 +6,7 @@ defmodule BB.Collision.BroadPhaseTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision.BroadPhase
+  alias BB.Error.Invalid.CollisionMesh
   alias BB.Math.{Quaternion, Transform, Vec3}
 
   describe "overlap?/2" do
@@ -173,12 +174,22 @@ defmodule BB.Collision.BroadPhaseTest do
 
       {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
 
-      assert_in_delta Vec3.x(min_pt), -1.0, 0.001
-      assert_in_delta Vec3.y(min_pt), -2.0, 0.001
-      assert_in_delta Vec3.z(min_pt), -0.5, 0.001
-      assert_in_delta Vec3.x(max_pt), 1.0, 0.001
-      assert_in_delta Vec3.y(max_pt), 2.0, 0.001
-      assert_in_delta Vec3.z(max_pt), 0.5, 0.001
+      assert_in_delta Vec3.x(min_pt), -0.5, 0.001
+      assert_in_delta Vec3.y(min_pt), -1.0, 0.001
+      assert_in_delta Vec3.z(min_pt), -0.25, 0.001
+      assert_in_delta Vec3.x(max_pt), 0.5, 0.001
+      assert_in_delta Vec3.y(max_pt), 1.0, 0.001
+      assert_in_delta Vec3.z(max_pt), 0.25, 0.001
+    end
+
+    test "an unrotated box's AABB is the size of its declared sides" do
+      geometry = {:box, %{x: 0.3, y: 0.2, z: 0.1}}
+
+      size = geometry |> BroadPhase.compute_aabb(Transform.identity()) |> BroadPhase.size()
+
+      assert_in_delta Vec3.x(size), 0.3, 1.0e-9
+      assert_in_delta Vec3.y(size), 0.2, 1.0e-9
+      assert_in_delta Vec3.z(size), 0.1, 1.0e-9
     end
 
     test "box rotated 45 degrees around Z" do
@@ -188,15 +199,14 @@ defmodule BB.Collision.BroadPhaseTest do
 
       {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
 
-      # When rotated 45 degrees, the AABB expands
-      # sqrt(2) ≈ 1.414
-      expected_extent = :math.sqrt(2)
+      # A unit cube turned 45 degrees reaches half its diagonal along X and Y
+      expected_extent = :math.sqrt(2) / 2
       assert_in_delta Vec3.x(min_pt), -expected_extent, 0.001
       assert_in_delta Vec3.y(min_pt), -expected_extent, 0.001
-      assert_in_delta Vec3.z(min_pt), -1.0, 0.001
+      assert_in_delta Vec3.z(min_pt), -0.5, 0.001
       assert_in_delta Vec3.x(max_pt), expected_extent, 0.001
       assert_in_delta Vec3.y(max_pt), expected_extent, 0.001
-      assert_in_delta Vec3.z(max_pt), 1.0, 0.001
+      assert_in_delta Vec3.z(max_pt), 0.5, 0.001
     end
 
     test "box with translation" do
@@ -207,12 +217,12 @@ defmodule BB.Collision.BroadPhaseTest do
 
       {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
 
-      assert_in_delta Vec3.x(min_pt), 9.5, 0.001
-      assert_in_delta Vec3.y(min_pt), 19.5, 0.001
-      assert_in_delta Vec3.z(min_pt), 29.5, 0.001
-      assert_in_delta Vec3.x(max_pt), 10.5, 0.001
-      assert_in_delta Vec3.y(max_pt), 20.5, 0.001
-      assert_in_delta Vec3.z(max_pt), 30.5, 0.001
+      assert_in_delta Vec3.x(min_pt), 9.75, 0.001
+      assert_in_delta Vec3.y(min_pt), 19.75, 0.001
+      assert_in_delta Vec3.z(min_pt), 29.75, 0.001
+      assert_in_delta Vec3.x(max_pt), 10.25, 0.001
+      assert_in_delta Vec3.y(max_pt), 20.25, 0.001
+      assert_in_delta Vec3.z(max_pt), 30.25, 0.001
     end
   end
 
@@ -251,6 +261,15 @@ defmodule BB.Collision.BroadPhaseTest do
       assert_in_delta Vec3.z(max_pt), 2.0, 0.001
     end
 
+    test "mesh with a negative scale is inverted through its origin" do
+      path = Path.join(@fixtures_dir, "cube.stl")
+      geometry = {:mesh, %{filename: path, scale: -2.0}}
+
+      assert {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, Transform.identity())
+      assert {Vec3.x(min_pt), Vec3.y(min_pt), Vec3.z(min_pt)} == {-2.0, -2.0, -2.0}
+      assert {Vec3.x(max_pt), Vec3.y(max_pt), Vec3.z(max_pt)} == {0.0, 0.0, 0.0}
+    end
+
     test "mesh with translation" do
       path = Path.join(@fixtures_dir, "cube.stl")
       geometry = {:mesh, %{filename: path, scale: 1.0}}
@@ -264,30 +283,73 @@ defmodule BB.Collision.BroadPhaseTest do
       assert_in_delta Vec3.x(max_pt), 6.0, 0.001
     end
 
-    test "mesh with non-existent file returns placeholder AABB" do
+    test "mesh with non-existent file raises" do
       geometry = {:mesh, %{filename: "/nonexistent/model.stl", scale: 1.0}}
 
-      transform =
-        Transform.from_position_quaternion(Vec3.new(5.0, 0.0, 0.0), Quaternion.identity())
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
 
-      {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
-
-      # Placeholder is a unit sphere around the translation
-      assert_in_delta Vec3.x(min_pt), 4.0, 0.001
-      assert_in_delta Vec3.x(max_pt), 6.0, 0.001
+      assert %{filename: "/nonexistent/model.stl", reason: {:file_stat_error, :enoent}} = error
     end
 
-    test "mesh without filename returns placeholder AABB" do
-      geometry = {:mesh, %{other_data: "something"}}
+    @tag :tmp_dir
+    test "mesh whose file isn't an STL raises", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "garbage.stl")
+      File.write!(path, "not a mesh")
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
 
-      transform =
-        Transform.from_position_quaternion(Vec3.new(5.0, 0.0, 0.0), Quaternion.identity())
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
 
-      {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, transform)
+      assert %{filename: ^path, reason: :invalid_stl} = error
+    end
 
-      # Placeholder is a unit sphere around the translation
-      assert_in_delta Vec3.x(min_pt), 4.0, 0.001
-      assert_in_delta Vec3.x(max_pt), 6.0, 0.001
+    @tag :tmp_dir
+    test "mesh whose binary STL holds NaN coordinates raises", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "nan.stl")
+      nan_triangle = :binary.copy(<<0xFF>>, 50)
+      File.write!(path, :binary.copy(<<0>>, 80) <> <<1::little-unsigned-32>> <> nan_triangle)
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
+
+      assert %{filename: ^path, reason: :invalid_stl} = error
+    end
+
+    @tag :tmp_dir
+    test "mesh whose ASCII STL has no vertices raises", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "empty.stl")
+      File.write!(path, "solid empty\nendsolid empty\n")
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+
+      error =
+        assert_raise CollisionMesh, fn ->
+          BroadPhase.compute_aabb(geometry, Transform.identity())
+        end
+
+      assert %{filename: ^path, reason: :no_vertices_found} = error
+    end
+
+    test "mesh rotated 90 degrees around Z keeps its box in the mesh's own frame" do
+      path = Path.join(@fixtures_dir, "cube.stl")
+      geometry = {:mesh, %{filename: path, scale: 1.0}}
+      rotation = Quaternion.from_axis_angle(Vec3.unit_z(), :math.pi() / 2)
+
+      {min_pt, max_pt} = BroadPhase.compute_aabb(geometry, Transform.from_quaternion(rotation))
+
+      assert_in_delta Vec3.x(min_pt), -1.0, 0.001
+      assert_in_delta Vec3.y(min_pt), 0.0, 0.001
+      assert_in_delta Vec3.z(min_pt), 0.0, 0.001
+      assert_in_delta Vec3.x(max_pt), 0.0, 0.001
+      assert_in_delta Vec3.y(max_pt), 1.0, 0.001
+      assert_in_delta Vec3.z(max_pt), 1.0, 0.001
     end
   end
 

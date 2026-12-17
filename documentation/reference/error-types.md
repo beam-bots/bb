@@ -342,6 +342,28 @@ Invalid command definition.
 
 **Severity:** `:error`
 
+### CollisionMesh
+
+A collision mesh could not be loaded: its file is missing, unreadable, not
+an STL, malformed (a vertex that doesn't parse, a facet without three
+vertices, an ASCII token out of place, an ASCII file cut short before
+`endsolid`, or a binary file whose size doesn't match its triangle count),
+or has no vertices, or its filename is relative and the robot module
+doesn't belong to a loaded application whose priv directory it could be
+resolved against. Raised by `BB.Collision` checks and
+`BB.Collision.Mesh.load_bounds!/1`.
+
+**Module:** `BB.Error.Invalid.CollisionMesh`
+
+**Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `filename` | `String.t` | Resolved path that was loaded, or the declared filename when the reason is `{:no_application, _}` |
+| `reason` | `term` | Error from `BB.Collision.Mesh.load_bounds/1`, or `{:no_application, robot_module}` |
+
+**Severity:** `:error`
+
 ### JointConfig
 
 Invalid joint configuration.

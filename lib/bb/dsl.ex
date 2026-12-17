@@ -563,18 +563,18 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       x: [
-        type: unit_type(compatible: :meter),
-        doc: "The length of the X axis side",
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
+        doc: "The full length of the side along the X axis (not a half-extent)",
         required: true
       ],
       y: [
-        type: unit_type(compatible: :meter),
-        doc: "The length of the Y axis side",
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
+        doc: "The full length of the side along the Y axis (not a half-extent)",
         required: true
       ],
       z: [
-        type: unit_type(compatible: :meter),
-        doc: "The length of the Z axis side",
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
+        doc: "The full length of the side along the Z axis (not a half-extent)",
         required: true
       ]
     ]
@@ -592,12 +592,12 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The distance from the center to the circumference",
         required: true
       ],
       height: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The height of the cylinder",
         required: true
       ]
@@ -616,7 +616,7 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The distance from the center of the sphere to your edge",
         required: true
       ]
@@ -637,12 +637,12 @@ defmodule BB.Dsl do
     imports: [BB.Unit],
     schema: [
       radius: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The radius of the capsule (cylinder and hemispherical caps)",
         required: true
       ],
       height: [
-        type: unit_type(compatible: :meter),
+        type: unit_type(compatible: :meter, min: ~u(0 meter)),
         doc: "The height of the cylindrical portion (between cap centres)",
         required: true
       ]
@@ -653,6 +653,15 @@ defmodule BB.Dsl do
     name: :mesh,
     describe: """
     A mesh object specified by a filename
+
+    Collision checking reads STL files (binary or ASCII) only, and bounds the
+    mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+    the box turns with the link. It resolves a relative `filename` against
+    the priv directory (`:code.priv_dir/1`) of the application that defines
+    the robot module, and uses an absolute one as it is. A collision check
+    raises `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
+    The URDF exporter writes `filename` exactly as declared.
     """,
     target: BB.Dsl.Mesh,
     identifier: {:auto, :unique_integer},
@@ -660,12 +669,14 @@ defmodule BB.Dsl do
     schema: [
       filename: [
         type: :string,
-        doc: "The path to the 3D model",
+        doc:
+          "The path to the 3D model. Collision checking resolves a relative path against the robot application's priv directory",
         required: true
       ],
       scale: [
-        type: :number,
-        doc: "A scale factor for the mest",
+        type: {:custom, BB.Dsl.Mesh, :validate_scale, []},
+        doc:
+          "A non-zero scale factor for the mesh, applied to every axis. A negative scale inverts it through its origin rather than mirroring it in one plane",
         required: false,
         default: 1
       ]

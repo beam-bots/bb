@@ -47,7 +47,16 @@ defmodule BB.Collision.BroadPhase do
   - `{:sphere, %{radius: float()}}` - Sphere
   - `{:capsule, %{radius: float(), length: float()}}` - Capsule (cylinder with spherical caps)
   - `{:cylinder, %{radius: float(), height: float()}}` - Cylinder (treated as capsule)
-  - `{:box, %{x: float(), y: float(), z: float()}}` - Box
+  - `{:box, %{x: float(), y: float(), z: float()}}` - Box, with `x`, `y` and `z`
+    the full side lengths (not half-extents), as declared in the DSL
+  - `{:mesh, %{filename: String.t(), scale: float()}}` - Mesh, bounded by the
+    axis-aligned box of its vertices in its own frame, scaled (a negative
+    scale inverts it through its origin) and then transformed with it
+
+  A mesh's `filename` is loaded as given, so a relative one is read from the
+  working directory; `BB.Collision` resolves a robot's relative mesh
+  filenames against its application's priv directory before calling this.
+  Raises `BB.Error.Invalid.CollisionMesh` if a mesh's file can't be loaded.
 
   ## Examples
 
@@ -103,77 +112,30 @@ defmodule BB.Collision.BroadPhase do
     compute_aabb({:capsule, %{radius: r, length: h}}, transform)
   end
 
-  def compute_aabb({:box, %{x: hx, y: hy, z: hz}}, transform) do
-    # For an oriented box, we need to transform all 8 corners and find bounds
-    centre = Transform.get_translation(transform)
-    orientation = Transform.get_quaternion(transform)
-
-    # Half extents in each direction
-    corners = [
-      Vec3.new(hx, hy, hz),
-      Vec3.new(hx, hy, -hz),
-      Vec3.new(hx, -hy, hz),
-      Vec3.new(hx, -hy, -hz),
-      Vec3.new(-hx, hy, hz),
-      Vec3.new(-hx, hy, -hz),
-      Vec3.new(-hx, -hy, hz),
-      Vec3.new(-hx, -hy, -hz)
-    ]
-
-    # Transform corners to world space
-    world_corners =
-      Enum.map(corners, fn local ->
-        Vec3.add(centre, Quaternion.rotate_vector(orientation, local))
-      end)
-
-    # Find min/max
-    xs = Enum.map(world_corners, &Vec3.x/1)
-    ys = Enum.map(world_corners, &Vec3.y/1)
-    zs = Enum.map(world_corners, &Vec3.z/1)
-
-    {Vec3.new(Enum.min(xs), Enum.min(ys), Enum.min(zs)),
-     Vec3.new(Enum.max(xs), Enum.max(ys), Enum.max(zs))}
+  def compute_aabb({:box, %{x: x, y: y, z: z}}, transform) do
+    half_extents = Vec3.new(x / 2, y / 2, z / 2)
+    transform_local_aabb({Vec3.negate(half_extents), half_extents}, transform)
   end
 
   def compute_aabb({:mesh, %{filename: filename, scale: scale}}, transform) do
-    case Mesh.load_bounds(filename) do
-      {:ok, bounds} ->
-        # Transform the mesh AABB to world space
-        transform_mesh_aabb(bounds.aabb, scale, transform)
-
-      {:error, _} ->
-        # Fall back to placeholder (unit sphere AABB)
-        centre = Transform.get_translation(transform)
-        offset = Vec3.new(1.0, 1.0, 1.0)
-        {Vec3.subtract(centre, offset), Vec3.add(centre, offset)}
-    end
+    Mesh.load_bounds!(filename).aabb
+    |> Mesh.scale_aabb(scale)
+    |> transform_local_aabb(transform)
   end
 
-  def compute_aabb({:mesh, _mesh_data}, transform) do
-    # Mesh without filename - use placeholder
-    centre = Transform.get_translation(transform)
-    offset = Vec3.new(1.0, 1.0, 1.0)
-    {Vec3.subtract(centre, offset), Vec3.add(centre, offset)}
-  end
-
-  defp transform_mesh_aabb({local_min, local_max}, scale, transform) do
-    # Scale the local AABB
-    scaled_min = Vec3.scale(local_min, scale)
-    scaled_max = Vec3.scale(local_max, scale)
-
+  defp transform_local_aabb({local_min, local_max}, transform) do
     centre = Transform.get_translation(transform)
     orientation = Transform.get_quaternion(transform)
 
-    # Get all 8 corners of the scaled local AABB
     corners = [
-      Vec3.new(Vec3.x(scaled_min), Vec3.y(scaled_min), Vec3.z(scaled_min)),
-      Vec3.new(Vec3.x(scaled_min), Vec3.y(scaled_min), Vec3.z(scaled_max)),
-      Vec3.new(Vec3.x(scaled_min), Vec3.y(scaled_max), Vec3.z(scaled_min)),
-      Vec3.new(Vec3.x(scaled_min), Vec3.y(scaled_max), Vec3.z(scaled_max)),
-      Vec3.new(Vec3.x(scaled_max), Vec3.y(scaled_min), Vec3.z(scaled_min)),
-      Vec3.new(Vec3.x(scaled_max), Vec3.y(scaled_min), Vec3.z(scaled_max)),
-      Vec3.new(Vec3.x(scaled_max), Vec3.y(scaled_max), Vec3.z(scaled_min)),
-      Vec3.new(Vec3.x(scaled_max), Vec3.y(scaled_max), Vec3.z(scaled_max))
+      Vec3.new(Vec3.x(local_min), Vec3.y(local_min), Vec3.z(local_min)),
+      Vec3.new(Vec3.x(local_min), Vec3.y(local_min), Vec3.z(local_max)),
+      Vec3.new(Vec3.x(local_min), Vec3.y(local_max), Vec3.z(local_min)),
+      Vec3.new(Vec3.x(local_min), Vec3.y(local_max), Vec3.z(local_max)),
+      Vec3.new(Vec3.x(local_max), Vec3.y(local_min), Vec3.z(local_min)),
+      Vec3.new(Vec3.x(local_max), Vec3.y(local_min), Vec3.z(local_max)),
+      Vec3.new(Vec3.x(local_max), Vec3.y(local_max), Vec3.z(local_min)),
+      Vec3.new(Vec3.x(local_max), Vec3.y(local_max), Vec3.z(local_max))
     ]
 
     # Transform corners to world space

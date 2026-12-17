@@ -6,7 +6,7 @@ defmodule BB.Collision.PrimitivesTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision.Primitives
-  alias BB.Math.Vec3
+  alias BB.Math.{Quaternion, Vec3}
 
   describe "sphere_sphere/2" do
     test "detects collision between overlapping spheres" do
@@ -91,6 +91,15 @@ defmodule BB.Collision.PrimitivesTest do
 
       assert {:collision, penetration} = Primitives.capsule_capsule(cap1, cap2)
       assert_in_delta penetration, 0.2, 0.001
+    end
+
+    test "detects crossing capsules with millimetre-long segments" do
+      # The segments cross at right angles 0.5 mm apart, at the middle of each.
+      cap1 = {:capsule, Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.002, 0.0, 0.0), 0.0003}
+      cap2 = {:capsule, Vec3.new(0.001, -0.001, 0.0005), Vec3.new(0.001, 0.001, 0.0005), 0.0003}
+
+      assert {:collision, penetration} = Primitives.capsule_capsule(cap1, cap2)
+      assert_in_delta penetration, 0.0001, 1.0e-12
     end
   end
 
@@ -217,6 +226,67 @@ defmodule BB.Collision.PrimitivesTest do
       # Capsule is 0.2 units from box edge, radius is 0.3
       assert {:collision, penetration} = Primitives.capsule_box(capsule, box)
       assert_in_delta penetration, 0.1, 0.05
+    end
+
+    test "detects a long capsule passing through a small box between its ends" do
+      capsule = {:capsule, Vec3.new(-1.0, 0.0, 0.0), Vec3.new(1.2, 0.0, 0.0), 0.001}
+
+      box =
+        {:box, Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.01, 0.01, 0.01),
+         {Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0), Vec3.new(0.0, 0.0, 1.0)}}
+
+      assert {:collision, penetration} = Primitives.capsule_box(capsule, box)
+      assert_in_delta penetration, 0.001, 1.0e-9
+    end
+
+    test "measures a long capsule skimming past a box edge exactly" do
+      # The segment runs diagonally across the XY plane, passing the box's
+      # vertical edge at (0.5, 0.5) at a distance of 0.05 m.
+      offset = 1.0 + 0.05 * :math.sqrt(2.0)
+
+      capsule =
+        {:capsule, Vec3.new(offset - 10.0, 10.0, 0.0), Vec3.new(offset + 10.0, -10.0, 0.0), 0.06}
+
+      box =
+        {:box, Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.5, 0.5, 0.5),
+         {Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0), Vec3.new(0.0, 0.0, 1.0)}}
+
+      assert {:collision, penetration} = Primitives.capsule_box(capsule, box)
+      assert_in_delta penetration, 0.01, 1.0e-9
+
+      assert :no_collision =
+               Primitives.capsule_box(put_elem(capsule, 3, 0.04), box)
+    end
+
+    test "finds the closest point on a segment passing a box edge off-centre" do
+      # The segment crosses the box's x and y slabs at t = 0.25 and t = 0.8333
+      # and comes closest to the edge at (0.5, 0.5) at t = 0.511, away from
+      # the middle of that stretch.
+      closest_distance = 2.1 / :math.sqrt(7.24)
+      capsule = {:capsule, Vec3.new(0.0, 2.0, 0.0), Vec3.new(2.0, 0.2, 0.0), 0.782}
+
+      box =
+        {:box, Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.5, 0.5, 0.5),
+         {Vec3.new(1.0, 0.0, 0.0), Vec3.new(0.0, 1.0, 0.0), Vec3.new(0.0, 0.0, 1.0)}}
+
+      assert {:collision, penetration} = Primitives.capsule_box(capsule, box)
+      assert_in_delta penetration, 0.782 - closest_distance, 1.0e-9
+
+      assert :no_collision = Primitives.capsule_box(put_elem(capsule, 3, 0.78), box)
+    end
+
+    test "detects a capsule crossing a rotated box between its ends" do
+      rotation = Quaternion.from_axis_angle(Vec3.unit_z(), :math.pi() / 4)
+
+      box =
+        {:box, Vec3.new(3.0, 0.0, 0.0), Vec3.new(0.02, 0.02, 0.02),
+         {Quaternion.rotate_vector(rotation, Vec3.unit_x()),
+          Quaternion.rotate_vector(rotation, Vec3.unit_y()),
+          Quaternion.rotate_vector(rotation, Vec3.unit_z())}}
+
+      capsule = {:capsule, Vec3.new(3.0, -1.0, -1.0), Vec3.new(3.0, 1.2, 1.2), 0.001}
+
+      assert {:collision, _penetration} = Primitives.capsule_box(capsule, box)
     end
   end
 

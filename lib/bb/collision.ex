@@ -32,6 +32,27 @@ defmodule BB.Collision do
 
       BB.Collision.collides_with?(robot, positions, obstacles)
 
+  ## Geometry
+
+  Each collision geometry declared in the DSL is checked as:
+
+  - `sphere` and `capsule` - exactly as declared.
+  - `box` - an oriented box from its full side lengths. Obstacles created
+    with `obstacle/3` and `obstacle/4` take half-extents instead.
+  - `cylinder` - the capsule that encloses it, which is longer than the
+    cylinder by its radius at each end.
+  - `mesh` - the axis-aligned box of its vertices in the mesh's own frame,
+    scaled (a negative scale inverts it through its origin), and oriented with the link, so it
+    rotates as the link does.
+    Only STL files (binary or ASCII) are read, and triangle-level checks
+    are not supported. A relative `filename` is resolved against the priv
+    directory (`:code.priv_dir/1`) of the application that defines the
+    robot module, so ship collision meshes in your application's `priv`;
+    an absolute one is used as it is. If a mesh's file can't be
+    loaded, the check raises `BB.Error.Invalid.CollisionMesh` rather than
+    guess at its shape, so a caller that moves on a clear result moves
+    nothing.
+
   ## Performance
 
   Collision detection uses a two-phase approach:
@@ -75,6 +96,8 @@ defmodule BB.Collision do
 
   - `:margin` - Safety margin in metres added to all geometries (default: 0.0)
 
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
+
   ## Examples
 
       positions = %{shoulder: 0.0, elbow: 1.57, wrist: 0.0}
@@ -102,6 +125,8 @@ defmodule BB.Collision do
 
   - `:margin` - Safety margin in metres added to all geometries (default: 0.0)
 
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
+
   ## Examples
 
       collisions = BB.Collision.detect_self_collisions(robot, positions)
@@ -117,11 +142,7 @@ defmodule BB.Collision do
     # Build adjacency set (pairs of links that should not be checked)
     adjacent = build_adjacency_set(robot)
 
-    # Get all links with collision geometry
-    links_with_collisions =
-      robot.links
-      |> Map.values()
-      |> Enum.filter(fn link -> link.collisions != [] end)
+    links_with_collisions = links_with_collisions(robot)
 
     # Compute AABBs for all collision geometries
     link_aabbs = compute_link_aabbs(links_with_collisions, transforms, margin)
@@ -147,6 +168,8 @@ defmodule BB.Collision do
 
   - `:margin` - Safety margin in metres (default: 0.0)
 
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
+
   ## Examples
 
       obstacles = [BB.Collision.obstacle(:sphere, Vec3.new(0.5, 0, 0.3), 0.1)]
@@ -166,6 +189,8 @@ defmodule BB.Collision do
   ## Options
 
   - `:margin` - Safety margin in metres (default: 0.0)
+
+  Raises `BB.Error.Invalid.CollisionMesh` if a collision mesh can't be loaded.
   """
   @spec detect_collisions(Robot.t(), positions(), [obstacle()], keyword()) :: [collision_info()]
   def detect_collisions(%Robot{} = robot, positions, obstacles, opts \\ []) do
@@ -173,10 +198,7 @@ defmodule BB.Collision do
 
     transforms = Kinematics.all_link_transforms(robot, positions)
 
-    links_with_collisions =
-      robot.links
-      |> Map.values()
-      |> Enum.filter(fn link -> link.collisions != [] end)
+    links_with_collisions = links_with_collisions(robot)
 
     link_aabbs = compute_link_aabbs(links_with_collisions, transforms, margin)
 
@@ -267,6 +289,19 @@ defmodule BB.Collision do
   # ============================================================================
   # Private - Link Pair Checking
   # ============================================================================
+
+  defp links_with_collisions(%Robot{name: robot_module, links: links}) do
+    for link <- Map.values(links), link.collisions != [] do
+      %{link | collisions: Enum.map(link.collisions, &resolve_mesh_path(&1, robot_module))}
+    end
+  end
+
+  defp resolve_mesh_path(%{geometry: {:mesh, mesh}} = collision, robot_module) do
+    filename = Mesh.resolve_path!(mesh.filename, robot_module)
+    %{collision | geometry: {:mesh, %{mesh | filename: filename}}}
+  end
+
+  defp resolve_mesh_path(collision, _robot_module), do: collision
 
   defp generate_collision_pairs(links, adjacent) do
     for link_a <- links,
@@ -402,39 +437,28 @@ defmodule BB.Collision do
     geometry_to_primitive({:capsule, %{radius: r, length: h}}, transform)
   end
 
-  defp geometry_to_primitive({:box, %{x: hx, y: hy, z: hz}}, transform) do
-    centre = Transform.get_translation(transform)
-    orientation = Transform.get_quaternion(transform)
-
-    ax = Quaternion.rotate_vector(orientation, Vec3.unit_x())
-    ay = Quaternion.rotate_vector(orientation, Vec3.unit_y())
-    az = Quaternion.rotate_vector(orientation, Vec3.unit_z())
-
-    {:box, centre, Vec3.new(hx, hy, hz), {ax, ay, az}}
+  defp geometry_to_primitive({:box, %{x: x, y: y, z: z}}, transform) do
+    oriented_box(Vec3.zero(), Vec3.new(x / 2, y / 2, z / 2), transform)
   end
 
   defp geometry_to_primitive({:mesh, %{filename: filename, scale: scale}}, transform) do
-    case Mesh.load_bounds(filename) do
-      {:ok, bounds} ->
-        {local_centre, radius} = bounds.bounding_sphere
-        centre = Transform.get_translation(transform)
-        orientation = Transform.get_quaternion(transform)
-
-        scaled_local = Vec3.scale(local_centre, scale)
-        world_centre = Vec3.add(centre, Quaternion.rotate_vector(orientation, scaled_local))
-
-        {:sphere, world_centre, radius * scale}
-
-      {:error, _} ->
-        # Fallback: unit sphere at transform origin
-        centre = Transform.get_translation(transform)
-        {:sphere, centre, 1.0}
-    end
+    {local_min, local_max} = Mesh.load_bounds!(filename).aabb |> Mesh.scale_aabb(scale)
+    local_centre = Vec3.lerp(local_min, local_max, 0.5)
+    half_extents = local_max |> Vec3.subtract(local_min) |> Vec3.scale(0.5)
+    oriented_box(local_centre, half_extents, transform)
   end
 
-  defp geometry_to_primitive({:mesh, _}, transform) do
+  defp oriented_box(local_centre, half_extents, transform) do
     centre = Transform.get_translation(transform)
-    {:sphere, centre, 1.0}
+    orientation = Transform.get_quaternion(transform)
+
+    axes =
+      {Quaternion.rotate_vector(orientation, Vec3.unit_x()),
+       Quaternion.rotate_vector(orientation, Vec3.unit_y()),
+       Quaternion.rotate_vector(orientation, Vec3.unit_z())}
+
+    world_centre = Vec3.add(centre, Quaternion.rotate_vector(orientation, local_centre))
+    {:box, world_centre, half_extents, axes}
   end
 
   # ============================================================================

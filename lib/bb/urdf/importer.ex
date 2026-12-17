@@ -18,6 +18,15 @@ if Code.ensure_loaded?(Sourceror) do
     warning rather than failing the import — see `BB.Urdf.Parser` for the
     warnings collected during parsing. The importer adds its own warnings for
     topology issues (cycles, missing parent/child links, multiple roots).
+
+    Mesh filenames are passed through verbatim. BB's collision checks resolve
+    a relative one against the robot application's priv directory, so a
+    collision mesh imported by a relative filename must live there.
+
+    A BB mesh scale is a single number, so a URDF mesh whose scale differs
+    between axes, such as a mesh mirrored with `scale="1 -1 1"`, is imported
+    with its X scale and a warning: its collision bounds will be wrong until
+    the mesh file itself is mirrored or stretched to match.
     """
 
     alias BB.Urdf.Parser

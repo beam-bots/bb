@@ -226,9 +226,9 @@ Box geometry
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`x`](#topology-link-visual-box-x){: #topology-link-visual-box-x .spark-required} | `any` |  | The length of the X axis side |
-| [`y`](#topology-link-visual-box-y){: #topology-link-visual-box-y .spark-required} | `any` |  | The length of the Y axis side |
-| [`z`](#topology-link-visual-box-z){: #topology-link-visual-box-z .spark-required} | `any` |  | The length of the Z axis side |
+| [`x`](#topology-link-visual-box-x){: #topology-link-visual-box-x .spark-required} | `any` |  | The full length of the side along the X axis (not a half-extent) |
+| [`y`](#topology-link-visual-box-y){: #topology-link-visual-box-y .spark-required} | `any` |  | The full length of the side along the Y axis (not a half-extent) |
+| [`z`](#topology-link-visual-box-z){: #topology-link-visual-box-z .spark-required} | `any` |  | The full length of the side along the Z axis (not a half-extent) |
 
 
 
@@ -328,6 +328,15 @@ Target: `BB.Dsl.Capsule`
 
 A mesh object specified by a filename
 
+Collision checking reads STL files (binary or ASCII) only, and bounds the
+mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+the box turns with the link. It resolves a relative `filename` against
+the priv directory (`:code.priv_dir/1`) of the application that defines
+the robot module, and uses an absolute one as it is. A collision check
+raises `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
+The URDF exporter writes `filename` exactly as declared.
+
 
 
 
@@ -338,8 +347,8 @@ A mesh object specified by a filename
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`filename`](#topology-link-visual-mesh-filename){: #topology-link-visual-mesh-filename .spark-required} | `String.t` |  | The path to the 3D model |
-| [`scale`](#topology-link-visual-mesh-scale){: #topology-link-visual-mesh-scale } | `number` | `1` | A scale factor for the mest |
+| [`filename`](#topology-link-visual-mesh-filename){: #topology-link-visual-mesh-filename .spark-required} | `String.t` |  | The path to the 3D model. Collision checking resolves a relative path against the robot application's priv directory |
+| [`scale`](#topology-link-visual-mesh-scale){: #topology-link-visual-mesh-scale } | `any` | `1` | A non-zero scale factor for the mesh, applied to every axis. A negative scale inverts it through its origin rather than mirroring it in one plane |
 
 
 
@@ -534,9 +543,9 @@ Box geometry
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`x`](#topology-link-collision-box-x){: #topology-link-collision-box-x .spark-required} | `any` |  | The length of the X axis side |
-| [`y`](#topology-link-collision-box-y){: #topology-link-collision-box-y .spark-required} | `any` |  | The length of the Y axis side |
-| [`z`](#topology-link-collision-box-z){: #topology-link-collision-box-z .spark-required} | `any` |  | The length of the Z axis side |
+| [`x`](#topology-link-collision-box-x){: #topology-link-collision-box-x .spark-required} | `any` |  | The full length of the side along the X axis (not a half-extent) |
+| [`y`](#topology-link-collision-box-y){: #topology-link-collision-box-y .spark-required} | `any` |  | The full length of the side along the Y axis (not a half-extent) |
+| [`z`](#topology-link-collision-box-z){: #topology-link-collision-box-z .spark-required} | `any` |  | The full length of the side along the Z axis (not a half-extent) |
 
 
 
@@ -636,6 +645,15 @@ Target: `BB.Dsl.Capsule`
 
 A mesh object specified by a filename
 
+Collision checking reads STL files (binary or ASCII) only, and bounds the
+mesh by the axis-aligned box of its vertices in the mesh's own frame, so
+the box turns with the link. It resolves a relative `filename` against
+the priv directory (`:code.priv_dir/1`) of the application that defines
+the robot module, and uses an absolute one as it is. A collision check
+raises `BB.Error.Invalid.CollisionMesh` if the file can't be loaded.
+
+The URDF exporter writes `filename` exactly as declared.
+
 
 
 
@@ -646,8 +664,8 @@ A mesh object specified by a filename
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`filename`](#topology-link-collision-mesh-filename){: #topology-link-collision-mesh-filename .spark-required} | `String.t` |  | The path to the 3D model |
-| [`scale`](#topology-link-collision-mesh-scale){: #topology-link-collision-mesh-scale } | `number` | `1` | A scale factor for the mest |
+| [`filename`](#topology-link-collision-mesh-filename){: #topology-link-collision-mesh-filename .spark-required} | `String.t` |  | The path to the 3D model. Collision checking resolves a relative path against the robot application's priv directory |
+| [`scale`](#topology-link-collision-mesh-scale){: #topology-link-collision-mesh-scale } | `any` | `1` | A non-zero scale factor for the mesh, applied to every axis. A negative scale inverts it through its origin rather than mirroring it in one plane |
 
 
 

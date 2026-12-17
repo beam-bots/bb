@@ -6,7 +6,8 @@ defmodule BB.CollisionTest do
   use ExUnit.Case, async: true
 
   alias BB.Collision
-  alias BB.ExampleRobots.CollisionTestArm
+  alias BB.Error.Invalid.CollisionMesh
+  alias BB.ExampleRobots.{CollisionMeshRobot, CollisionTestArm, MissingCollisionMeshRobot}
   alias BB.Math.{Quaternion, Vec3}
 
   describe "build_adjacency_set/1" do
@@ -223,16 +224,113 @@ defmodule BB.CollisionTest do
       robot = CollisionTestArm.robot()
       positions = %{shoulder: 0.0, elbow: 0.0}
 
-      # Obstacle below the robot (base is at z=0, arm extends in +X/+Z direction)
-      # Place sphere at z=-0.1, just below the base (base extends to z=-0.05)
-      obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, -0.08), 0.01)]
+      # The base is 0.05 m tall about the origin, so its underside is at z = -0.025
+      # and this sphere's top, at z = -0.05, is 0.025 m below it. The margin is
+      # added to both geometries, so it closes the gap twice as fast.
+      obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, -0.06), 0.01)]
 
-      # Without margin, no collision (0.02 gap from base)
       assert [] = Collision.detect_collisions(robot, positions, obstacles)
+      assert [] = Collision.detect_collisions(robot, positions, obstacles, margin: 0.01)
 
-      # With margin, should detect near-collision
-      collisions = Collision.detect_collisions(robot, positions, obstacles, margin: 0.03)
-      assert [_ | _] = collisions
+      assert [%{link_a: :base}] =
+               Collision.detect_collisions(robot, positions, obstacles, margin: 0.015)
+    end
+
+    test "checks a declared box at its declared side lengths" do
+      robot = CollisionTestArm.robot()
+      positions = %{shoulder: 0.0, elbow: 0.0}
+
+      # The base box is 0.1 m along X about the origin, so it reaches x = 0.05.
+      clear_of_base = [Collision.obstacle(:sphere, Vec3.new(0.07, 0.0, 0.0), 0.01)]
+      touching_base = [Collision.obstacle(:sphere, Vec3.new(0.045, 0.0, 0.0), 0.01)]
+
+      # This sphere's AABB overlaps the base's, so it reaches the narrow phase,
+      # but it is 0.0141 m from the base's vertical edge at (0.05, 0.05).
+      past_base_edge = [Collision.obstacle(:sphere, Vec3.new(0.06, 0.06, 0.0), 0.012)]
+
+      assert [] = Collision.detect_collisions(robot, positions, clear_of_base)
+      assert [] = Collision.detect_collisions(robot, positions, past_base_edge)
+      assert [%{link_a: :base}] = Collision.detect_collisions(robot, positions, touching_base)
+    end
+  end
+
+  describe "mesh collision geometry" do
+    setup do
+      %{robot: CollisionMeshRobot.robot(), positions: %{}}
+    end
+
+    test "resolves a relative filename against the robot application's priv directory", %{
+      robot: robot
+    } do
+      %{collisions: [%{geometry: {:mesh, %{filename: filename}}}]} = robot.links.cube
+
+      assert Path.type(filename) == :relative
+      refute File.exists?(filename)
+      assert File.exists?(Path.expand(filename, to_string(:code.priv_dir(:bb))))
+    end
+
+    test "is bounded by the mesh's box, not its bounding sphere", %{
+      robot: robot,
+      positions: positions
+    } do
+      # Inside the cube's bounding sphere (centre 0.5, 0.5, 0.5, radius 0.866)
+      # but 0.15 m above the cube's top face.
+      above_cube = [Collision.obstacle(:sphere, Vec3.new(0.5, 0.5, 1.2), 0.05)]
+      inside_cube = [Collision.obstacle(:sphere, Vec3.new(0.9, 0.9, 0.9), 0.05)]
+
+      # This sphere's AABB overlaps the cube's, so it reaches the narrow phase,
+      # but it is 0.085 m from the cube's vertical edge at (1, 1) - inside the
+      # bounding sphere, outside the box.
+      past_cube_edge = [Collision.obstacle(:sphere, Vec3.new(1.06, 1.06, 0.5), 0.07)]
+
+      assert [] = Collision.detect_collisions(robot, positions, above_cube)
+      assert [] = Collision.detect_collisions(robot, positions, past_cube_edge)
+      assert [%{link_a: :cube}] = Collision.detect_collisions(robot, positions, inside_cube)
+    end
+
+    test "rotates the box with the collision origin", %{robot: robot, positions: positions} do
+      # turned_cube sits at x = 5 and is turned 90 degrees about Z, so the cube
+      # occupies x 4..5 rather than 5..6.
+      turned_into = [Collision.obstacle(:sphere, Vec3.new(4.5, 0.5, 0.5), 0.05)]
+      turned_away_from = [Collision.obstacle(:sphere, Vec3.new(5.5, 0.5, 0.5), 0.05)]
+
+      assert [%{link_a: :turned_cube}] =
+               Collision.detect_collisions(robot, positions, turned_into)
+
+      assert [] = Collision.detect_collisions(robot, positions, turned_away_from)
+    end
+
+    test "inverts the box through the mesh origin with a negative scale", %{
+      robot: robot,
+      positions: positions
+    } do
+      # mirrored_cube sits at y = 10 with scale -1, so the cube occupies
+      # x -1..0, y 9..10 and z -1..0.
+      inside_mirrored = [Collision.obstacle(:sphere, Vec3.new(-0.5, 9.5, -0.5), 0.05)]
+      where_unmirrored = [Collision.obstacle(:sphere, Vec3.new(0.5, 10.5, 0.5), 0.05)]
+
+      assert [%{link_a: :mirrored_cube}] =
+               Collision.detect_collisions(robot, positions, inside_mirrored)
+
+      assert [] = Collision.detect_collisions(robot, positions, where_unmirrored)
+    end
+
+    test "raises from every check when the mesh file can't be loaded" do
+      robot = MissingCollisionMeshRobot.robot()
+      obstacles = [Collision.obstacle(:sphere, Vec3.new(0.0, 0.0, 0.0), 0.1)]
+
+      error =
+        assert_raise CollisionMesh, fn -> Collision.detect_collisions(robot, %{}, obstacles) end
+
+      assert error.filename ==
+               Path.join(to_string(:code.priv_dir(:bb)), "meshes/does_not_exist.stl")
+
+      assert error.reason == {:file_stat_error, :enoent}
+      assert Exception.message(error) =~ error.filename
+
+      assert_raise CollisionMesh, fn -> Collision.collides_with?(robot, %{}, obstacles) end
+      assert_raise CollisionMesh, fn -> Collision.detect_self_collisions(robot, %{}) end
+      assert_raise CollisionMesh, fn -> Collision.self_collision?(robot, %{}) end
     end
   end
 end

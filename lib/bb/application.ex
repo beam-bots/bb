@@ -8,7 +8,7 @@ defmodule BB.Application do
 
   @impl Application
   def start(_type, _args) do
-    [BB.Command.ResultCache]
+    [BB.Collision.Mesh.Cache, BB.Command.ResultCache]
     |> Supervisor.start_link(strategy: :one_for_one, name: BB.Supervisor.Application)
   end
 end
