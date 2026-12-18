@@ -74,9 +74,10 @@ its guard compares with `:tick`, about each call handing `:tick` to one of
 those modules' `handle_info/2`, and about each
 `assert_receive`, `assert_received`, `refute_receive`, `refute_received` or
 `receive` clause matching a bare `:tick` in a file that names one of them.
-Packages built on BB that run a loop, such as servo controllers, sensors,
-motion trackers and cameras, need releases for 0.40.0 too, so upgrade them
-together with BB.
+Packages built on BB that run a loop need releases for 0.40.0 too, so upgrade
+them together with BB: `bb_camera`, `bb_ik_dls`, `bb_ik_fabrik`,
+`bb_pid_controller`, `bb_sensor_bmi323`, `bb_sensor_ina219`,
+`bb_servo_feetech` and `bb_servo_robotis`.
 
 A rate-clocked loop used to tick with a bare `:tick`, the same message for
 every loop. Two loops in one process couldn't tell their ticks apart, and a
