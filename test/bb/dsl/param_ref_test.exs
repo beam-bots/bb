@@ -7,6 +7,7 @@ defmodule BB.Dsl.ParamRefTest do
 
   alias BB.Dsl.ParamRef
   alias BB.Unit.Option
+  alias Spark.Dsl.Transformer
 
   describe "param/1" do
     test "creates a ParamRef struct with the given path" do
@@ -291,8 +292,6 @@ defmodule BB.Dsl.ParamRefTest do
     @moduledoc false
     use Spark.Dsl.Transformer
 
-    alias Spark.Dsl.Transformer
-
     @impl true
     def before?(BB.Dsl.SupervisorTransformer), do: true
     def before?(BB.Dsl.UniquenessTransformer), do: true
@@ -329,7 +328,7 @@ defmodule BB.Dsl.ParamRefTest do
     def transform(dsl_state) do
       {:error,
        DslError.exception(
-         module: Spark.Dsl.Transformer.get_persisted(dsl_state, :module),
+         module: Transformer.get_persisted(dsl_state, :module),
          path: [:added],
          message: "the added controller's speed isn't a parameter"
        )}
@@ -377,7 +376,7 @@ defmodule BB.Dsl.ParamRefTest do
             BB.Dsl.transformers() ++ extension_transformers,
             extension_transformers ++ BB.Dsl.transformers()
           ] do
-        assert transformers |> Spark.Dsl.Transformer.sort() |> List.last() ==
+        assert transformers |> Transformer.sort() |> List.last() ==
                  BB.Dsl.ValidateParamRefsTransformer
       end
     end
