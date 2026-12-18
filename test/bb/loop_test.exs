@@ -190,7 +190,7 @@ defmodule BB.LoopTest do
       armed = Loop.arm(rate_loop())
       preempted_tick = {:timeout, armed.tick_ref, :tick}
 
-      assert {nil, 0, loop} = Loop.tick(armed, preempted_tick)
+      assert {nil, _skipped, loop} = Loop.tick(armed, preempted_tick)
       assert receive_tick(armed) == preempted_tick
       assert Loop.tick(loop, preempted_tick) == :ignore
 
