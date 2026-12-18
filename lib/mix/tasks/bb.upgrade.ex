@@ -77,7 +77,14 @@ if Code.ensure_loaded?(Igniter) do
     `handle_info/2` of one of those modules, such as a test driving its loop,
     since `BB.Loop.tick/2` ignores a tick that isn't from the loop's pending
     timer. The module is found through any trailing part of its name, as a
-    remote call is above.
+    remote call is above, or through an alias the calling module declares,
+    `as:` included.
+
+    In every file that names one of those modules, it warns about each
+    `assert_receive`, `assert_received`, `refute_receive`, `refute_received`
+    and `receive` clause matching a bare `:tick`, since a test waiting for
+    the loop's own timer that way now times out, and one refuting it always
+    passes.
     """
 
     use Igniter.Mix.Task
@@ -225,25 +232,72 @@ if Code.ensure_loaded?(Igniter) do
       for {{:__aliases__, _meta, module}, [_finding | _]} <- loop_tick_handlers(ast), do: module
     end
 
-    # A test of a loop's owner that calls its `handle_info(:tick, ...)` is
-    # found through any trailing part of the owner's name, as remote calls
-    # are, and wherever the owner is defined in the project.
+    # A test of a loop's owner is found through any trailing part of the
+    # owner's name, as remote calls are, once the test's aliases are
+    # expanded, and wherever the owner is defined in the project.
     defp loop_tick_call_findings(ast, loop_owners) do
-      {_ast, findings} =
-        Macro.prewalk(ast, [], fn
-          {{:., _, [{:__aliases__, _, aliases}, :handle_info]}, meta,
-           [{:__block__, _, [:tick]}, _state]} = node,
-          findings ->
-            if Enum.any?(loop_owners, &(aliases == Enum.take(&1, -length(aliases)))),
-              do: {node, [{:loop_tick_call, meta[:line]} | findings]},
-              else: {node, findings}
+      ast = expand_module_aliases(ast)
 
-          node, findings ->
-            {node, findings}
+      owner? = fn aliases ->
+        Enum.any?(loop_owners, &(aliases == Enum.take(&1, -length(aliases))))
+      end
+
+      {_ast, {refers?, findings}} =
+        Macro.prewalk(ast, {false, []}, fn node, {refers?, findings} ->
+          {node,
+           {refers? or owner_alias?(node, owner?), loop_tick_call_finding(node, findings, owner?)}}
         end)
 
-      Enum.reverse(findings)
+      findings = Enum.reverse(findings)
+
+      # A bare `:tick` is a common message, so a wait for one is only the
+      # loop's in a file that names a loop owner.
+      if refers?,
+        do: findings,
+        else: Enum.reject(findings, &match?({:loop_tick_wait, _line}, &1))
     end
+
+    defp expand_module_aliases(ast) do
+      Macro.prewalk(ast, fn
+        {:defmodule, meta, [name, body]} -> {:defmodule, meta, [name, expand_aliases(body)]}
+        node -> node
+      end)
+    end
+
+    defp owner_alias?({:__aliases__, _meta, aliases}, owner?), do: owner?.(aliases)
+    defp owner_alias?(_node, _owner?), do: false
+
+    defp loop_tick_call_finding(
+           {{:., _, [{:__aliases__, _, aliases}, :handle_info]}, meta,
+            [{:__block__, _, [:tick]}, _state]},
+           findings,
+           owner?
+         ) do
+      if owner?.(aliases), do: [{:loop_tick_call, meta[:line]} | findings], else: findings
+    end
+
+    defp loop_tick_call_finding(
+           {macro, meta, [{:__block__, _, [:tick]} | _timeout]},
+           findings,
+           _owner?
+         )
+         when macro in [:assert_receive, :assert_received, :refute_receive, :refute_received],
+         do: [{:loop_tick_wait, meta[:line]} | findings]
+
+    defp loop_tick_call_finding({:receive, _meta, [clauses]}, findings, _owner?) do
+      clauses
+      |> keyword_value(:do)
+      |> List.wrap()
+      |> Enum.reduce(findings, fn
+        {:->, meta, [[{:__block__, _, [:tick]}], _body]}, findings ->
+          [{:loop_tick_wait, meta[:line]} | findings]
+
+        _clause, findings ->
+          findings
+      end)
+    end
+
+    defp loop_tick_call_finding(_node, findings, _owner?), do: findings
 
     defp loop_tick_handlers(ast) do
       {_ast, modules} =
@@ -779,6 +833,20 @@ if Code.ensure_loaded?(Igniter) do
       after `loop = BB.Loop.arm(loop)`. The tick re-arms the loop, so the
       timer the test pre-empted is ignored when it fires. Update each of
       these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:loop_tick_wait, locations) do
+      """
+      bb 0.40.0 delivers a rate-clocked `BB.Loop`'s ticks as
+      `{:timeout, ref, :tick}`, where they used to be a bare `:tick`. A test
+      that waits for the loop's own timer with a bare `:tick` now times out,
+      and one that refutes it always passes. Match
+      `{:timeout, ^ref, :tick}` with the loop's `tick_ref` instead, or hand
+      the owner its tick directly. Update each of these, in files that name a
+      loop's owner:
 
       #{list(locations)}
       """

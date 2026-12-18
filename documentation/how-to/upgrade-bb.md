@@ -67,8 +67,13 @@ unchecked.
 Look for: every module that runs a rate-clocked `BB.Loop`, and every test that
 drives one's ticks. The upgrader warns about each `handle_info(:tick, ...)` in
 a module that mentions `BB.Loop`, including one whose message is a variable
-its guard compares with `:tick`, and about each call handing `:tick` to one of
-those modules' `handle_info/2`.
+its guard compares with `:tick`, about each call handing `:tick` to one of
+those modules' `handle_info/2`, and about each
+`assert_receive`, `assert_received`, `refute_receive`, `refute_received` or
+`receive` clause matching a bare `:tick` in a file that names one of them.
+Packages built on BB that run a loop, such as servo controllers, sensors,
+motion trackers and cameras, need releases for 0.40.0 too, so upgrade them
+together with BB.
 
 A rate-clocked loop used to tick with a bare `:tick`, the same message for
 every loop. Two loops in one process couldn't tell their ticks apart, and a
@@ -123,6 +128,12 @@ loop = BB.Loop.arm(state.loop)
 
 The tick re-arms the loop, so the timer the test pre-empted is ignored when it
 fires.
+
+A test that waited for the loop's own timer with `assert_receive :tick` or
+`receive do :tick -> ... end` now times out, and a `refute_received :tick`
+always passes. Match the tagged message with the loop's pending timer
+instead, `assert_receive {:timeout, ^ref, :tick}` where `ref` is the
+loop's `tick_ref`, or hand the owner its tick as above.
 
 `arm/1` now raises `FunctionClauseError` on a loop that is already armed,
 as `reset/1` does: `cancel/1` it first. Check every handler that arms a loop

@@ -780,6 +780,94 @@ defmodule Mix.Tasks.Bb.UpgradeTest do
       refute warning =~ "test/test/servo/controller_test.exs:9\n"
     end
 
+    test "finds a loop owner a test names through an `as:` alias" do
+      owner = """
+      defmodule Test.Sensor.Imu do
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      test = """
+      defmodule Test.Sensor.ImuTest do
+        use ExUnit.Case
+        alias Test.Sensor.Imu, as: Sensor
+
+        test "steps" do
+          Sensor.handle_info(:tick, %{})
+        end
+      end
+      """
+
+      igniter =
+        upgrade_to_0_40_0(%{
+          "lib/test/sensor/imu.ex" => owner,
+          "test/test/sensor/imu_test.exs" => test
+        })
+
+      assert [warning] = warnings_matching(igniter, "no longer reaches its tick handler")
+      assert warning =~ "test/test/sensor/imu_test.exs:6\n"
+    end
+
+    test "flags each wait for a bare `:tick` in a file that refers to a loop owner" do
+      owner = """
+      defmodule Test.Sensor.Imu do
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      test = """
+      defmodule Test.Sensor.ImuTest do
+        use ExUnit.Case
+        alias Test.Sensor.Imu, as: Sensor
+
+        test "ticks" do
+          start_supervised!({Sensor, []})
+          assert_receive :tick, 50
+          assert_received :tick
+          refute_received :tick
+
+          receive do
+            :tick -> :ok
+          end
+
+          assert_receive {:timeout, _ref, :tick}
+        end
+      end
+      """
+
+      unrelated = """
+      defmodule Test.BlinkerTest do
+        use ExUnit.Case
+
+        test "blinks" do
+          assert_receive :tick
+        end
+      end
+      """
+
+      igniter =
+        upgrade_to_0_40_0(%{
+          "lib/test/sensor/imu.ex" => owner,
+          "test/test/sensor/imu_test.exs" => test,
+          "test/test/blinker_test.exs" => unrelated
+        })
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "with a bare `:tick` now times out")
+      assert warning =~ "test/test/sensor/imu_test.exs:7\n"
+      assert warning =~ "test/test/sensor/imu_test.exs:8\n"
+      assert warning =~ "test/test/sensor/imu_test.exs:9\n"
+      assert warning =~ "test/test/sensor/imu_test.exs:12\n"
+      refute warning =~ "test/test/sensor/imu_test.exs:15\n"
+      refute warning =~ "test/test/blinker_test.exs"
+    end
+
     test "leaves `:tick` handlers in modules that don't use `BB.Loop` alone" do
       source = """
       defmodule Test.Blinker do
