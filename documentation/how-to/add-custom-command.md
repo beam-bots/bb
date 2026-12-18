@@ -173,14 +173,21 @@ defmodule MyRobot.MoveToCommand do
     {:stop, :normal, %{state | result: {:error, :timeout}}}
   end
 
-  def handle_info({:bb, _path, %{payload: %JointState{}}}, state) do
-    # Restart the timeout on any joint feedback
-    Process.cancel_timer(state.timer_ref)
-    timer_ref = Process.send_after(self(), :timeout, @timeout_ms)
+  def handle_info({:bb, _path, %{payload: %JointState{} = joint_state}}, state) do
+    # Every sensor's joint states arrive here, including those for joints this
+    # command isn't moving. Only feedback on a target joint restarts the
+    # timeout, or a stalled move would never time out.
+    state =
+      if Enum.any?(joint_state.names, &Map.has_key?(state.target, &1)) do
+        Process.cancel_timer(state.timer_ref)
+        %{state | timer_ref: Process.send_after(self(), :timeout, @timeout_ms)}
+      else
+        state
+      end
 
     # ... existing joint state handling ...
 
-    {:noreply, %{state | timer_ref: timer_ref}}
+    {:noreply, state}
   end
 end
 ```
