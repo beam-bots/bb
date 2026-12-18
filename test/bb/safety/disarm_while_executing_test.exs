@@ -357,8 +357,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
   alias BB.Safety.DisarmWhileExecutingTest.{HangsWhenTold, Jams, ParksFirst, Reports}
   alias BB.StateMachine.Transition
 
-  # An upper bound on a disarm finishing, which must happen, so a busy machine
-  # running `mix check` doesn't fail a test that only waited 100 ms for it.
+  # An upper bound on a disarm finishing, which must happen.
   @disarm_timeout 5_000
 
   defmodule Robot do

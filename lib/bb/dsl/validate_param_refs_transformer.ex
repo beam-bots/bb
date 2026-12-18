@@ -27,7 +27,8 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
   It runs after every other transformer: it reads the parameter schema
   `BB.Dsl.ParameterTransformer` persists, and running last means it also checks
   the components an extension's transformers add, while an extension that
-  checks its own references reports a bad one first, in its own terms.
+  checks its own references in a transformer reports a bad one first, in its
+  own terms. A check written as a verifier or persister runs after this one.
   """
 
   use Spark.Dsl.Transformer

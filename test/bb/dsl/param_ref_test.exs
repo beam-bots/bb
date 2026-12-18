@@ -359,7 +359,7 @@ defmodule BB.Dsl.ParamRefTest do
       """)
     end
 
-    test "rejects a reference to a parameter that doesn't exist, whatever order the extension declares" do
+    test "rejects a bad reference in a component an extension adds" do
       error =
         assert_raise Spark.Error.DslError, fn ->
           compile_extended_robot("BB.Dsl.ParamRefTest.ExtensionAdded", AddsController)

@@ -63,7 +63,7 @@ or tuple is passed to the component unresolved, as before.
 
 The check runs after every other transformer, so a `param()` in the options of
 a component an extension adds is checked too. An extension that checks its own
-references still reports a bad one first.
+references in a transformer reports a bad one first.
 
 ### `BB.Loop` ticks carry their timer
 
