@@ -29,6 +29,12 @@ See `documentation/tutorials/` for guided tutorials:
 
 The DSL reference is in `documentation/dsls/DSL-BB.md`.
 
+A breaking or behaviour change adds to the release's section of
+`documentation/how-to/upgrade-bb.md`, and, where the places it affects can be
+found in source, a check to `mix bb.upgrade` (`lib/mix/tasks/bb.upgrade.ex`)
+under the release's version. The task only warns; it never rewrites a
+project, because the right fix depends on what the robot is meant to do.
+
 ## Common Commands
 
 ```bash
