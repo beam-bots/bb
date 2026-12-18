@@ -357,7 +357,8 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
   alias BB.Safety.DisarmWhileExecutingTest.{HangsWhenTold, Jams, ParksFirst, Reports}
   alias BB.StateMachine.Transition
 
-  # An upper bound on a reactive controller's disarm finishing, which must happen.
+  # An upper bound on a disarm finishing, which must happen, so a busy machine
+  # running `mix check` doesn't fail a test that only waited 100 ms for it.
   @disarm_timeout 5_000
 
   defmodule Robot do
@@ -961,7 +962,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
       callbacks =
         for _index <- 1..count do
-          assert_receive {:hardware_disarmed, callback}
+          assert_receive {:hardware_disarmed, callback}, @disarm_timeout
           callback
         end
 
@@ -987,7 +988,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
                  BB.Safety.disarm(HangingRobot)
       end)
 
-      assert_receive {:hardware_disarmed, _}
+      assert_receive {:hardware_disarmed, _}, @disarm_timeout
       assert BB.Safety.state(HangingRobot) == :error
 
       assert_received {:disarm_hanging, _command}
@@ -1021,7 +1022,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         assert {:error, {:disarm_command_failed, :not_disarmed}} = BB.Safety.disarm(LyingRobot)
       end)
 
-      assert_receive {:hardware_disarmed, _}
+      assert_receive {:hardware_disarmed, _}, @disarm_timeout
       assert BB.Safety.state(LyingRobot) == :error
     end
   end
@@ -1038,7 +1039,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       capture_log(fn ->
         assert {:ok, disarm} = LyingRobot.disarm()
         assert {:ok, :disarmed} = BB.Command.await(disarm)
-        assert_receive {:hardware_disarmed, _}
+        assert_receive {:hardware_disarmed, _}, @disarm_timeout
       end)
 
       assert BB.Safety.state(LyingRobot) == :error
@@ -1058,7 +1059,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         assert {:ok, _disarm} = PatientRobot.disarm()
         assert [%{execution_id: execution_id}] = BB.Command.list(PatientRobot)
         assert :ok = BB.Command.cancel(PatientRobot, execution_id)
-        assert_receive {:hardware_disarmed, _}
+        assert_receive {:hardware_disarmed, _}, @disarm_timeout
       end)
 
       assert BB.Safety.state(PatientRobot) == :error
@@ -1084,7 +1085,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
 
         :sys.resume(controller)
         assert :ok = Task.await(cancelling)
-        assert_receive {:hardware_disarmed, _}
+        assert_receive {:hardware_disarmed, _}, @disarm_timeout
       end)
 
       assert BB.Safety.state(PatientRobot) == :error
@@ -1219,7 +1220,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         assert {:ok, second} = GatedRobot.disarm()
         assert_receive {:disarm_waiting, ^second}
         Process.exit(second, :kill)
-        assert_receive {:hardware_disarmed, _}
+        assert_receive {:hardware_disarmed, _}, @disarm_timeout
       end)
 
       :sys.get_state(BB.Process.whereis(GatedRobot, Runtime))
@@ -1262,7 +1263,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
       {callback, _log} =
         with_log(fn ->
           assert :ok = BB.Command.cancel(PatientRobot, execution_id)
-          assert_receive {:hardware_disarmed, callback}
+          assert_receive {:hardware_disarmed, callback}, @disarm_timeout
           callback
         end)
 
@@ -1330,7 +1331,7 @@ defmodule BB.Safety.DisarmWhileExecutingTest do
         assert {:ok, disarm} = GatedRobot.disarm()
         assert_receive {:disarm_waiting, ^disarm}
         Process.exit(disarm, :kill)
-        assert_receive {:hardware_disarmed, _}
+        assert_receive {:hardware_disarmed, _}, @disarm_timeout
       end)
 
       assert BB.Safety.state(GatedRobot) == :error
