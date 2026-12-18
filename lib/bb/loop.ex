@@ -79,6 +79,27 @@ defmodule BB.Loop do
 
   `tick_publish/2` is the same for the other loop.
 
+  ## Stopping a loop
+
+  `tick/2` only takes a `%BB.Loop{}`. A component that stops its loop should
+  keep the cancelled loop `cancel/1` returns, on which a late tick is ignored.
+  One that puts `nil` in its place instead must handle the tick that can still
+  arrive after `cancel/1` itself:
+
+      def handle_info({:timeout, _ref, :tick}, %{loop: nil} = state), do: {:noreply, state}
+
+  ## Driving ticks in tests
+
+  A test needn't wait for a rate-clocked loop's timer. Arm the loop and hand
+  its owner the tick its pending timer will send:
+
+      loop = BB.Loop.arm(state.loop)
+      {:noreply, state} = MyController.handle_info({:timeout, loop.tick_ref, :tick}, %{state | loop: loop})
+
+  The tick re-arms the loop, so the timer the test pre-empted is ignored when
+  it fires. A tick handed to a loop that isn't armed is ignored too, so arm it
+  first.
+
   ## Externally-clocked usage
 
   Call `observe/2` with the monotonic timestamp of whatever triggered the step -

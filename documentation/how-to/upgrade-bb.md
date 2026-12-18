@@ -64,8 +64,11 @@ unchecked.
 
 ### `BB.Loop` ticks carry their timer
 
-Look for: every module that runs a rate-clocked `BB.Loop`. The upgrader warns
-about each `handle_info(:tick, ...)` in a module that mentions `BB.Loop`.
+Look for: every module that runs a rate-clocked `BB.Loop`, and every test that
+drives one's ticks. The upgrader warns about each `handle_info(:tick, ...)` in
+a module that mentions `BB.Loop`, including one whose message is a variable
+its guard compares with `:tick`, and about each call handing `:tick` to one of
+those modules' `handle_info/2`.
 
 A rate-clocked loop used to tick with a bare `:tick`, the same message for
 every loop. Two loops in one process couldn't tell their ticks apart, and a
@@ -97,15 +100,34 @@ def handle_info({:timeout, _ref, :tick} = message, state) do
 end
 ```
 
-A clause that dropped ticks while the loop was stopped, such as
-`handle_info(:tick, %{loop: nil} = state)`, is no longer needed: `tick/2`
-ignores those. A component with two rate loops offers each tick to each loop
-until one doesn't return `:ignore`; the `BB.Loop` module docs show how.
+A clause that dropped ticks while the loop was stopped is no longer needed if
+the component keeps the cancelled loop, which is what `cancel/1` returns:
+`tick/2` ignores a late tick on it. `tick/2` only takes a `%BB.Loop{}`, so a
+component that puts `nil` in its place, such as one with a
+`handle_info(:tick, %{loop: nil} = state)` clause, either keeps that clause as
+`handle_info({:timeout, _ref, :tick}, %{loop: nil} = state)` or keeps the
+cancelled loop instead of `nil`. A component with two rate loops offers each
+tick to each loop until one doesn't return `:ignore`; the `BB.Loop` module
+docs show how.
 
 `tick/2` ignores a tick on a loop that isn't armed, where `tick/1` used to
-start a run on one, so arm a loop with `arm/1` before its first tick.
+start a run on one, so arm a loop with `arm/1` before its first tick. That
+includes tests: one that builds a loop with `new/2` and calls
+`handle_info(:tick, state)` no longer reaches the tick handler. Arm the loop
+and hand in its own tick instead, without waiting for its timer:
+
+```elixir
+loop = BB.Loop.arm(state.loop)
+{:noreply, state} = MyController.handle_info({:timeout, loop.tick_ref, :tick}, %{state | loop: loop})
+```
+
+The tick re-arms the loop, so the timer the test pre-empted is ignored when it
+fires.
+
 `arm/1` now raises `FunctionClauseError` on a loop that is already armed,
-as `reset/1` does: `cancel/1` it first. `cancel/1` drains only its own tick
+as `reset/1` does: `cancel/1` it first. Check every handler that arms a loop
+and can run twice, such as one that starts capturing on request: it used to
+leave a second timer running and now crashes. `cancel/1` drains only its own tick
 from the mailbox, leaving any other loop's queued.
 
 An externally-clocked loop is unchanged.
