@@ -180,7 +180,19 @@ defmodule BB.LoopTest do
       loop = Loop.arm(rate_loop(1))
 
       assert Loop.tick(loop, {:timeout, make_ref(), :tick}) == :ignore
-      assert is_integer(Process.read_timer(loop.tick_ref))
+      assert {nil, 0, loop} = Loop.tick(loop, fire(loop))
+      assert loop.ticks == 1
+
+      Loop.cancel(loop)
+    end
+
+    test "ignores the tick of a timer a test pre-empted" do
+      armed = Loop.arm(rate_loop())
+      preempted_tick = {:timeout, armed.tick_ref, :tick}
+
+      assert {nil, 0, loop} = Loop.tick(armed, preempted_tick)
+      assert receive_tick(armed) == preempted_tick
+      assert Loop.tick(loop, preempted_tick) == :ignore
 
       Loop.cancel(loop)
     end
