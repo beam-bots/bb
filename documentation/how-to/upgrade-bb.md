@@ -37,6 +37,31 @@ mix bb.upgrade 0.38.1 0.39.0
 The upgrader can only find what is written in source. Most of the changes
 below are in behaviour, so read the sections even when it has nothing to say.
 
+## Upgrading to 0.40.0
+
+### A `param()` in a component's options must name a parameter
+
+Nothing to look for: the compiler finds these.
+
+A `param()` given as an option to a sensor, actuator, controller or estimator,
+or to a command `handler`, wasn't checked when the robot compiled. One that
+named a parameter the robot doesn't have crashed the component as it started,
+with a `MatchError` on `{:error, :not_found}`. Under simulation a controller
+isn't started by default, so a robot could pass its simulation tests and then
+fail to start on hardware, and a command's handler only failed when the
+command ran. It is now a compile error naming the option and the parameters
+the robot does have, as a `param()` in the topology already was. Fix the path
+it names.
+
+Only an option whose value is the `param()` itself is checked, because only
+those are resolved when the component starts. One nested inside a list, map
+or tuple is passed to the component unresolved, as before.
+
+If you maintain an extension whose transformer adds components with a
+`param()` in their options, declare
+`before?(BB.Dsl.ValidateParamRefsTransformer)` on it, or those references go
+unchecked.
+
 ## Upgrading to 0.39.0
 
 Several of these changes move a robot in the less safe direction if you do

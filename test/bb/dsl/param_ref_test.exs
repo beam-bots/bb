@@ -143,4 +143,132 @@ defmodule BB.Dsl.ParamRefTest do
                    end
     end
   end
+
+  describe "compile-time validation of child-spec options" do
+    @child_spec_locations [
+      controller: [:controllers, :controller, :child_spec, :speed],
+      command: [:commands, :command, :handler, :speed],
+      robot_sensor: [:sensors, :robot_sensor, :child_spec, :speed],
+      robot_sensor_estimator: [
+        :sensors,
+        :robot_sensor,
+        :estimator,
+        :robot_sensor_estimator,
+        :child_spec,
+        :speed
+      ],
+      link_sensor: [:link, :base, :sensor, :link_sensor, :child_spec, :speed],
+      link_sensor_estimator: [
+        :link,
+        :base,
+        :sensor,
+        :link_sensor,
+        :estimator,
+        :link_sensor_estimator,
+        :child_spec,
+        :speed
+      ],
+      link_estimator: [:link, :base, :estimator, :link_estimator, :child_spec, :speed],
+      joint_sensor: [:link, :base, :joint, :shoulder, :sensor, :joint_sensor, :child_spec, :speed],
+      joint_actuator: [
+        :link,
+        :base,
+        :joint,
+        :shoulder,
+        :actuator,
+        :joint_actuator,
+        :child_spec,
+        :speed
+      ]
+    ]
+
+    defp compile_components_robot(prefix, misspelt_location) do
+      speed = fn location ->
+        if location == misspelt_location,
+          do: "param([:tuning, :sped])",
+          else: "param([:tuning, :speed])"
+      end
+
+      Code.compile_string("""
+      defmodule #{prefix}#{System.unique_integer([:positive])} do
+        use BB
+
+        parameters do
+          group :tuning do
+            param :speed, type: :integer, default: 1
+          end
+        end
+
+        sensors do
+          sensor :robot_sensor, {BB.Test.Refusing.Sensor, speed: #{speed.(:robot_sensor)}} do
+            estimator :robot_sensor_estimator,
+                      {BB.Test.Refusing.Estimator, speed: #{speed.(:robot_sensor_estimator)}}
+          end
+        end
+
+        topology do
+          link :base do
+            sensor :link_sensor, {BB.Test.Refusing.Sensor, speed: #{speed.(:link_sensor)}} do
+              estimator :link_sensor_estimator,
+                        {BB.Test.Refusing.Estimator, speed: #{speed.(:link_sensor_estimator)}}
+            end
+
+            estimator :link_estimator,
+                      {BB.Test.Refusing.Estimator, speed: #{speed.(:link_estimator)}} do
+              input :link_sensor, [:sensor, :base, :link_sensor]
+            end
+
+            joint :shoulder do
+              type :revolute
+
+              limit do
+                effort(~u(10 newton_meter))
+                velocity(~u(180 degree_per_second))
+              end
+
+              sensor :joint_sensor, {BB.Test.Refusing.Sensor, speed: #{speed.(:joint_sensor)}}
+
+              actuator :joint_actuator,
+                       {BB.Test.Refusing.Actuator, speed: #{speed.(:joint_actuator)}}
+
+              link :arm
+            end
+          end
+        end
+
+        controllers do
+          controller :controller, {BB.Test.Refusing.Controller, speed: #{speed.(:controller)}}
+        end
+
+        commands do
+          command :command do
+            handler {BB.Test.Refusing.Command, speed: #{speed.(:command)}}
+          end
+        end
+      end
+      """)
+    end
+
+    test "accepts references to parameters that exist" do
+      [{robot, _} | _] = compile_components_robot("BB.Dsl.ParamRefTest.ValidOptions", nil)
+
+      assert robot.robot().actuators.joint_actuator
+    end
+
+    for {location, dsl_path} <- @child_spec_locations do
+      test "rejects a reference to a parameter that doesn't exist in a #{location}'s options" do
+        error =
+          assert_raise Spark.Error.DslError, fn ->
+            compile_components_robot(
+              "BB.Dsl.ParamRefTest.MissingOption",
+              unquote(location)
+            )
+          end
+
+        assert error.message =~ "Parameter reference param([:tuning, :sped]) does not exist"
+        assert error.message =~ "[:tuning, :speed]"
+        assert error.path == unquote(dsl_path)
+      end
+    end
+  end
 end

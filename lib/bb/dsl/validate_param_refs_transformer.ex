@@ -7,18 +7,39 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
   Validates that parameter references in the DSL refer to valid parameters,
   failing the compile if one doesn't.
 
-  For each `param([:path, :to, :param])` in the topology, this transformer checks:
+  For each `param([:path, :to, :param])` in a topology field, this transformer
+  checks:
   1. The parameter path exists in the parameters section
   2. The parameter's unit type is compatible with the expected type at that DSL location
 
+  It also checks that each `param()` given as an option in a child spec names
+  a parameter that exists: the options of every sensor, actuator, controller
+  and estimator, and of every command `handler`. Only options whose value is
+  the reference itself are checked, because those are the only ones
+  `BB.Server.ParamResolution` resolves when the component starts. The type of
+  the parameter isn't checked against the component's `options_schema/0`,
+  which would need the component compiled; the component's server validates
+  the resolved value when it starts.
+
+  Bridge options are not checked: a bridge is started with its options as
+  written, so a `param()` there would never be resolved.
+
   It reads the parameter schema `BB.Dsl.ParameterTransformer` persists, so it
   runs after it.
+
+  ## Extensions that add components
+
+  An extension whose transformer adds a component with a `param()` in its
+  options has to run before this one, or the reference goes unchecked:
+
+      def before?(BB.Dsl.ValidateParamRefsTransformer), do: true
   """
 
   use Spark.Dsl.Transformer
 
   alias BB.Dsl.{
     Axis,
+    Command,
     Dynamics,
     Inertia,
     Inertial,
@@ -27,6 +48,7 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
     Link,
     Origin,
     ParamRef,
+    Sensor,
     Transmission
   }
 
@@ -49,11 +71,13 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
     module = Transformer.get_persisted(dsl_state, :module)
     param_types = build_param_types_map(dsl_state)
 
-    with :ok <-
-           dsl_state
-           |> Transformer.get_entities([:topology])
-           |> collect_param_refs([])
-           |> validate_refs(param_types, module) do
+    refs =
+      collect_param_refs(Transformer.get_entities(dsl_state, [:topology]), []) ++
+        collect_from_robot_sensors(dsl_state) ++
+        collect_from_controllers(dsl_state) ++
+        collect_from_commands(dsl_state)
+
+    with :ok <- validate_refs(refs, param_types, module) do
       {:ok, dsl_state}
     end
   end
@@ -80,9 +104,18 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
     link_path = path_prefix ++ [:link, link.name]
 
     inertial_refs = collect_from_inertial(link.inertial, link_path ++ [:inertial])
+
+    sensor_refs =
+      Enum.flat_map(link.sensors, &collect_from_sensor(&1, link_path ++ [:sensor, &1.name]))
+
+    estimator_refs =
+      Enum.flat_map(link.estimators, fn estimator ->
+        collect_from_child_spec(estimator.child_spec, link_path ++ [:estimator, estimator.name])
+      end)
+
     joint_refs = Enum.flat_map(link.joints, &collect_from_entity(&1, link_path))
 
-    inertial_refs ++ joint_refs
+    inertial_refs ++ sensor_refs ++ estimator_refs ++ joint_refs
   end
 
   defp collect_from_entity(%Joint{} = joint, path_prefix) do
@@ -95,18 +128,18 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
 
     actuator_refs =
       Enum.flat_map(joint.actuators, fn actuator ->
-        collect_from_transmission(
-          actuator.transmission,
-          joint_path ++ [:actuator, actuator.name, :transmission]
-        )
+        actuator_path = joint_path ++ [:actuator, actuator.name]
+
+        collect_from_transmission(actuator.transmission, actuator_path ++ [:transmission]) ++
+          collect_from_child_spec(actuator.child_spec, actuator_path)
       end)
 
     sensor_refs =
       Enum.flat_map(joint.sensors, fn sensor ->
-        collect_from_transmission(
-          sensor.transmission,
-          joint_path ++ [:sensor, sensor.name, :transmission]
-        )
+        sensor_path = joint_path ++ [:sensor, sensor.name]
+
+        collect_from_transmission(sensor.transmission, sensor_path ++ [:transmission]) ++
+          collect_from_sensor(sensor, sensor_path)
       end)
 
     nested_refs =
@@ -123,6 +156,51 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
   end
 
   defp collect_from_entity(_entity, _path_prefix), do: []
+
+  defp collect_from_robot_sensors(dsl_state) do
+    dsl_state
+    |> Transformer.get_entities([:sensors])
+    |> Enum.flat_map(&collect_from_sensor(&1, [:sensors, &1.name]))
+  end
+
+  defp collect_from_controllers(dsl_state) do
+    dsl_state
+    |> Transformer.get_entities([:controllers])
+    |> Enum.flat_map(&collect_from_child_spec(&1.child_spec, [:controllers, &1.name]))
+  end
+
+  defp collect_from_commands(dsl_state) do
+    dsl_state
+    |> Transformer.get_entities([:commands])
+    |> Enum.filter(&is_struct(&1, Command))
+    |> Enum.flat_map(fn command ->
+      collect_from_options(command.handler, [:commands, command.name, :handler])
+    end)
+  end
+
+  defp collect_from_sensor(%Sensor{} = sensor, sensor_path) do
+    estimator_refs =
+      Enum.flat_map(sensor.estimators, fn estimator ->
+        collect_from_child_spec(
+          estimator.child_spec,
+          sensor_path ++ [:estimator, estimator.name]
+        )
+      end)
+
+    collect_from_child_spec(sensor.child_spec, sensor_path) ++ estimator_refs
+  end
+
+  defp collect_from_child_spec(child_spec, component_path) do
+    collect_from_options(child_spec, component_path ++ [:child_spec])
+  end
+
+  # Mirrors `BB.Server.ParamResolution.resolve/2`, which resolves only an
+  # option whose value is the reference itself.
+  defp collect_from_options({_module, opts}, path) when is_list(opts) do
+    for {key, %ParamRef{} = ref} <- opts, do: {ref, path ++ [key]}
+  end
+
+  defp collect_from_options(_module, _path), do: []
 
   defp collect_from_origin(nil, _path), do: []
 
