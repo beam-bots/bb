@@ -37,6 +37,116 @@ mix bb.upgrade 0.38.1 0.39.0
 The upgrader can only find what is written in source. Most of the changes
 below are in behaviour, so read the sections even when it has nothing to say.
 
+## Upgrading to 0.40.0
+
+### A `param()` in a component's options must name a parameter
+
+Nothing to look for: the compiler finds these.
+
+A `param()` given as an option to a sensor, actuator, controller or estimator,
+or to a command `handler`, wasn't checked when the robot compiled. One that
+named a parameter the robot doesn't have crashed the component as it started,
+with a `MatchError` on `{:error, :not_found}`. Under simulation a controller
+isn't started by default, so a robot could pass its simulation tests and then
+fail to start on hardware, and a command's handler only failed when the
+command ran. It is now a compile error naming the option and the parameters
+the robot does have, as a `param()` in the topology already was. Fix the path
+it names.
+
+The parameter has to be declared in the robot's `parameters` section. One a
+component registers at runtime with `BB.Parameter.register/3` used to resolve
+if that component started first, and is now a compile error too.
+
+Only an option whose value is the `param()` itself is checked, because only
+those are resolved when the component starts. One nested inside a list, map
+or tuple is passed to the component unresolved, as before.
+
+The check runs after every other transformer, so a `param()` in the options of
+a component an extension adds is checked too. An extension that checks its own
+references in a transformer reports a bad one first.
+
+### `BB.Loop` ticks carry their timer
+
+Look for: every module that runs a rate-clocked `BB.Loop`, and every test that
+drives one's ticks. The upgrader warns about each `handle_info(:tick, ...)` in
+a module that mentions `BB.Loop`, including one whose message is a variable
+its guard compares with `:tick`, about each call handing `:tick` to one of
+those modules' `handle_info/2`, and about each
+`assert_receive`, `assert_received`, `refute_receive`, `refute_received` or
+`receive` clause matching a bare `:tick` in a file that names one of them.
+Packages built on BB that run a loop need releases for 0.40.0 too, so upgrade
+them together with BB: `bb_camera`, `bb_ik_dls`, `bb_ik_fabrik`,
+`bb_pid_controller`, `bb_sensor_bmi323`, `bb_sensor_ina219`,
+`bb_servo_feetech` and `bb_servo_robotis`.
+
+A rate-clocked loop used to tick with a bare `:tick`, the same message for
+every loop. Two loops in one process couldn't tell their ticks apart, and a
+tick still on its way when a loop was cancelled was taken as the loop's next
+one, which restarted a stopped loop, or ran a second timer alongside the one
+`arm/1` started.
+
+Ticks are now `{:timeout, ref, :tick}`, from `:erlang.start_timer/4`, and
+`BB.Loop.tick/1` is replaced by `BB.Loop.tick/2`, which takes that whole
+message. For a tick from the loop's pending timer it returns
+`{dt, skipped, loop}` as before. For any other it returns `:ignore`, records
+nothing and schedules nothing: keep the state you had. Before:
+
+```elixir
+def handle_info(:tick, state) do
+  {dt, skipped, loop} = BB.Loop.tick(state.loop)
+  {:noreply, step(%{state | loop: loop}, dt, skipped)}
+end
+```
+
+After:
+
+```elixir
+def handle_info({:timeout, _ref, :tick} = message, state) do
+  case BB.Loop.tick(state.loop, message) do
+    {dt, skipped, loop} -> {:noreply, step(%{state | loop: loop}, dt, skipped)}
+    :ignore -> {:noreply, state}
+  end
+end
+```
+
+A clause that dropped ticks while the loop was stopped is no longer needed if
+the component keeps the cancelled loop, which is what `cancel/1` returns:
+`tick/2` ignores a late tick on it. `tick/2` only takes a `%BB.Loop{}`, so a
+component that puts `nil` in its place, such as one with a
+`handle_info(:tick, %{loop: nil} = state)` clause, either keeps that clause as
+`handle_info({:timeout, _ref, :tick}, %{loop: nil} = state)` or keeps the
+cancelled loop instead of `nil`. A component with two rate loops offers each
+tick to each loop until one doesn't return `:ignore`; the `BB.Loop` module
+docs show how.
+
+`tick/2` ignores a tick on a loop that isn't armed, where `tick/1` used to
+start a run on one, so arm a loop with `arm/1` before its first tick. That
+includes tests: one that builds a loop with `new/2` and calls
+`handle_info(:tick, state)` no longer reaches the tick handler. Arm the loop
+and hand in its own tick instead, without waiting for its timer:
+
+```elixir
+loop = BB.Loop.arm(state.loop)
+{:noreply, state} = MyController.handle_info({:timeout, loop.tick_ref, :tick}, %{state | loop: loop})
+```
+
+The tick re-arms the loop, so the timer the test pre-empted is ignored when it
+fires.
+
+A test that waited for the loop's own timer with `assert_receive :tick` or
+`receive do :tick -> ... end` now times out, and a `refute_received :tick`
+always passes. Match the tagged message with the loop's pending timer
+instead, `assert_receive {:timeout, ^ref, :tick}` where `ref` is the
+loop's `tick_ref`, or hand the owner its tick as above.
+
+`arm/1` now raises `FunctionClauseError` on a loop that is already armed,
+as `reset/1` does: `cancel/1` it first. Check every handler that arms a loop
+and can run twice, such as one that starts capturing on request: it used to
+leave a second timer running and now crashes. `cancel/1` drains only its own tick
+from the mailbox, leaving any other loop's queued.
+
+An externally-clocked loop is unchanged.
+
 ## Upgrading to 0.39.0
 
 Several of these changes move a robot in the less safe direction if you do

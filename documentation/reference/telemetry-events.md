@@ -17,10 +17,18 @@ Span events use `:telemetry.span/3` which automatically emits:
 - `[:prefix, :stop]` - When operation completes successfully
 - `[:prefix, :exception]` - When operation raises
 
+An operation that returns an error rather than raising emits `:stop`, not
+`:exception`. Each motion span below says what its `:stop` metadata carries on
+failure.
+
+Every event of a span carries the span's **Metadata**. The `:stop` event adds
+the keys listed under **Stop Metadata**, and `:exception` adds `kind`, `reason`
+and `stacktrace`.
+
 ### Single Events
 
 Single events are emitted with `:telemetry.execute/3` rather than as a span,
-such as the estimator and loop events.
+such as the actuator, estimator and loop events.
 
 ## Motion Events
 
@@ -49,13 +57,19 @@ IK solver execution.
 | `target_link` | `atom` | End-effector link |
 | `solver` | `module` | IK solver module used |
 
-**Stop Metadata (additional):**
+**Stop Metadata (additional, on success):**
 
 | Key | Type | Description |
 |-----|------|-------------|
 | `iterations` | `integer` | Solver iterations |
 | `residual` | `float` | Final position error |
 | `reached` | `boolean` | Whether target was reached |
+
+**Stop Metadata (additional, on failure):**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `error` | `module` | The returned error's struct module |
 
 ### `[:bb, :motion, :move_to]`
 
@@ -73,6 +87,21 @@ Full move operation (solve + send positions).
 |-----|------|-------------|
 | `robot` | `atom` | Robot module |
 | `target_link` | `atom` | End-effector link |
+| `solver` | `module` | IK solver module used |
+
+**Stop Metadata (additional, on success):**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `iterations` | `integer` | Solver iterations |
+| `residual` | `float` | Final position error |
+| `reached` | `boolean` | Whether target was reached |
+
+**Stop Metadata (additional, on failure):**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `error` | `module` | The returned error's struct module, whether solving or sending the positions failed |
 
 ### `[:bb, :motion, :send_positions]`
 
@@ -92,44 +121,39 @@ Sending positions to actuators.
 | `joint_count` | `integer` | Number of joints updated |
 | `delivery` | `atom` | `:pubsub` or `:direct` |
 
-## Kinematics Events
+## Actuator Events
 
-### `[:bb, :kinematics, :forward]`
+### `[:bb, :actuator, :rejected]`
 
-Forward kinematics computation.
+Counter emitted by an actuator's server when the framework refuses a command before it reaches the driver: the payload is not one the actuator accepts, the robot is disarmed, or the command carries an arm epoch other than the current one. The refusal is also logged as a warning. This event, and that log line, are the only signals of a refusal for a command sent with `delivery: :broadcast`, and for one sent with `delivery: :direct` unless `reply_on_reject?: true` was given.
 
-**Stop Measurements:**
+It is not emitted when the driver itself refuses a command by returning `{:reply, {:error, reason}, state}` from `handle_command/2`, nor when a driver accepts a command and fails to carry it out later. Those reach only whatever the driver reports.
+
+**Measurements:**
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `duration` | `native_time` | Computation duration |
+| `count` | `integer` | Always `1` |
 
 **Metadata:**
 
 | Key | Type | Description |
 |-----|------|-------------|
 | `robot` | `atom` | Robot module |
-| `target_link` | `atom` | Link to compute pose for |
+| `actuator` | `atom` | The actuator's name (final atom in its path) |
+| `transport` | `:call \| :cast \| :pubsub` | How the command reached the actuator, which is not named after the `:delivery` option that sent it (see below) |
+| `payload_module` | `module` | The refused command payload's struct module |
+| `reason` | `atom` | `:unsupported_command`, `:disarmed` or `:stale_epoch`. A robot that is disarmed reports `:disarmed`, never `:stale_epoch` |
 
-## Command Events
+`transport` maps to the `BB.Actuator` `:delivery` options like this:
 
-### `[:bb, :command, :execute]`
+| `transport` | `:delivery` |
+|-------------|-------------|
+| `:call` | `:pubsub` (the actuator is called, and the command published to everyone else) |
+| `:cast` | `:direct` |
+| `:pubsub` | `:broadcast`, or a command published to the actuator's topic by any other means |
 
-Command execution span.
-
-**Stop Measurements:**
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `duration` | `native_time` | Total command duration |
-
-**Metadata:**
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `robot` | `atom` | Robot module |
-| `command` | `atom` | Command name |
-| `execution_id` | `reference` | Unique execution ID |
+A command that arrives over PubSub is only treated as one if the actuator accepts its payload, so `:unsupported_command` never appears with `transport: :pubsub`.
 
 ## Estimator Events
 
@@ -310,7 +334,7 @@ See `BB.Diagnostic` module for diagnostic event details.
   [
     [:bb, :motion, :solve, :stop],
     [:bb, :motion, :move_to, :stop],
-    [:bb, :command, :execute, :stop]
+    [:bb, :actuator, :rejected]
   ],
   &MyApp.handle_perf_event/4,
   nil
@@ -323,6 +347,11 @@ See `BB.Diagnostic` module for diagnostic event details.
 defmodule MyApp.TelemetryHandler do
   require Logger
 
+  def handle_event([:bb, :motion, :solve, :stop], measurements, %{error: error} = metadata, _config) do
+    duration_ms = System.convert_time_unit(measurements.duration, :native, :millisecond)
+    Logger.warning("IK solve for #{metadata.robot} failed after #{duration_ms}ms: #{inspect(error)}")
+  end
+
   def handle_event([:bb, :motion, :solve, :stop], measurements, metadata, _config) do
     duration_ms = System.convert_time_unit(measurements.duration, :native, :millisecond)
 
@@ -333,10 +362,15 @@ defmodule MyApp.TelemetryHandler do
   end
 
   def handle_event([:bb, :motion, :solve, :exception], _measurements, metadata, _config) do
-    Logger.error("IK solve for #{metadata.robot} failed")
+    Logger.error("IK solver #{inspect(metadata.solver)} raised #{inspect(metadata.reason)}")
   end
 end
 ```
+
+A solver that returns `{:error, _}` emits `:stop` with an `error` key, which
+the first clause matches. The `:exception` clause runs only when the solver
+raises, throws or exits; `:telemetry.span/3` adds `kind`, `reason` and
+`stacktrace` to its metadata.
 
 ## Converting Duration
 
@@ -385,9 +419,9 @@ defp metrics do
       tags: [:robot, :solver]
     ),
     Telemetry.Metrics.counter(
-      "bb.command.execute.count",
-      event_name: [:bb, :command, :execute, :stop],
-      tags: [:robot, :command]
+      "bb.actuator.rejected.count",
+      event_name: [:bb, :actuator, :rejected],
+      tags: [:robot, :actuator, :reason]
     )
   ]
 end
@@ -405,9 +439,9 @@ BB follows the telemetry naming convention:
 ```
 
 Subsystems:
-- `motion` - Motion planning and execution
-- `kinematics` - Kinematic computations
-- `command` - Command system
+- `actuator` - Actuator command handling (`BB.Actuator`)
 - `estimator` - State estimators (`BB.Estimator`)
 - `loop` - Periodic loops (`BB.Loop`)
+- `motion` - Motion planning and execution (`BB.Motion`)
+- `parameter` - Runtime parameters (`BB.Parameter`)
 - `diagnostic` - Health diagnostics (deprecated)

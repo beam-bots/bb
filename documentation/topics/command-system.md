@@ -351,16 +351,21 @@ The canonical pattern for motion commands:
 2. **Feedback**: Subscribe to sensors, monitor progress
 3. **Result**: Complete when target reached or timeout
 
+A joint's state may be published by its own sensor, by the open-loop estimator
+for its actuator, or by a servo bus controller, each under a different path.
+Subscribe to `JointState` from every sensor and look for the joints you care
+about in each message's `names`, as `BB.Robot.Runtime` does:
+
 ```elixir
 def handle_command(goal, context, state) do
   # Request
   publish_targets(goal.target, context)
-  subscribe_to_sensors(goal.target, context)
+  BB.subscribe(context.robot_module, [:sensor], message_types: [JointState])
 
   {:noreply, %{state | target: goal.target}}
 end
 
-def handle_info({:bb, [:sensor, _], msg}, state) do
+def handle_info({:bb, _path, %{payload: %JointState{}} = msg}, state) do
   if reached_target?(msg, state.target) do
     # Result
     {:stop, :normal, %{state | result: {:ok, :reached}}}
