@@ -298,7 +298,6 @@ The first matching message always triggers immediately (no initial delay).
 Reactive controllers work alongside the command system. When a controller triggers `command(:disarm)`, it's equivalent to calling `MyRobot.Robot.disarm()` - the command goes through the normal command execution flow with state machine validation.
 
 This means:
-- Commands are logged via telemetry
 - State machine rules apply (can't disarm if already disarmed)
 - Command results are returned (but typically ignored by the controller)
 
