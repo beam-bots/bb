@@ -106,7 +106,7 @@ defmodule MyRobot.ROSBridge do
 
   def init(opts) do
     robot_module = opts[:robot]
-    BB.subscribe(robot_module, [:sensor])
+    BB.subscribe(robot_module, [:sensor], message_types: [BB.Message.Sensor.JointState])
 
     # Connect to ROS (using your preferred ROS Elixir bridge)
     {:ok, ros} = ROS.connect()
@@ -114,7 +114,7 @@ defmodule MyRobot.ROSBridge do
     {:ok, %{robot: robot_module, ros: ros}}
   end
 
-  def handle_info({:bb, [:sensor, _joint], %{payload: joint_state}}, state) do
+  def handle_info({:bb, _path, %{payload: %BB.Message.Sensor.JointState{} = joint_state}}, state) do
     # Convert to ROS JointState message
     ros_msg = %{
       header: %{stamp: ROS.now(), frame_id: ""},
@@ -162,7 +162,7 @@ ros2 run gazebo_ros spawn_entity.py -file robot.urdf -entity my_robot
 
 ```elixir
 # In your ROS bridge
-def handle_info({:bb, [:sensor, _], %{payload: js}}, state) do
+def handle_info({:bb, _path, %{payload: %BB.Message.Sensor.JointState{} = js}}, state) do
   ROS.publish(state.ros, "/joint_states", to_ros_joint_state(js))
   {:noreply, state}
 end

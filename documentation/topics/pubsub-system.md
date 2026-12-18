@@ -14,10 +14,10 @@ BB's PubSub uses hierarchical paths for addressing. Messages are published to pa
 
 ```elixir
 # Publish to a specific path
-BB.publish(MyRobot.Robot, [:sensor, :shoulder], joint_state)
+BB.publish(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder], joint_state)
 
 # Subscribe to exact path
-BB.subscribe(MyRobot.Robot, [:sensor, :shoulder])
+BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder])
 
 # Subscribe to all sensors (subtree)
 BB.subscribe(MyRobot.Robot, [:sensor])
@@ -35,15 +35,18 @@ Robot components naturally form hierarchies:
 Hierarchical paths capture this structure:
 
 ```
-[:sensor, :shoulder]         # Shoulder position sensor
-[:sensor, :elbow]            # Elbow position sensor
-[:actuator, :shoulder]       # Shoulder servo
-[:actuator, :elbow]          # Elbow servo
-[:controller, :pca9685]      # PWM controller
-[:state_machine]             # State transitions
-[:safety]                    # Safety events
-[:safety, :error]            # Hardware errors
+[:sensor, :base_link, :shoulder, :shoulder_encoder]                 # Shoulder position sensor
+[:sensor, :base_link, :shoulder, :upper_arm, :elbow, :elbow_encoder] # Elbow position sensor
+[:actuator, :base_link, :shoulder, :shoulder_servo]                  # Shoulder servo
+[:actuator, :base_link, :shoulder, :upper_arm, :elbow, :elbow_servo] # Elbow servo
+[:controller, :pca9685]                                              # PWM controller
+[:state_machine]                                                     # State transitions
+[:safety]                                                            # Safety events
+[:safety, :error]                                                    # Hardware errors
 ```
+
+A sensor or actuator's path follows the links and joints it sits under, so the
+encoder on the elbow joint is published beneath the shoulder joint's subtree.
 
 ### Flexible Subscription
 
@@ -52,7 +55,7 @@ Different consumers need different granularity:
 - **Runtime**: Subscribes to `[:sensor]` - needs all sensor data
 - **Logger**: Subscribes to `[:safety]` - only safety events
 - **Dashboard**: Subscribes to `[]` (root) - everything
-- **Actuator**: Subscribes to `[:actuator, :shoulder]` - just its commands
+- **Actuator**: Subscribes to `[:actuator, :base_link, :shoulder, :shoulder_servo]` - just its commands
 
 ### Topic Discovery
 
@@ -60,7 +63,7 @@ New components can publish without coordinating with subscribers. The hierarchy 
 
 ```elixir
 # New sensor added - just publish to its path
-BB.publish(MyRobot.Robot, [:sensor, :wrist], wrist_data)
+BB.publish(MyRobot.Robot, [:sensor, :base_link, :lidar], lidar_data)
 
 # Existing [:sensor] subscribers automatically receive it
 ```
@@ -85,11 +88,11 @@ Subscribers receive:
 {:bb, path, %BB.Message{} = message}
 ```
 
-The tuple format lets you pattern match on path:
+The tuple format lets you pattern match on the path, the payload, or both:
 
 ```elixir
-def handle_info({:bb, [:sensor, joint_name], %{payload: joint_state}}, state) do
-  # Handle sensor data for any joint
+def handle_info({:bb, [:sensor | _path], %{payload: %JointState{} = joint_state}}, state) do
+  # Handle joint state from any sensor; joint_state.names says which joints it covers
 end
 
 def handle_info({:bb, [:safety, :error], %{payload: error}}, state) do
@@ -108,7 +111,7 @@ Messages are created using the payload module's `new!/2` function, which returns
 message = JointState.new!(:shoulder, names: [:shoulder], positions: [0.5])
 
 # Publish the message
-BB.publish(MyRobot.Robot, [:sensor, :shoulder], message)
+BB.publish(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder], message)
 ```
 
 The first argument to `new!/2` is the `frame_id` (typically the joint or link name), and the second is a keyword list of payload attributes.
@@ -136,15 +139,19 @@ BB.publish(robot_module, [:controller, controller_name], status_message)
 ### Exact Path
 
 ```elixir
-BB.subscribe(MyRobot.Robot, [:sensor, :shoulder])
-# Receives: [:sensor, :shoulder] only
+BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder])
+# Receives: [:sensor, :base_link, :shoulder, :shoulder_encoder] only
 ```
 
 ### Subtree (Prefix)
 
 ```elixir
 BB.subscribe(MyRobot.Robot, [:sensor])
-# Receives: [:sensor, :shoulder], [:sensor, :elbow], [:sensor, :wrist], etc.
+# Receives: every sensor message, wherever the sensor sits
+
+BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder])
+# Receives: the shoulder joint's sensors and every sensor further down the arm,
+# such as [:sensor, :base_link, :shoulder, :upper_arm, :elbow, :elbow_encoder]
 ```
 
 ### Root (Everything)
@@ -163,7 +170,7 @@ By default, subscriptions receive all message types published to matching paths.
 BB.subscribe(MyRobot.Robot, [:sensor], message_types: [BB.Message.Sensor.JointState])
 
 # Only receive IMU data from a specific sensor
-BB.subscribe(MyRobot.Robot, [:sensor, :imu], message_types: [BB.Message.Sensor.Imu])
+BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :imu], message_types: [BB.Message.Sensor.Imu])
 
 # Multiple types
 BB.subscribe(MyRobot.Robot, [:sensor], message_types: [
@@ -177,7 +184,7 @@ An empty list (the default) means no filtering - receive all message types at ma
 ### Unsubscribing
 
 ```elixir
-BB.unsubscribe(MyRobot.Robot, [:sensor, :shoulder])
+BB.unsubscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder])
 ```
 
 ## Routing Mechanics
@@ -271,7 +278,7 @@ BB provides typed message payloads. Key types are below; the
 The standard flow for position feedback:
 
 ```
-Sensor ──publish──→ [:sensor, :name] ──subscribe──→ Runtime
+Sensor ──publish──→ [:sensor | path] ──subscribe──→ Runtime
                                                         │
                                                         ▼
                                               Update joint state
@@ -282,7 +289,7 @@ Sensor ──publish──→ [:sensor, :name] ──subscribe──→ Runtime
 For servos without feedback:
 
 ```
-Command ──publish──→ [:actuator, :name] ──subscribe──→ Actuator
+Command ──publish──→ [:actuator | path] ──subscribe──→ Actuator
                                                            │
                                                     send to hardware
                                                            │
@@ -291,7 +298,7 @@ Command ──publish──→ [:actuator, :name] ──subscribe──→ Actua
                                   ▼
                         OpenLoopPositionEstimator
                                   │
-                          publish JointState ──→ [:sensor, :name]
+                          publish JointState ──→ [:sensor | path]
 ```
 
 ### Dashboard Aggregation
@@ -309,16 +316,23 @@ end
 
 ### Command Feedback
 
-Commands subscribe to relevant sensors:
+A joint's state can come from a sensor on the joint, from the
+`BB.Sensor.OpenLoopPositionEstimator` added for its actuator, or from a servo
+bus controller publishing under its own name, and each uses a different path.
+Commands therefore subscribe to every sensor's joint state, the way
+`BB.Robot.Runtime` does, and pick their joint out of the message:
 
 ```elixir
 def handle_command(goal, context, state) do
-  BB.subscribe(context.robot_module, [:sensor, goal.joint])
+  BB.subscribe(context.robot_module, [:sensor], message_types: [JointState])
   ...
 end
 
-def handle_info({:bb, [:sensor, _joint], %{payload: joint_state}}, state) do
-  # Check if target reached
+def handle_info({:bb, _path, %{payload: %JointState{} = joint_state}}, state) do
+  if state.joint in joint_state.names do
+    # Check if target reached
+  end
+  ...
 end
 ```
 

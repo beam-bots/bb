@@ -32,7 +32,7 @@ Subscribe to the root path to see everything:
 BB.subscribe(MyRobot.Robot, [])
 
 # Messages will print in IEx
-# {:bb, [:sensor, :shoulder], %BB.Message{...}}
+# {:bb, [:sensor, :base_link, :shoulder, :shoulder_encoder], %BB.Message{...}}
 # {:bb, [:state_machine], %BB.Message{...}}
 ```
 
@@ -73,7 +73,7 @@ end
 MessageCounter.start_link(MyRobot.Robot)
 Process.sleep(5000)
 MessageCounter.get_counts()
-# => %{"sensor.shoulder" => 50, "state_machine" => 2}
+# => %{"sensor.base_link" => 50, "state_machine" => 2}
 ```
 
 ### Use Event Stream Widget
@@ -91,10 +91,12 @@ Or with bb_liveview dashboard - the event stream component shows all messages.
 ### Check 1: Is the Publisher Running?
 
 ```elixir
-# List all processes for the robot
-Registry.select(BB.Registry, [{{MyRobot.Robot, :"$1", :"$2"}, [], [{{:"$1", :"$2"}}]}])
-# => [{[:sensor, :shoulder], #PID<0.456.0>}, ...]
+# List the robot's running sensors, actuators and controllers
+BB.Process.components(MyRobot.Robot)
+# => [{[:base_link, :shoulder, :shoulder_encoder], MyEncoder, #PID<0.456.0>}, ...]
 ```
+
+A sensor publishes under `[:sensor | path]`, using the path listed here.
 
 If the expected process isn't listed, check:
 - Robot topology includes the sensor/actuator
@@ -102,14 +104,26 @@ If the expected process isn't listed, check:
 
 ### Check 2: Correct Path?
 
-Paths are hierarchical. Common mistakes:
+Paths are hierarchical and follow the topology: a sensor's path is every link
+and joint above it, then its own name. Common mistakes:
 
 ```elixir
-# WRONG - extra nesting
-BB.subscribe(MyRobot.Robot, [:joint, :shoulder, :sensor, :encoder])
+# WRONG - the sensor's name alone, or the joint's name alone
+BB.subscribe(MyRobot.Robot, [:sensor, :shoulder_encoder])
+BB.subscribe(MyRobot.Robot, [:sensor, :shoulder])
 
-# RIGHT - sensors are at joint level
-BB.subscribe(MyRobot.Robot, [:sensor, :encoder])
+# RIGHT - the full path from the root link
+BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder])
+```
+
+To follow a joint's state, don't depend on any one publisher's path. The
+joint's own sensor, the `BB.Sensor.OpenLoopPositionEstimator` added for its
+actuator and a servo bus controller each publish `JointState` somewhere
+different. Subscribe to every sensor's joint state and match the joint in
+`joint_state.names`:
+
+```elixir
+BB.subscribe(MyRobot.Robot, [:sensor], message_types: [BB.Message.Sensor.JointState])
 ```
 
 Check what path the publisher uses:
@@ -143,10 +157,13 @@ Ensure you're pattern matching correctly:
 
 ```elixir
 # This won't match if payload is different type
+def handle_info({:bb, [:sensor | _], %{payload: %JointState{}}}, state)
+
+# This only matches robot-level sensors - a sensor in the topology has a longer path
 def handle_info({:bb, [:sensor, _], %{payload: %JointState{}}}, state)
 
 # More permissive
-def handle_info({:bb, [:sensor, _], %{payload: payload}}, state) do
+def handle_info({:bb, [:sensor | _], %{payload: payload}}, state) do
   IO.inspect(payload, label: "Received")
   {:noreply, state}
 end
@@ -188,7 +205,7 @@ If a sensor publishes too fast:
 
 ```elixir
 # Throttle in subscriber
-def handle_info({:bb, [:sensor, _], msg}, state) do
+def handle_info({:bb, [:sensor | _], msg}, state) do
   now = System.monotonic_time(:millisecond)
 
   if now - state.last_processed > 50 do  # Max 20Hz
@@ -208,13 +225,13 @@ end
 # BAD - subscribes twice
 def init(opts) do
   BB.subscribe(MyRobot.Robot, [:sensor])
-  BB.subscribe(MyRobot.Robot, [:sensor, :shoulder])  # Also matches!
+  BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder])  # Also matches!
   {:ok, %{}}
 end
 
 # GOOD - subscribe to most specific path
 def init(opts) do
-  BB.subscribe(MyRobot.Robot, [:sensor, :shoulder])
+  BB.subscribe(MyRobot.Robot, [:sensor, :base_link, :shoulder, :shoulder_encoder])
   {:ok, %{}}
 end
 ```
@@ -224,25 +241,25 @@ end
 Check if multiple processes publish to the same path:
 
 ```elixir
-# Find all processes that might publish to [:sensor, :shoulder]
-Registry.select(BB.Registry, [{{MyRobot.Robot, :"$1", :"$2"}, [], [{{:"$1", :"$2"}}]}])
-|> Enum.filter(fn {path, _pid} ->
-  List.starts_with?(path, [:sensor, :shoulder])
-end)
+# Find the components that publish beneath [:sensor, :base_link, :shoulder]
+MyRobot.Robot
+|> BB.Process.components()
+|> Enum.filter(fn {path, _module, _pid} -> match?([:base_link, :shoulder | _], path) end)
 ```
+
+A servo bus controller publishing a joint's state uses its own path,
+`[:sensor, <controller name>, <joint name>]`, so it won't appear under the
+joint here.
 
 ## Issue: Messages Stop
 
 ### Check 1: Publisher Crashed
 
 ```elixir
-# Check if process is alive
-case BB.Process.whereis(MyRobot.Robot, [:sensor, :shoulder]) do
-  {:ok, pid} ->
-    if Process.alive?(pid), do: :running, else: :dead
-
-  {:error, _} ->
-    :not_found
+# Look the sensor up by its name
+case BB.Process.whereis(MyRobot.Robot, :shoulder_encoder) do
+  :undefined -> :not_running
+  pid when is_pid(pid) -> :running
 end
 ```
 
