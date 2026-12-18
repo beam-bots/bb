@@ -53,6 +53,10 @@ command ran. It is now a compile error naming the option and the parameters
 the robot does have, as a `param()` in the topology already was. Fix the path
 it names.
 
+The parameter has to be declared in the robot's `parameters` section. One a
+component registers at runtime with `BB.Parameter.register/3` used to resolve
+if that component started first, and is now a compile error too.
+
 Only an option whose value is the `param()` itself is checked, because only
 those are resolved when the component starts. One nested inside a list, map
 or tuple is passed to the component unresolved, as before.

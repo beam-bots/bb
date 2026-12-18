@@ -40,7 +40,9 @@ defmodule BB.Dsl.ParamRef do
   ```
 
   The `param/1` function creates a reference that:
-  - Fails the compile if the parameter doesn't exist
+  - Fails the compile if the parameter isn't declared in the `parameters`
+    section, including one a component registers at runtime with
+    `BB.Parameter.register/3`
   - Is resolved at robot startup to get the current parameter value
   - Subscribes to parameter changes to keep the robot struct, or the
     component's options, updated
