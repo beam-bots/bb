@@ -11,6 +11,45 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.39.0](https://github.com/beam-bots/bb/compare/v0.38.1...v0.39.0) (2026-12-18)
+### Breaking Changes:
+
+* size collision boxes by their side lengths, bound meshes by their box, and resolve relative mesh paths against `priv` (#397) by James Harton
+
+* collect robot-level sensors into `robot.sensors`, and reject transmissions on sensors without a joint (#390) by James Harton
+
+* fail the compile on DSL errors that verifiers only warned about (#389) by James Harton
+
+* report a driver's refusal to a `reply_on_reject?` caller (#392) by James Harton
+
+* hold the robot in a pre-disarm state while its disarm command runs, and latch `:error` when one ends with the robot still armed (#386) by James Harton
+
+* let reactive controllers filter by message type, and trip a `Threshold` on a nil reading (#377) by James Harton
+
+
+
+### Improvements:
+
+* add an upgrade guide and a diagnosing `mix bb.upgrade` for the next release (#398) by James Harton
+
+* let components refuse a parameter change (#396) by James Harton
+
+* generate `new!/2` on message payloads, and bring the message types reference back in line with the schemas (#394) by James Harton
+
+* add `BB.Robot.Units.to_kelvin/1`, and say message values are SI (#369) by James Harton
+
+* deprecate `BB.Diagnostic` (#368) by James Harton
+
+### Bug Fixes:
+
+* add `BB.Loop.reset/1` so a re-armed loop can start a new run, and a telemetry `:label` (#391) by James Harton
+
+* trip a `Threshold` on a non-numeric reading before crashing it, and make reactive controllers follow parameter changes (#393) by James Harton
+
+* track commands the runtime drops until they stop, and let `cancel` and pre-disarm work wait for them without blocking the runtime (#395) by James Harton
+
+* let a disarm cancel running commands, and bound how long cancelled commands have to stop (#380) by James Harton
+
 ## [v0.38.1](https://github.com/beam-bots/bb/compare/v0.38.0...v0.38.1) (2026-12-09)
 
 
