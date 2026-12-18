@@ -179,6 +179,18 @@ defmodule BB.Dsl.ParamRefTest do
         :joint_actuator,
         :child_spec,
         :speed
+      ],
+      nested_link_sensor: [
+        :link,
+        :base,
+        :joint,
+        :shoulder,
+        :link,
+        :arm,
+        :sensor,
+        :nested_link_sensor,
+        :child_spec,
+        :speed
       ]
     ]
 
@@ -231,7 +243,10 @@ defmodule BB.Dsl.ParamRefTest do
               actuator :joint_actuator,
                        {BB.Test.Refusing.Actuator, speed: #{speed.(:joint_actuator)}}
 
-              link :arm
+              link :arm do
+                sensor :nested_link_sensor,
+                       {BB.Test.Refusing.Sensor, speed: #{speed.(:nested_link_sensor)}}
+              end
             end
           end
         end

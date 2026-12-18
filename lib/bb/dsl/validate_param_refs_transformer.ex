@@ -145,7 +145,7 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
     nested_refs =
       case joint.link do
         nil -> []
-        nested_link -> collect_from_entity(nested_link, path_prefix)
+        nested_link -> collect_from_entity(nested_link, joint_path)
       end
 
     origin_refs ++
