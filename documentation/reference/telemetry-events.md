@@ -21,6 +21,10 @@ An operation that returns an error rather than raising emits `:stop`, not
 `:exception`. Each motion span below says what its `:stop` metadata carries on
 failure.
 
+Every event of a span carries the span's **Metadata**. The `:stop` event adds
+the keys listed under **Stop Metadata**, and `:exception` adds `kind`, `reason`
+and `stacktrace`.
+
 ### Single Events
 
 Single events are emitted with `:telemetry.execute/3` rather than as a span,

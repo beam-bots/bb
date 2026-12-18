@@ -20,13 +20,17 @@ defmodule BB.Telemetry do
 
   - `event` - The event name prefix (e.g., `[:bb, :motion, :solve]`)
   - `metadata` - Initial metadata map
-  - `fun` - Function to execute, should return `{result, extra_metadata}`
+  - `fun` - Function to execute, should return `{result, stop_metadata}`.
+    `:telemetry` does not carry the start metadata over to the `:stop`
+    event, so merge it into `stop_metadata` for handlers to see it there
 
   ## Examples
 
-      BB.Telemetry.span([:bb, :motion, :solve], %{robot: :my_robot}, fn ->
+      metadata = %{robot: :my_robot}
+
+      BB.Telemetry.span([:bb, :motion, :solve], metadata, fn ->
         result = do_solve()
-        {result, %{iterations: 10, residual: 0.001}}
+        {result, Map.merge(metadata, %{iterations: 10, residual: 0.001})}
       end)
   """
   @spec span([atom()], map(), (-> {any(), map()})) :: any()
