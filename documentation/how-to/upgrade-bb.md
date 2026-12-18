@@ -62,6 +62,54 @@ If you maintain an extension whose transformer adds components with a
 `before?(BB.Dsl.ValidateParamRefsTransformer)` on it, or those references go
 unchecked.
 
+### `BB.Loop` ticks carry their timer
+
+Look for: every module that runs a rate-clocked `BB.Loop`. The upgrader warns
+about each `handle_info(:tick, ...)` in a module that mentions `BB.Loop`.
+
+A rate-clocked loop used to tick with a bare `:tick`, the same message for
+every loop. Two loops in one process couldn't tell their ticks apart, and a
+tick still on its way when a loop was cancelled was taken as the loop's next
+one, which restarted a stopped loop, or ran a second timer alongside the one
+`arm/1` started.
+
+Ticks are now `{:timeout, ref, :tick}`, from `:erlang.start_timer/4`, and
+`BB.Loop.tick/1` is replaced by `BB.Loop.tick/2`, which takes that whole
+message. For a tick from the loop's pending timer it returns
+`{dt, skipped, loop}` as before. For any other it returns `:ignore`, records
+nothing and schedules nothing: keep the state you had. Before:
+
+```elixir
+def handle_info(:tick, state) do
+  {dt, skipped, loop} = BB.Loop.tick(state.loop)
+  {:noreply, step(%{state | loop: loop}, dt, skipped)}
+end
+```
+
+After:
+
+```elixir
+def handle_info({:timeout, _ref, :tick} = message, state) do
+  case BB.Loop.tick(state.loop, message) do
+    {dt, skipped, loop} -> {:noreply, step(%{state | loop: loop}, dt, skipped)}
+    :ignore -> {:noreply, state}
+  end
+end
+```
+
+A clause that dropped ticks while the loop was stopped, such as
+`handle_info(:tick, %{loop: nil} = state)`, is no longer needed: `tick/2`
+ignores those. A component with two rate loops offers each tick to each loop
+until one doesn't return `:ignore`; the `BB.Loop` module docs show how.
+
+`tick/2` ignores a tick on a loop that isn't armed, where `tick/1` used to
+start a run on one, so arm a loop with `arm/1` before its first tick.
+`arm/1` now raises `FunctionClauseError` on a loop that is already armed,
+as `reset/1` does: `cancel/1` it first. `cancel/1` drains only its own tick
+from the mailbox, leaving any other loop's queued.
+
+An externally-clocked loop is unchanged.
+
 ## Upgrading to 0.39.0
 
 Several of these changes move a robot in the less safe direction if you do

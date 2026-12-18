@@ -75,6 +75,18 @@ Current, easily-confused signatures:
   `:source_link` options; there is no default solver in core, and no default
   source link either — pass `BB.Robot.root_link(robot)` if you mean the whole
   tree.
+- A rate-clocked `BB.Loop` ticks with `{:timeout, ref, :tick}`, not a bare
+  `:tick`, and `BB.Loop.tick/2` takes that whole message. It returns `:ignore`
+  for a tick that isn't the loop's own; keep the state you had:
+
+  ```elixir
+  def handle_info({:timeout, _ref, :tick} = message, state) do
+    case BB.Loop.tick(state.loop, message) do
+      {dt, skipped, loop} -> {:noreply, step(%{state | loop: loop}, dt, skipped)}
+      :ignore -> {:noreply, state}
+    end
+  end
+  ```
 
 When unsure, `mix usage_rules.search_docs "<topic>" -p bb` rather than
 inventing a function.

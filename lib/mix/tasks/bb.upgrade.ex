@@ -64,6 +64,13 @@ if Code.ensure_loaded?(Igniter) do
     its module's name (`Command.cancel`, `Robot.Runtime.cancel`,
     `Runtime.cancel`, `Resolver.handle_change` and so on). One made after
     `import` isn't found.
+
+    ## 0.40.0
+
+    In each module that mentions `BB.Loop`, in full or through an alias the
+    module declares, it warns about each `handle_info/2` clause whose message
+    is `:tick`, since a rate-clocked loop's ticks are now
+    `{:timeout, ref, :tick}` and go to `BB.Loop.tick/2`.
     """
 
     use Igniter.Mix.Task
@@ -88,30 +95,22 @@ if Code.ensure_loaded?(Igniter) do
     @impl Igniter.Mix.Task
     def igniter(igniter) do
       %{from: from, to: to} = igniter.args.positional
-      upgrades = %{"0.39.0" => [&report_0_39_0/2]}
+      upgrades = %{"0.39.0" => [&report_0_39_0/2], "0.40.0" => [&report_0_40_0/2]}
 
       Igniter.Upgrades.run(igniter, from, to, upgrades, custom_opts: igniter.args.options)
     end
 
     defp report_0_39_0(igniter, _opts) do
-      sources = GlobEx.compile!(@sources)
-      igniter = Igniter.include_glob(igniter, sources)
+      checks = [
+        &robot_findings/1,
+        &message_findings/1,
+        &cancel_timeout_findings/1,
+        &remote_call_findings/1,
+        &command_rejected_findings/1
+      ]
 
-      # Under `mix igniter.upgrade` other packages' upgrade tasks share this
-      # igniter, so it can hold sources they loaded from anywhere.
-      findings =
-        igniter.rewrite
-        |> Rewrite.sources()
-        |> Enum.filter(&GlobEx.match?(sources, &1.path))
-        |> Enum.sort_by(& &1.path)
-        |> Enum.flat_map(&findings_in/1)
-
-      findings
-      |> Enum.group_by(&elem(&1, 0), &Tuple.delete_at(&1, 0))
-      |> Enum.sort()
-      |> Enum.reduce(igniter, fn {kind, locations}, igniter ->
-        Igniter.add_warning(igniter, warning(kind, locations))
-      end)
+      igniter
+      |> report(checks)
       |> Igniter.add_notice("""
       bb 0.39.0 also changes behaviour that can't be found in source: reactive
       controllers, command events, parameter refusals and more. Read the upgrade
@@ -119,15 +118,39 @@ if Code.ensure_loaded?(Igniter) do
       """)
     end
 
-    defp findings_in(source) do
+    defp report_0_40_0(igniter, _opts) do
+      igniter
+      |> report([&loop_tick_findings/1])
+      |> Igniter.add_notice("""
+      bb 0.40.0 also makes changes the compiler reports, such as a `param()` in
+      a component's options that names no parameter. Read the upgrade guide
+      before running the robot: #{@guide}
+      """)
+    end
+
+    defp report(igniter, checks) do
+      sources = GlobEx.compile!(@sources)
+      igniter = Igniter.include_glob(igniter, sources)
+
+      # Under `mix igniter.upgrade` other packages' upgrade tasks share this
+      # igniter, so it can hold sources they loaded from anywhere.
+      igniter.rewrite
+      |> Rewrite.sources()
+      |> Enum.filter(&GlobEx.match?(sources, &1.path))
+      |> Enum.sort_by(& &1.path)
+      |> Enum.flat_map(&findings_in(&1, checks))
+      |> Enum.group_by(&elem(&1, 0), &Tuple.delete_at(&1, 0))
+      |> Enum.sort()
+      |> Enum.reduce(igniter, fn {kind, locations}, igniter ->
+        Igniter.add_warning(igniter, warning(kind, locations))
+      end)
+    end
+
+    defp findings_in(source, checks) do
       ast = Rewrite.Source.get(source, :quoted)
 
-      ast
-      |> robot_findings()
-      |> Enum.concat(message_findings(ast))
-      |> Enum.concat(cancel_timeout_findings(ast))
-      |> Enum.concat(remote_call_findings(ast))
-      |> Enum.concat(command_rejected_findings(ast))
+      checks
+      |> Enum.flat_map(& &1.(ast))
       |> Enum.map(&put_elem(&1, 1, "#{source.path}:#{elem(&1, 1)}"))
     end
 
@@ -168,6 +191,44 @@ if Code.ensure_loaded?(Igniter) do
       do: [{:message_new, meta[:line]} | findings]
 
     defp message_new_finding(_statement, findings), do: findings
+
+    defp loop_tick_findings(ast) do
+      {_ast, findings} =
+        Macro.prewalk(ast, [], fn
+          {:defmodule, _meta, [_name, body]} = node, findings ->
+            if mentions_loop?(body),
+              do: {node, Enum.reduce(do_body([body]), findings, &loop_tick_finding/2)},
+              else: {node, findings}
+
+          node, findings ->
+            {node, findings}
+        end)
+
+      Enum.reverse(findings)
+    end
+
+    defp mentions_loop?(body) do
+      {_body, found?} =
+        body
+        |> expand_aliases()
+        |> Macro.prewalk(false, fn
+          {:__aliases__, _meta, [:BB, :Loop]} = node, _found? -> {node, true}
+          node, found? -> {node, found?}
+        end)
+
+      found?
+    end
+
+    defp loop_tick_finding({:def, meta, [{:when, _, [head | _guards]} | _body]}, findings),
+      do: loop_tick_finding({:def, meta, [head]}, findings)
+
+    defp loop_tick_finding(
+           {:def, meta, [{:handle_info, _, [{:__block__, _, [:tick]}, _state]} | _body]},
+           findings
+         ),
+         do: [{:loop_tick, meta[:line]} | findings]
+
+    defp loop_tick_finding(_statement, findings), do: findings
 
     defp uses?(body, module) do
       [body]
@@ -599,6 +660,22 @@ if Code.ensure_loaded?(Igniter) do
       above its `max`, which made every reading out of range, and its restarts
       fail the same way until the robot latches `:error`. Fix the bounds of
       each of these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:loop_tick, locations) do
+      """
+      bb 0.40.0 delivers a rate-clocked `BB.Loop`'s ticks as
+      `{:timeout, ref, :tick}`, where they used to be a bare `:tick`, and
+      replaces `BB.Loop.tick/1` with `BB.Loop.tick/2`, which takes that whole
+      message. It returns `:ignore` for a tick that isn't from the loop's
+      pending timer, such as one that arrives after `BB.Loop.cancel/1`: keep
+      the state you had. A `handle_info(:tick, ...)` clause no longer matches
+      the loop's ticks, so the loop never steps, and a process with no
+      catch-all clause crashes on its first tick. `BB.Loop.arm/1` now raises
+      on a loop that is already armed. Update each of these:
 
       #{list(locations)}
       """

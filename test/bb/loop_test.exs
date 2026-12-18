@@ -88,15 +88,16 @@ defmodule BB.LoopTest do
       loop = rate_loop()
 
       assert loop.tick_ref == nil
-      refute_received :tick
+      refute_received {:timeout, _ref, :tick}
     end
   end
 
   describe "arm/1" do
-    test "schedules the first tick" do
-      Loop.arm(rate_loop())
+    test "schedules the first tick, tagged with its timer" do
+      loop = Loop.arm(rate_loop())
+      tick_ref = loop.tick_ref
 
-      assert_receive :tick, @receive_timeout
+      assert_receive {:timeout, ^tick_ref, :tick}, @receive_timeout
     end
 
     test "a delayed first arm schedules the first tick a full period after arming" do
@@ -111,27 +112,33 @@ defmodule BB.LoopTest do
       assert armed.skipped == 0
     end
 
+    test "refuses an armed loop" do
+      loop = Loop.arm(rate_loop(1))
+
+      assert_raise FunctionClauseError, fn -> Loop.arm(loop) end
+
+      Loop.cancel(loop)
+    end
+
     test "is a no-op for an external clock" do
       loop = external_loop()
 
       assert Loop.arm(loop) == loop
       assert loop.tick_ref == nil
-      refute_received :tick
+      refute_received {:timeout, _ref, :tick}
     end
   end
 
-  describe "tick/1" do
+  describe "tick/2" do
     test "has no delta on the first tick" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
 
-      assert {nil, _skipped, _loop} = Loop.tick(loop)
+      assert {nil, _skipped, _loop} = Loop.tick(loop, receive_tick(loop))
     end
 
     test "measures the delta between ticks" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, loop} = Loop.tick(loop)
+      {nil, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
 
       # Compare against wall time rather than the nominal period: scheduling
       # latency is unbounded, but the reported deltas must add up to the real
@@ -141,8 +148,7 @@ defmodule BB.LoopTest do
 
       {deltas, _loop} =
         Enum.map_reduce(1..5, loop, fn _, loop ->
-          assert_receive :tick, @receive_timeout
-          {dt, _skipped, loop} = Loop.tick(loop)
+          {dt, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
           {dt, loop}
         end)
 
@@ -153,10 +159,9 @@ defmodule BB.LoopTest do
 
     test "re-arms the next tick" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, _loop} = Loop.tick(loop)
+      {nil, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
 
-      assert_receive :tick, @receive_timeout
+      receive_tick(loop)
     end
 
     test "counts ticks" do
@@ -164,44 +169,72 @@ defmodule BB.LoopTest do
 
       loop =
         Enum.reduce(1..3, loop, fn _, loop ->
-          assert_receive :tick, @receive_timeout
-          {_dt, _skipped, loop} = Loop.tick(loop)
+          {_dt, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
           loop
         end)
 
       assert loop.ticks == 3
     end
 
-    test "starts a run on a loop that was never armed" do
-      ticked_at = System.monotonic_time(:nanosecond)
+    test "ignores a tick from another timer and keeps its own schedule" do
+      loop = Loop.arm(rate_loop(1))
 
-      assert {nil, 0, loop} = Loop.tick(rate_loop(1))
+      assert Loop.tick(loop, {:timeout, make_ref(), :tick}) == :ignore
+      assert is_integer(Process.read_timer(loop.tick_ref))
+
       Loop.cancel(loop)
-
-      assert loop.deadline_ns >= ticked_at + loop.period_ns
     end
 
-    test "starts a run on a loop that was reset and not re-armed" do
-      loop = rate_loop(1) |> Loop.arm() |> Loop.cancel() |> Loop.reset()
-      ticked_at = System.monotonic_time(:nanosecond)
+    test "two loops in one process each advance only on their own ticks" do
+      capture = Loop.arm(rate_loop(1))
+      publish = Loop.arm(rate_loop(1))
+      capture_tick = fire(capture)
+      publish_tick = fire(publish)
 
-      assert {nil, 0, loop} = Loop.tick(loop)
-      Loop.cancel(loop)
+      assert Loop.tick(capture, publish_tick) == :ignore
+      assert Loop.tick(publish, capture_tick) == :ignore
 
-      assert loop.deadline_ns >= ticked_at + loop.period_ns
+      assert {nil, 0, capture} = Loop.tick(capture, capture_tick)
+      assert {nil, 0, publish} = Loop.tick(publish, publish_tick)
+      assert capture.ticks == 1
+      assert publish.ticks == 1
+
+      Loop.cancel(capture)
+      Loop.cancel(publish)
+    end
+
+    test "a cancelled loop ignores a late tick of its own" do
+      armed = Loop.arm(rate_loop(1))
+      late_tick = fire(armed)
+      cancelled = Loop.cancel(armed)
+
+      assert Loop.tick(cancelled, late_tick) == :ignore
+
+      rearmed = cancelled |> Loop.reset() |> Loop.arm()
+
+      assert Loop.tick(rearmed, late_tick) == :ignore
+      assert rearmed.ticks == 0
+
+      Loop.cancel(rearmed)
+    end
+
+    test "ignores a tick on a loop that was never armed" do
+      assert Loop.tick(rate_loop(), {:timeout, make_ref(), :tick}) == :ignore
+    end
+
+    test "ignores a tick on an externally-clocked loop" do
+      assert Loop.tick(external_loop(), {:timeout, make_ref(), :tick}) == :ignore
     end
   end
 
-  describe "tick/1 when the handler overruns" do
+  describe "tick/2 when the handler overruns" do
     test "skips whole missed periods rather than queueing them" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, loop} = Loop.tick(loop)
+      {nil, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
 
       loop = overrun(loop, 20)
 
-      assert_receive :tick, @receive_timeout
-      {dt, skipped, _loop} = Loop.tick(loop)
+      {dt, skipped, _loop} = Loop.tick(loop, receive_tick(loop))
 
       assert dt >= 0.02 * 20 * 0.9,
              "expected the measured delta to reflect the overrun, got #{dt}"
@@ -211,13 +244,11 @@ defmodule BB.LoopTest do
 
     test "does not deliver a burst of catch-up ticks" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, loop} = Loop.tick(loop)
+      {nil, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
 
       loop = overrun(loop, 20)
 
-      assert_receive :tick, @receive_timeout
-      {_dt, _skipped, loop} = Loop.tick(loop)
+      {_dt, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
 
       # The next five ticks span five real periods. A loop that caught up by
       # firing its missed deadlines would deliver them back-to-back, summing to
@@ -230,8 +261,7 @@ defmodule BB.LoopTest do
       # only push this total up, never down.
       {deltas, _loop} =
         Enum.map_reduce(1..5, loop, fn _, loop ->
-          assert_receive :tick, @receive_timeout
-          {dt, _skipped, loop} = Loop.tick(loop)
+          {dt, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
           {dt, loop}
         end)
 
@@ -302,7 +332,7 @@ defmodule BB.LoopTest do
       {_dt, 0, loop} = Loop.observe(loop, 2_000_000)
 
       assert loop.tick_ref == nil
-      refute_received :tick
+      refute_received {:timeout, _ref, :tick}
     end
   end
 
@@ -312,7 +342,7 @@ defmodule BB.LoopTest do
 
       assert %{tick_ref: nil} = Loop.cancel(loop)
       assert Process.read_timer(loop.tick_ref) == false
-      refute_received :tick
+      refute_received {:timeout, _ref, :tick}
     end
 
     test "is a no-op on an unarmed loop" do
@@ -323,30 +353,44 @@ defmodule BB.LoopTest do
 
     test "discards a tick that had already been delivered" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      send(self(), :tick)
+      send(self(), receive_tick(loop))
 
-      # The timer has fired and :tick is sitting in the mailbox. Left there, the
-      # next arm/1 would give the loop two independent tick chains.
+      # The timer has fired and its tick is sitting in the mailbox. Left there,
+      # it would be handled after the loop had stopped.
       Loop.cancel(loop)
 
-      refute_received :tick
+      refute_received {:timeout, _ref, :tick}
+    end
+
+    test "discards only its own tick" do
+      cancelled = Loop.arm(rate_loop(1))
+      running = Loop.arm(rate_loop(1))
+      cancelled_tick = fire(cancelled)
+      running_tick = fire(running)
+      send(self(), running_tick)
+      send(self(), cancelled_tick)
+
+      Loop.cancel(cancelled)
+
+      refute_received ^cancelled_tick
+      assert_received ^running_tick
     end
 
     test "a re-armed loop does not tick immediately" do
       # A one-second period keeps the fresh deadline well clear of the mailbox
       # check, so only a stale tick could be waiting there.
       armed = Loop.arm(rate_loop(1))
-      Process.cancel_timer(armed.tick_ref)
-      send(self(), :tick)
+      send(self(), fire(armed))
 
       rearmed =
         armed
         |> Loop.cancel()
         |> Loop.arm()
 
-      refute_received :tick
+      refute_received {:timeout, _ref, :tick}
       assert is_integer(Process.read_timer(rearmed.tick_ref))
+
+      Loop.cancel(rearmed)
     end
 
     test "is a no-op for an external clock" do
@@ -384,8 +428,7 @@ defmodule BB.LoopTest do
 
     test "a rate-clocked loop measures and skips nothing across the gap" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, loop} = Loop.tick(loop)
+      {nil, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
 
       idle = loop |> Loop.cancel() |> overrun(180_000)
       skipped_before = idle.skipped
@@ -396,8 +439,7 @@ defmodule BB.LoopTest do
       assert resumed.skipped == skipped_before
       assert resumed.deadline_ns > System.monotonic_time(:nanosecond)
 
-      assert_receive :tick, @receive_timeout
-      assert {nil, _skipped, _loop} = Loop.tick(resumed)
+      assert {nil, _skipped, _loop} = Loop.tick(resumed, receive_tick(resumed))
       refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
     end
 
@@ -426,6 +468,8 @@ defmodule BB.LoopTest do
       loop = Loop.arm(rate_loop(1))
 
       assert_raise FunctionClauseError, fn -> Loop.reset(loop) end
+
+      Loop.cancel(loop)
     end
   end
 
@@ -434,11 +478,8 @@ defmodule BB.LoopTest do
 
     test "emits a tick event with measurements and metadata" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, loop} = Loop.tick(loop)
-
-      assert_receive :tick, @receive_timeout
-      {_dt, _skipped, _loop} = Loop.tick(loop)
+      {nil, _skipped, loop} = Loop.tick(loop, receive_tick(loop))
+      {_dt, _skipped, _loop} = Loop.tick(loop, receive_tick(loop))
 
       assert_receive {:telemetry, [:bb, :loop, :tick], measurements, metadata}
 
@@ -457,10 +498,19 @@ defmodule BB.LoopTest do
 
     test "does not emit when there is no interval to report" do
       loop = Loop.arm(rate_loop())
-      assert_receive :tick, @receive_timeout
-      {nil, _skipped, _loop} = Loop.tick(loop)
+      {nil, _skipped, _loop} = Loop.tick(loop, receive_tick(loop))
 
       refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+    end
+
+    test "does not emit for an ignored tick" do
+      loop = Loop.arm(rate_loop(1))
+      {nil, 0, loop} = Loop.tick(loop, fire(loop))
+
+      assert Loop.tick(loop, {:timeout, make_ref(), :tick}) == :ignore
+      refute_received {:telemetry, [:bb, :loop, :tick], _measurements, _metadata}
+
+      Loop.cancel(loop)
     end
 
     test "emits for an externally-clocked loop" do
@@ -493,6 +543,19 @@ defmodule BB.LoopTest do
     end
   end
 
+  defp receive_tick(%Loop{tick_ref: tick_ref}) do
+    assert_receive {:timeout, ^tick_ref, :tick} = message, @receive_timeout
+    message
+  end
+
+  # Stands in for the loop's timer firing, so that a test can decide when, and
+  # in what order, ticks arrive. The real timer is cancelled so that it can't
+  # deliver a second copy.
+  defp fire(%Loop{tick_ref: tick_ref}) do
+    :erlang.cancel_timer(tick_ref)
+    {:timeout, tick_ref, :tick}
+  end
+
   # Stands in for a handler that spent `periods` periods working since its last
   # tick, without the test having to spend them too.
   defp overrun(loop, periods) do
@@ -514,8 +577,8 @@ defmodule BB.LoopTest do
       loop
     else
       receive do
-        :tick ->
-          {_dt, _skipped, loop} = Loop.tick(loop)
+        {:timeout, _ref, :tick} = message ->
+          {_dt, _skipped, loop} = Loop.tick(loop, message)
           drain_until(loop, until_ms)
       after
         @receive_timeout -> loop
