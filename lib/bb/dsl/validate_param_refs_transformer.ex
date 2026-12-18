@@ -24,15 +24,10 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
   Bridge options are not checked: a bridge is started with its options as
   written, so a `param()` there would never be resolved.
 
-  It reads the parameter schema `BB.Dsl.ParameterTransformer` persists, so it
-  runs after it.
-
-  ## Extensions that add components
-
-  An extension whose transformer adds a component with a `param()` in its
-  options has to run before this one, or the reference goes unchecked:
-
-      def before?(BB.Dsl.ValidateParamRefsTransformer), do: true
+  It runs after every other transformer: it reads the parameter schema
+  `BB.Dsl.ParameterTransformer` persists, and running last means it also checks
+  the components an extension's transformers add, while an extension that
+  checks its own references reports a bad one first, in its own terms.
   """
 
   use Spark.Dsl.Transformer
@@ -58,8 +53,7 @@ defmodule BB.Dsl.ValidateParamRefsTransformer do
 
   @doc false
   @impl true
-  def after?(BB.Dsl.ParameterTransformer), do: true
-  def after?(_), do: false
+  def after?(_), do: true
 
   @doc false
   @impl true

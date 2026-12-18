@@ -286,4 +286,112 @@ defmodule BB.Dsl.ParamRefTest do
       end
     end
   end
+
+  defmodule AddController do
+    @moduledoc false
+    use Spark.Dsl.Transformer
+
+    alias Spark.Dsl.Transformer
+
+    @impl true
+    def before?(BB.Dsl.SupervisorTransformer), do: true
+    def before?(BB.Dsl.UniquenessTransformer), do: true
+    def before?(_), do: false
+
+    @impl true
+    def transform(dsl_state) do
+      controller =
+        Transformer.build_entity!(BB.Dsl, [:controllers], :controller,
+          name: :added,
+          child_spec: {BB.Test.Refusing.Controller, speed: %ParamRef{path: [:tuning, :sped]}}
+        )
+
+      {:ok, Transformer.add_entity(dsl_state, [:controllers], controller)}
+    end
+  end
+
+  defmodule AddsController do
+    @moduledoc false
+    use Spark.Dsl.Extension, transformers: [AddController]
+  end
+
+  defmodule CheckAddedRef do
+    @moduledoc false
+    use Spark.Dsl.Transformer
+
+    alias Spark.Error.DslError
+
+    @impl true
+    def after?(BB.Dsl.ParameterTransformer), do: true
+    def after?(_), do: false
+
+    @impl true
+    def transform(dsl_state) do
+      {:error,
+       DslError.exception(
+         module: Spark.Dsl.Transformer.get_persisted(dsl_state, :module),
+         path: [:added],
+         message: "the added controller's speed isn't a parameter"
+       )}
+    end
+  end
+
+  defmodule AddsAndValidatesController do
+    @moduledoc false
+    use Spark.Dsl.Extension, transformers: [AddController, CheckAddedRef]
+  end
+
+  describe "compile-time validation of options in components an extension adds" do
+    defp compile_extended_robot(prefix, extension) do
+      Code.compile_string("""
+      defmodule #{prefix}#{System.unique_integer([:positive])} do
+        use BB, extensions: [#{inspect(extension)}]
+
+        parameters do
+          group :tuning do
+            param :speed, type: :integer, default: 1
+          end
+        end
+
+        topology do
+          link :base
+        end
+      end
+      """)
+    end
+
+    test "rejects a reference to a parameter that doesn't exist, whatever order the extension declares" do
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_extended_robot("BB.Dsl.ParamRefTest.ExtensionAdded", AddsController)
+        end
+
+      assert error.message =~ "Parameter reference param([:tuning, :sped]) does not exist"
+      assert error.path == [:controllers, :added, :child_spec, :speed]
+    end
+
+    test "checks after every extension transformer, whichever extension is listed first" do
+      extension_transformers = AddsAndValidatesController.transformers()
+
+      for transformers <- [
+            BB.Dsl.transformers() ++ extension_transformers,
+            extension_transformers ++ BB.Dsl.transformers()
+          ] do
+        assert transformers |> Spark.Dsl.Transformer.sort() |> List.last() ==
+                 BB.Dsl.ValidateParamRefsTransformer
+      end
+    end
+
+    test "lets the extension report its own reference first" do
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_extended_robot(
+            "BB.Dsl.ParamRefTest.ExtensionValidated",
+            AddsAndValidatesController
+          )
+        end
+
+      assert error.message =~ "the added controller's speed isn't a parameter"
+    end
+  end
 end

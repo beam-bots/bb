@@ -61,10 +61,9 @@ Only an option whose value is the `param()` itself is checked, because only
 those are resolved when the component starts. One nested inside a list, map
 or tuple is passed to the component unresolved, as before.
 
-If you maintain an extension whose transformer adds components with a
-`param()` in their options, declare
-`before?(BB.Dsl.ValidateParamRefsTransformer)` on it, or those references go
-unchecked.
+The check runs after every other transformer, so a `param()` in the options of
+a component an extension adds is checked too. An extension that checks its own
+references still reports a bad one first.
 
 ### `BB.Loop` ticks carry their timer
 

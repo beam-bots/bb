@@ -50,9 +50,8 @@ defmodule BB.Dsl.ParamRef do
   An option is resolved only when its value is the reference itself, not a
   reference nested inside a list, map or tuple. Bridge options are passed to
   the bridge as written and never resolved.
-  `BB.Dsl.ValidateParamRefsTransformer` does the compile-time check, and an
-  extension that adds components with references in their options has to run
-  its transformer before that one.
+  `BB.Dsl.ValidateParamRefsTransformer` does the compile-time check, after
+  every other transformer, so it covers components an extension adds too.
   """
 
   defstruct [:path, :expected_unit_type]
