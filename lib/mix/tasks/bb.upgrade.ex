@@ -69,8 +69,15 @@ if Code.ensure_loaded?(Igniter) do
 
     In each module that mentions `BB.Loop`, in full or through an alias the
     module declares, it warns about each `handle_info/2` clause whose message
-    is `:tick`, since a rate-clocked loop's ticks are now
-    `{:timeout, ref, :tick}` and go to `BB.Loop.tick/2`.
+    is `:tick`, or a variable its guard compares with `:tick`, since a
+    rate-clocked loop's ticks are now `{:timeout, ref, :tick}` and go to
+    `BB.Loop.tick/2`.
+
+    In every file, it warns about each call that hands `:tick` to the
+    `handle_info/2` of one of those modules, such as a test driving its loop,
+    since `BB.Loop.tick/2` ignores a tick that isn't from the loop's pending
+    timer. The module is found through any trailing part of its name, as a
+    remote call is above.
     """
 
     use Igniter.Mix.Task
@@ -109,8 +116,10 @@ if Code.ensure_loaded?(Igniter) do
         &command_rejected_findings/1
       ]
 
+      {igniter, sources} = project_sources(igniter)
+
       igniter
-      |> report(checks)
+      |> report(sources, checks)
       |> Igniter.add_notice("""
       bb 0.39.0 also changes behaviour that can't be found in source: reactive
       controllers, command events, parameter refusals and more. Read the upgrade
@@ -119,8 +128,15 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp report_0_40_0(igniter, _opts) do
+      {igniter, sources} = project_sources(igniter)
+
+      loop_owners =
+        Enum.flat_map(sources, &(&1 |> Rewrite.Source.get(:quoted) |> loop_owners()))
+
+      checks = [&loop_tick_findings/1, &loop_tick_call_findings(&1, loop_owners)]
+
       igniter
-      |> report([&loop_tick_findings/1])
+      |> report(sources, checks)
       |> Igniter.add_notice("""
       bb 0.40.0 also makes changes the compiler reports, such as a `param()` in
       a component's options that names no parameter. Read the upgrade guide
@@ -128,16 +144,23 @@ if Code.ensure_loaded?(Igniter) do
       """)
     end
 
-    defp report(igniter, checks) do
-      sources = GlobEx.compile!(@sources)
-      igniter = Igniter.include_glob(igniter, sources)
+    defp project_sources(igniter) do
+      glob = GlobEx.compile!(@sources)
+      igniter = Igniter.include_glob(igniter, glob)
 
       # Under `mix igniter.upgrade` other packages' upgrade tasks share this
       # igniter, so it can hold sources they loaded from anywhere.
-      igniter.rewrite
-      |> Rewrite.sources()
-      |> Enum.filter(&GlobEx.match?(sources, &1.path))
-      |> Enum.sort_by(& &1.path)
+      sources =
+        igniter.rewrite
+        |> Rewrite.sources()
+        |> Enum.filter(&GlobEx.match?(glob, &1.path))
+        |> Enum.sort_by(& &1.path)
+
+      {igniter, sources}
+    end
+
+    defp report(igniter, sources, checks) do
+      sources
       |> Enum.flat_map(&findings_in(&1, checks))
       |> Enum.group_by(&elem(&1, 0), &Tuple.delete_at(&1, 0))
       |> Enum.sort()
@@ -193,11 +216,26 @@ if Code.ensure_loaded?(Igniter) do
     defp message_new_finding(_statement, findings), do: findings
 
     defp loop_tick_findings(ast) do
+      ast
+      |> loop_tick_handlers()
+      |> Enum.flat_map(fn {_module, findings} -> findings end)
+    end
+
+    defp loop_owners(ast) do
+      for {{:__aliases__, _meta, module}, [_finding | _]} <- loop_tick_handlers(ast), do: module
+    end
+
+    # A test of a loop's owner that calls its `handle_info(:tick, ...)` is
+    # found through any trailing part of the owner's name, as remote calls
+    # are, and wherever the owner is defined in the project.
+    defp loop_tick_call_findings(ast, loop_owners) do
       {_ast, findings} =
         Macro.prewalk(ast, [], fn
-          {:defmodule, _meta, [_name, body]} = node, findings ->
-            if mentions_loop?(body),
-              do: {node, Enum.reduce(do_body([body]), findings, &loop_tick_finding/2)},
+          {{:., _, [{:__aliases__, _, aliases}, :handle_info]}, meta,
+           [{:__block__, _, [:tick]}, _state]} = node,
+          findings ->
+            if Enum.any?(loop_owners, &(aliases == Enum.take(&1, -length(aliases)))),
+              do: {node, [{:loop_tick_call, meta[:line]} | findings]},
               else: {node, findings}
 
           node, findings ->
@@ -205,6 +243,26 @@ if Code.ensure_loaded?(Igniter) do
         end)
 
       Enum.reverse(findings)
+    end
+
+    defp loop_tick_handlers(ast) do
+      {_ast, modules} =
+        Macro.prewalk(ast, [], fn
+          {:defmodule, _meta, [name, body]} = node, modules ->
+            if mentions_loop?(body) do
+              findings =
+                [body] |> do_body() |> Enum.reduce([], &loop_tick_finding/2) |> Enum.reverse()
+
+              {node, [{name, findings} | modules]}
+            else
+              {node, modules}
+            end
+
+          node, modules ->
+            {node, modules}
+        end)
+
+      Enum.reverse(modules)
     end
 
     defp mentions_loop?(body) do
@@ -219,6 +277,17 @@ if Code.ensure_loaded?(Igniter) do
       found?
     end
 
+    defp loop_tick_finding(
+           {:def, meta,
+            [{:when, _, [{:handle_info, _, [{name, _, context}, _state]}, guards]} | _]},
+           findings
+         )
+         when is_atom(name) and is_atom(context) do
+      if compares_with_tick?(guards, name),
+        do: [{:loop_tick, meta[:line]} | findings],
+        else: findings
+    end
+
     defp loop_tick_finding({:def, meta, [{:when, _, [head | _guards]} | _body]}, findings),
       do: loop_tick_finding({:def, meta, [head]}, findings)
 
@@ -229,6 +298,24 @@ if Code.ensure_loaded?(Igniter) do
          do: [{:loop_tick, meta[:line]} | findings]
 
     defp loop_tick_finding(_statement, findings), do: findings
+
+    defp compares_with_tick?(guards, name) do
+      {_guards, found?} =
+        Macro.prewalk(guards, false, fn
+          {op, _, [{^name, _, context}, {:__block__, _, [:tick]}]} = node, _found?
+          when op in [:==, :===] and is_atom(context) ->
+            {node, true}
+
+          {op, _, [{:__block__, _, [:tick]}, {^name, _, context}]} = node, _found?
+          when op in [:==, :===] and is_atom(context) ->
+            {node, true}
+
+          node, found? ->
+            {node, found?}
+        end)
+
+      found?
+    end
 
     defp uses?(body, module) do
       [body]
@@ -676,6 +763,22 @@ if Code.ensure_loaded?(Igniter) do
       the loop's ticks, so the loop never steps, and a process with no
       catch-all clause crashes on its first tick. `BB.Loop.arm/1` now raises
       on a loop that is already armed. Update each of these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:loop_tick_call, locations) do
+      """
+      bb 0.40.0's `BB.Loop.tick/2` ignores a tick on a loop that isn't armed,
+      and one that isn't from the loop's pending timer, where `BB.Loop.tick/1`
+      started a run on an unarmed loop. A test that hands `:tick` to a loop
+      owner's `handle_info/2` no longer reaches its tick handler. Arm the loop
+      and hand in its own tick instead,
+      `handle_info({:timeout, loop.tick_ref, :tick}, %{state | loop: loop})`
+      after `loop = BB.Loop.arm(loop)`. The tick re-arms the loop, so the
+      timer the test pre-empted is ignored when it fires. Update each of
+      these:
 
       #{list(locations)}
       """
