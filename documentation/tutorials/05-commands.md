@@ -214,6 +214,7 @@ Commands that wait for external events (sensors, timers) can use the full GenSer
 defmodule WaitForPositionCommand do
   use BB.Command
 
+  alias BB.Message.Sensor.JointState
   alias BB.PubSub
 
   @impl BB.Command
@@ -221,18 +222,23 @@ defmodule WaitForPositionCommand do
     target = Map.fetch!(goal, :target_position)
     joint = Map.fetch!(goal, :joint)
 
-    # Subscribe to sensor updates
-    PubSub.subscribe(context.robot_module, [:sensor, joint])
+    # Joint state arrives from whichever sensor, estimator or servo controller
+    # reports this joint, each on its own path, so listen to them all.
+    PubSub.subscribe(context.robot_module, [:sensor], message_types: [JointState])
 
     # Store target in state and wait
     {:noreply, %{state | target: target, joint: joint}}
   end
 
   @impl BB.Command
-  def handle_info({:bb, [:sensor, _joint], %{payload: joint_state}}, state) do
-    current = hd(joint_state.positions)
+  def handle_info({:bb, _path, %{payload: %JointState{} = joint_state}}, state) do
+    current =
+      joint_state.names
+      |> Enum.zip(joint_state.positions)
+      |> Map.new()
+      |> Map.get(state.joint)
 
-    if abs(current - state.target) < 0.01 do
+    if current && abs(current - state.target) < 0.01 do
       # Reached target
       {:stop, :normal, %{state | result: {:ok, %{final_position: current}}}}
     else
@@ -284,8 +290,8 @@ A command handler might publish a target position:
 def handle_command(goal, context, state) do
   target = Map.fetch!(goal, :position)
 
-  # Subscribe to sensor feedback
-  PubSub.subscribe(context.robot_module, [:sensor, :shoulder])
+  # Subscribe to joint feedback from every sensor
+  PubSub.subscribe(context.robot_module, [:sensor], message_types: [JointState])
 
   case BB.Actuator.set_position(context.robot_module, :shoulder_servo, target) do
     :ok -> {:noreply, %{state | target: target}}
@@ -294,8 +300,8 @@ def handle_command(goal, context, state) do
 end
 
 @impl BB.Command
-def handle_info({:bb, [:sensor, :shoulder], %{payload: joint_state}}, state) do
-  if close_enough?(joint_state, state.target) do
+def handle_info({:bb, _path, %{payload: %JointState{} = joint_state}}, state) do
+  if close_enough?(joint_state, :shoulder, state.target) do
     {:stop, :normal, %{state | result: {:ok, :moved}}}
   else
     {:noreply, state}

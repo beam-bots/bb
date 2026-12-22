@@ -64,6 +64,27 @@ if Code.ensure_loaded?(Igniter) do
     its module's name (`Command.cancel`, `Robot.Runtime.cancel`,
     `Runtime.cancel`, `Resolver.handle_change` and so on). One made after
     `import` isn't found.
+
+    ## 0.40.0
+
+    In each module that mentions `BB.Loop`, in full or through an alias the
+    module declares, it warns about each `handle_info/2` clause whose message
+    is `:tick`, or a variable its guard compares with `:tick`, since a
+    rate-clocked loop's ticks are now `{:timeout, ref, :tick}` and go to
+    `BB.Loop.tick/2`.
+
+    In every file, it warns about each call that hands `:tick` to the
+    `handle_info/2` of one of those modules, such as a test driving its loop,
+    since `BB.Loop.tick/2` ignores a tick that isn't from the loop's pending
+    timer. The module is found through any trailing part of its name, as a
+    remote call is above, or through an alias the calling module declares,
+    `as:` included.
+
+    In every file that names one of those modules, it warns about each
+    `assert_receive`, `assert_received`, `refute_receive`, `refute_received`
+    and `receive` clause matching a bare `:tick`, since a test waiting for
+    the loop's own timer that way now times out, and one refuting it always
+    passes.
     """
 
     use Igniter.Mix.Task
@@ -88,30 +109,24 @@ if Code.ensure_loaded?(Igniter) do
     @impl Igniter.Mix.Task
     def igniter(igniter) do
       %{from: from, to: to} = igniter.args.positional
-      upgrades = %{"0.39.0" => [&report_0_39_0/2]}
+      upgrades = %{"0.39.0" => [&report_0_39_0/2], "0.40.0" => [&report_0_40_0/2]}
 
       Igniter.Upgrades.run(igniter, from, to, upgrades, custom_opts: igniter.args.options)
     end
 
     defp report_0_39_0(igniter, _opts) do
-      sources = GlobEx.compile!(@sources)
-      igniter = Igniter.include_glob(igniter, sources)
+      checks = [
+        &robot_findings/1,
+        &message_findings/1,
+        &cancel_timeout_findings/1,
+        &remote_call_findings/1,
+        &command_rejected_findings/1
+      ]
 
-      # Under `mix igniter.upgrade` other packages' upgrade tasks share this
-      # igniter, so it can hold sources they loaded from anywhere.
-      findings =
-        igniter.rewrite
-        |> Rewrite.sources()
-        |> Enum.filter(&GlobEx.match?(sources, &1.path))
-        |> Enum.sort_by(& &1.path)
-        |> Enum.flat_map(&findings_in/1)
+      {igniter, sources} = project_sources(igniter)
 
-      findings
-      |> Enum.group_by(&elem(&1, 0), &Tuple.delete_at(&1, 0))
-      |> Enum.sort()
-      |> Enum.reduce(igniter, fn {kind, locations}, igniter ->
-        Igniter.add_warning(igniter, warning(kind, locations))
-      end)
+      igniter
+      |> report(sources, checks)
       |> Igniter.add_notice("""
       bb 0.39.0 also changes behaviour that can't be found in source: reactive
       controllers, command events, parameter refusals and more. Read the upgrade
@@ -119,15 +134,53 @@ if Code.ensure_loaded?(Igniter) do
       """)
     end
 
-    defp findings_in(source) do
+    defp report_0_40_0(igniter, _opts) do
+      {igniter, sources} = project_sources(igniter)
+
+      loop_owners =
+        Enum.flat_map(sources, &(&1 |> Rewrite.Source.get(:quoted) |> loop_owners()))
+
+      checks = [&loop_tick_findings/1, &loop_tick_call_findings(&1, loop_owners)]
+
+      igniter
+      |> report(sources, checks)
+      |> Igniter.add_notice("""
+      bb 0.40.0 also makes changes the compiler reports, such as a `param()` in
+      a component's options that names no parameter. Read the upgrade guide
+      before running the robot: #{@guide}
+      """)
+    end
+
+    defp project_sources(igniter) do
+      glob = GlobEx.compile!(@sources)
+      igniter = Igniter.include_glob(igniter, glob)
+
+      # Under `mix igniter.upgrade` other packages' upgrade tasks share this
+      # igniter, so it can hold sources they loaded from anywhere.
+      sources =
+        igniter.rewrite
+        |> Rewrite.sources()
+        |> Enum.filter(&GlobEx.match?(glob, &1.path))
+        |> Enum.sort_by(& &1.path)
+
+      {igniter, sources}
+    end
+
+    defp report(igniter, sources, checks) do
+      sources
+      |> Enum.flat_map(&findings_in(&1, checks))
+      |> Enum.group_by(&elem(&1, 0), &Tuple.delete_at(&1, 0))
+      |> Enum.sort()
+      |> Enum.reduce(igniter, fn {kind, locations}, igniter ->
+        Igniter.add_warning(igniter, warning(kind, locations))
+      end)
+    end
+
+    defp findings_in(source, checks) do
       ast = Rewrite.Source.get(source, :quoted)
 
-      ast
-      |> robot_findings()
-      |> Enum.concat(message_findings(ast))
-      |> Enum.concat(cancel_timeout_findings(ast))
-      |> Enum.concat(remote_call_findings(ast))
-      |> Enum.concat(command_rejected_findings(ast))
+      checks
+      |> Enum.flat_map(& &1.(ast))
       |> Enum.map(&put_elem(&1, 1, "#{source.path}:#{elem(&1, 1)}"))
     end
 
@@ -168,6 +221,155 @@ if Code.ensure_loaded?(Igniter) do
       do: [{:message_new, meta[:line]} | findings]
 
     defp message_new_finding(_statement, findings), do: findings
+
+    defp loop_tick_findings(ast) do
+      ast
+      |> loop_tick_handlers()
+      |> Enum.flat_map(fn {_module, findings} -> findings end)
+    end
+
+    defp loop_owners(ast) do
+      for {{:__aliases__, _meta, module}, [_finding | _]} <- loop_tick_handlers(ast), do: module
+    end
+
+    # A test of a loop's owner is found through any trailing part of the
+    # owner's name, as remote calls are, once the test's aliases are
+    # expanded, and wherever the owner is defined in the project.
+    defp loop_tick_call_findings(ast, loop_owners) do
+      ast = expand_module_aliases(ast)
+
+      owner? = fn aliases ->
+        Enum.any?(loop_owners, &(aliases == Enum.take(&1, -length(aliases))))
+      end
+
+      {_ast, {refers?, findings}} =
+        Macro.prewalk(ast, {false, []}, fn node, {refers?, findings} ->
+          {node,
+           {refers? or owner_alias?(node, owner?), loop_tick_call_finding(node, findings, owner?)}}
+        end)
+
+      findings = Enum.reverse(findings)
+
+      # A bare `:tick` is a common message, so a wait for one is only the
+      # loop's in a file that names a loop owner.
+      if refers?,
+        do: findings,
+        else: Enum.reject(findings, &match?({:loop_tick_wait, _line}, &1))
+    end
+
+    defp expand_module_aliases(ast) do
+      Macro.prewalk(ast, fn
+        {:defmodule, meta, [name, body]} -> {:defmodule, meta, [name, expand_aliases(body)]}
+        node -> node
+      end)
+    end
+
+    defp owner_alias?({:__aliases__, _meta, aliases}, owner?), do: owner?.(aliases)
+    defp owner_alias?(_node, _owner?), do: false
+
+    defp loop_tick_call_finding(
+           {{:., _, [{:__aliases__, _, aliases}, :handle_info]}, meta,
+            [{:__block__, _, [:tick]}, _state]},
+           findings,
+           owner?
+         ) do
+      if owner?.(aliases), do: [{:loop_tick_call, meta[:line]} | findings], else: findings
+    end
+
+    defp loop_tick_call_finding(
+           {macro, meta, [{:__block__, _, [:tick]} | _timeout]},
+           findings,
+           _owner?
+         )
+         when macro in [:assert_receive, :assert_received, :refute_receive, :refute_received],
+         do: [{:loop_tick_wait, meta[:line]} | findings]
+
+    defp loop_tick_call_finding({:receive, _meta, [clauses]}, findings, _owner?) do
+      clauses
+      |> keyword_value(:do)
+      |> List.wrap()
+      |> Enum.reduce(findings, fn
+        {:->, meta, [[{:__block__, _, [:tick]}], _body]}, findings ->
+          [{:loop_tick_wait, meta[:line]} | findings]
+
+        _clause, findings ->
+          findings
+      end)
+    end
+
+    defp loop_tick_call_finding(_node, findings, _owner?), do: findings
+
+    defp loop_tick_handlers(ast) do
+      {_ast, modules} =
+        Macro.prewalk(ast, [], fn
+          {:defmodule, _meta, [name, body]} = node, modules ->
+            if mentions_loop?(body) do
+              findings =
+                [body] |> do_body() |> Enum.reduce([], &loop_tick_finding/2) |> Enum.reverse()
+
+              {node, [{name, findings} | modules]}
+            else
+              {node, modules}
+            end
+
+          node, modules ->
+            {node, modules}
+        end)
+
+      Enum.reverse(modules)
+    end
+
+    defp mentions_loop?(body) do
+      {_body, found?} =
+        body
+        |> expand_aliases()
+        |> Macro.prewalk(false, fn
+          {:__aliases__, _meta, [:BB, :Loop]} = node, _found? -> {node, true}
+          node, found? -> {node, found?}
+        end)
+
+      found?
+    end
+
+    defp loop_tick_finding(
+           {:def, meta,
+            [{:when, _, [{:handle_info, _, [{name, _, context}, _state]}, guards]} | _]},
+           findings
+         )
+         when is_atom(name) and is_atom(context) do
+      if compares_with_tick?(guards, name),
+        do: [{:loop_tick, meta[:line]} | findings],
+        else: findings
+    end
+
+    defp loop_tick_finding({:def, meta, [{:when, _, [head | _guards]} | _body]}, findings),
+      do: loop_tick_finding({:def, meta, [head]}, findings)
+
+    defp loop_tick_finding(
+           {:def, meta, [{:handle_info, _, [{:__block__, _, [:tick]}, _state]} | _body]},
+           findings
+         ),
+         do: [{:loop_tick, meta[:line]} | findings]
+
+    defp loop_tick_finding(_statement, findings), do: findings
+
+    defp compares_with_tick?(guards, name) do
+      {_guards, found?} =
+        Macro.prewalk(guards, false, fn
+          {op, _, [{^name, _, context}, {:__block__, _, [:tick]}]} = node, _found?
+          when op in [:==, :===] and is_atom(context) ->
+            {node, true}
+
+          {op, _, [{:__block__, _, [:tick]}, {^name, _, context}]} = node, _found?
+          when op in [:==, :===] and is_atom(context) ->
+            {node, true}
+
+          node, found? ->
+            {node, found?}
+        end)
+
+      found?
+    end
 
     defp uses?(body, module) do
       [body]
@@ -599,6 +801,52 @@ if Code.ensure_loaded?(Igniter) do
       above its `max`, which made every reading out of range, and its restarts
       fail the same way until the robot latches `:error`. Fix the bounds of
       each of these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:loop_tick, locations) do
+      """
+      bb 0.40.0 delivers a rate-clocked `BB.Loop`'s ticks as
+      `{:timeout, ref, :tick}`, where they used to be a bare `:tick`, and
+      replaces `BB.Loop.tick/1` with `BB.Loop.tick/2`, which takes that whole
+      message. It returns `:ignore` for a tick that isn't from the loop's
+      pending timer, such as one that arrives after `BB.Loop.cancel/1`: keep
+      the state you had. A `handle_info(:tick, ...)` clause no longer matches
+      the loop's ticks, so the loop never steps, and a process with no
+      catch-all clause crashes on its first tick. `BB.Loop.arm/1` now raises
+      on a loop that is already armed. Update each of these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:loop_tick_call, locations) do
+      """
+      bb 0.40.0's `BB.Loop.tick/2` ignores a tick on a loop that isn't armed,
+      and one that isn't from the loop's pending timer, where `BB.Loop.tick/1`
+      started a run on an unarmed loop. A test that hands `:tick` to a loop
+      owner's `handle_info/2` no longer reaches its tick handler. Arm the loop
+      and hand in its own tick instead,
+      `handle_info({:timeout, loop.tick_ref, :tick}, %{state | loop: loop})`
+      after `loop = BB.Loop.arm(loop)`. The tick re-arms the loop, so the
+      timer the test pre-empted is ignored when it fires. Update each of
+      these:
+
+      #{list(locations)}
+      """
+    end
+
+    defp warning(:loop_tick_wait, locations) do
+      """
+      bb 0.40.0 delivers a rate-clocked `BB.Loop`'s ticks as
+      `{:timeout, ref, :tick}`, where they used to be a bare `:tick`. A test
+      that waits for the loop's own timer with a bare `:tick` now times out,
+      and one that refutes it always passes. Match
+      `{:timeout, ^ref, :tick}` with the loop's `tick_ref` instead, or hand
+      the owner its tick directly. Update each of these, in files that name a
+      loop's owner:
 
       #{list(locations)}
       """

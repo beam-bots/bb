@@ -20,8 +20,9 @@ defmodule BB.Loop do
 
   A loop is clocked one of two ways, chosen at `new/2`:
 
-  - `{:rate, hertz}` - the loop schedules its own `:tick` messages. Use this
-    when output must be produced on a fixed cadence regardless of input.
+  - `{:rate, hertz}` - the loop schedules its own ticks, each delivered to the
+    owning process as `{:timeout, ref, :tick}`. Use this when output must be
+    produced on a fixed cadence regardless of input.
   - `:external` - something else decides when to step, typically the arrival of
     a message. The loop does no scheduling and only does the delta and health
     accounting. Use this when a loop's natural clock is its input; a control
@@ -36,9 +37,11 @@ defmodule BB.Loop do
         {:ok, %{bb: bb, loop: BB.Loop.arm(loop)}}
       end
 
-      def handle_info(:tick, state) do
-        {dt, skipped, loop} = BB.Loop.tick(state.loop)
-        {:noreply, step(%{state | loop: loop}, dt, skipped)}
+      def handle_info({:timeout, _ref, :tick} = message, state) do
+        case BB.Loop.tick(state.loop, message) do
+          {dt, skipped, loop} -> {:noreply, step(%{state | loop: loop}, dt, skipped)}
+          :ignore -> {:noreply, state}
+        end
       end
 
       def terminate(_reason, state) do
@@ -46,8 +49,56 @@ defmodule BB.Loop do
         :ok
       end
 
-  `tick/1` re-arms the timer itself, so there is one call per tick rather than a
+  `tick/2` re-arms the timer itself, so there is one call per tick rather than a
   `tick`/`schedule` pair.
+
+  Hand `tick/2` the whole message. Each tick carries the reference of the timer
+  that sent it, and `tick/2` returns `:ignore` for any tick that isn't from the
+  loop's pending timer: one from another loop in the same process, or a stale
+  one that was already on its way when the loop was cancelled. Ignore it and
+  keep the state you had, which leaves the loop's own schedule untouched.
+
+  ## More than one loop in a process
+
+  Every rate-clocked loop's ticks look alike until `tick/2` compares their
+  references, so offer each tick to each loop in turn:
+
+      def handle_info({:timeout, _ref, :tick} = message, state) do
+        with :ignore <- tick_capture(state, message),
+             :ignore <- tick_publish(state, message) do
+          {:noreply, state}
+        end
+      end
+
+      defp tick_capture(state, message) do
+        case BB.Loop.tick(state.capture_loop, message) do
+          {dt, _skipped, loop} -> {:noreply, capture(%{state | capture_loop: loop}, dt)}
+          :ignore -> :ignore
+        end
+      end
+
+  `tick_publish/2` is the same for the other loop.
+
+  ## Stopping a loop
+
+  `tick/2` only takes a `%BB.Loop{}`. A component that stops its loop should
+  keep the cancelled loop `cancel/1` returns, on which a late tick is ignored.
+  One that puts `nil` in its place instead must handle the tick that can still
+  arrive after `cancel/1` itself:
+
+      def handle_info({:timeout, _ref, :tick}, %{loop: nil} = state), do: {:noreply, state}
+
+  ## Driving ticks in tests
+
+  A test needn't wait for a rate-clocked loop's timer. Arm the loop and hand
+  its owner the tick its pending timer will send:
+
+      loop = BB.Loop.arm(state.loop)
+      {:noreply, state} = MyController.handle_info({:timeout, loop.tick_ref, :tick}, %{state | loop: loop})
+
+  The tick re-arms the loop, so the timer the test pre-empted is ignored when
+  it fires. A tick handed to a loop that isn't armed is ignored too, so arm it
+  first.
 
   ## Externally-clocked usage
 
@@ -100,19 +151,19 @@ defmodule BB.Loop do
 
   When a handler overruns, whole missed periods are **skipped**, not queued.
   This is the important part: re-arming to a deadline that has already passed
-  makes `Process.send_after/4` fire immediately, and a loop that has fallen ten
+  makes the timer fire immediately, and a loop that has fallen ten
   periods behind would otherwise deliver ten back-to-back ticks with a `dt` of
   effectively zero. For anything with an integral or derivative term that is far
   worse than missing the ticks outright.
 
-  The number of periods dropped is returned from `tick/1` and reported as the
+  The number of periods dropped is returned from `tick/2` and reported as the
   `:skipped` telemetry measurement. It is the loop's overrun metric: a loop that
   is consistently skipping is configured faster than the machine can actually
   run it.
 
   ## Achievable rates
 
-  `Process.send_after/4` has millisecond resolution, so a period below 1ms
+  `:erlang.start_timer/4` has millisecond resolution, so a period below 1ms
   cannot be represented and rates much above 1kHz will skip most of their
   periods. Well below that ceiling the BEAM's scheduling tail dominates: on a
   general-purpose kernel, tick latency has a floor of tens of milliseconds
@@ -213,6 +264,9 @@ defmodule BB.Loop do
 
       BB.Loop.new(bb, clock: {:rate, ~u(30 hertz)}, label: :capture)
       BB.Loop.new(bb, clock: {:rate, ~u(1 hertz)}, label: :publish)
+
+  Their ticks are told apart by `tick/2`, not by the label; see "More than one
+  loop in a process" in the module docs.
   """
   @spec new(bb(), keyword()) :: t()
   def new(%{robot: _, path: _} = bb, opts) do
@@ -231,14 +285,18 @@ defmodule BB.Loop do
   loop.
 
   Call once from `init/1`, or later once the component is ready to receive
-  ticks. Subsequent ticks are armed by `tick/1`. To resume a loop stopped with
+  ticks. Subsequent ticks are armed by `tick/2`. To resume a loop stopped with
   `cancel/1`, call `reset/1` before arming it again. A no-op on an
   externally-clocked loop.
+
+  Only a loop with no tick pending can be armed; an armed rate-clocked loop
+  raises `FunctionClauseError`. Arming it again would leave its first timer
+  running where `cancel/1` can't reach it, so `cancel/1` it first.
   """
   @spec arm(t()) :: t()
   def arm(%__MODULE__{clock: :external} = loop), do: loop
 
-  def arm(%__MODULE__{} = loop) do
+  def arm(%__MODULE__{tick_ref: nil} = loop) do
     now = System.monotonic_time(:nanosecond)
     {loop, _skipped} = loop |> start_from(now) |> schedule(now)
     loop
@@ -247,22 +305,27 @@ defmodule BB.Loop do
   @doc """
   Record a tick on a rate-clocked loop and schedule the next one.
 
-  Returns `{dt, skipped, loop}` where `dt` is the seconds elapsed since the
-  previous tick (`nil` on the first), and `skipped` is the number of whole
-  periods dropped because the loop had fallen behind.
+  `message` is the `{:timeout, ref, :tick}` the process received. When `ref` is
+  the loop's pending timer, returns `{dt, skipped, loop}` where `dt` is the
+  seconds elapsed since the previous tick (`nil` on the first), and `skipped`
+  is the number of whole periods dropped because the loop had fallen behind.
 
-  Call this at the top of your `:tick` handler. The next deadline is absolute,
-  so arming before doing the tick's work is correct - the work's duration
-  doesn't move the schedule, and an overrun is reported by the following tick.
+  Returns `:ignore` for any other tick: another loop's, or one delivered after
+  this loop was cancelled, or to a loop that isn't armed. Keep the loop you
+  had; nothing was recorded or scheduled.
 
-  On a loop that was never armed, or was reset and not armed again, the tick
-  starts a new run as `arm/1` would: the next tick is scheduled one period
-  later, with nothing skipped and a `deadline_error` of `0`.
+  Call this at the top of your tick handler. The next deadline is absolute, so
+  arming before doing the tick's work is correct - the work's duration doesn't
+  move the schedule, and an overrun is reported by the following tick.
   """
-  @spec tick(t()) :: {float() | nil, non_neg_integer(), t()}
-  def tick(%__MODULE__{clock: {:rate, _}} = loop) do
+  @spec tick(t(), {:timeout, reference(), :tick}) ::
+          {float() | nil, non_neg_integer(), t()} | :ignore
+  def tick(
+        %__MODULE__{clock: {:rate, _}, tick_ref: tick_ref} = loop,
+        {:timeout, tick_ref, @tick_message}
+      )
+      when is_reference(tick_ref) do
     now = System.monotonic_time(:nanosecond)
-    loop = start_from(loop, now)
     dt = elapsed(loop.last_ns, now)
     deadline_error = now - loop.deadline_ns
 
@@ -272,6 +335,8 @@ defmodule BB.Loop do
     emit(loop, dt, skipped, deadline_error)
     {dt, skipped, loop}
   end
+
+  def tick(%__MODULE__{}, {:timeout, ref, @tick_message}) when is_reference(ref), do: :ignore
 
   @doc """
   Record a step on an externally-clocked loop at the given monotonic timestamp.
@@ -307,11 +372,11 @@ defmodule BB.Loop do
   different rate. A no-op on an externally-clocked loop, or one that was never
   armed.
 
-  If the timer had already fired, the delivered `:tick` is discarded too.
-  Leaving it queued would make the next `arm/1` deliver a tick immediately with
-  a delta of roughly zero - the exact thing this module exists to keep out of a
-  control loop - and would leave a second timer in flight that a later
-  `cancel/1` could not clean up.
+  If the timer had already fired, its tick is taken out of the mailbox too, and
+  no other message is: another loop's ticks stay queued for their own loop. A
+  tick can still be on its way when the timer is cancelled, so one may arrive
+  later; `tick/2` returns `:ignore` for it, on this loop and on any loop it is
+  armed or replaced by.
 
   To pause a loop and resume it later, follow with `reset/1` before the next
   `arm/1`.
@@ -320,9 +385,9 @@ defmodule BB.Loop do
   def cancel(%__MODULE__{tick_ref: nil} = loop), do: loop
 
   def cancel(%__MODULE__{tick_ref: tick_ref} = loop) do
-    if Process.cancel_timer(tick_ref) == false do
+    if :erlang.cancel_timer(tick_ref) == false do
       receive do
-        @tick_message -> :ok
+        {:timeout, ^tick_ref, @tick_message} -> :ok
       after
         0 -> :ok
       end
@@ -361,7 +426,7 @@ defmodule BB.Loop do
       loop
       | deadline_ns: deadline_ns,
         skipped: loop.skipped + skipped,
-        tick_ref: Process.send_after(self(), @tick_message, ceil_ms(deadline_ns), abs: true)
+        tick_ref: :erlang.start_timer(ceil_ms(deadline_ns), self(), @tick_message, abs: true)
     }
 
     {loop, skipped}

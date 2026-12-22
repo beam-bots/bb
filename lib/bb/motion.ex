@@ -179,10 +179,11 @@ defmodule BB.Motion do
     actuator_opts = extract_actuator_opts(opts)
 
     {robot_module, robot, robot_state} = extract_context(robot_or_context)
+    span_meta = %{robot: robot.name, target_link: target_link, solver: solver}
 
     :telemetry.span(
       [:bb, :motion, :move_to],
-      %{robot: robot.name, target_link: target_link, solver: solver},
+      span_meta,
       fn ->
         with {:ok, positions, meta} <-
                solver.solve(robot, robot_state, source_link, target_link, target, solver_opts),
@@ -200,9 +201,9 @@ defmodule BB.Motion do
             reached: meta.reached
           }
 
-          {{:ok, meta}, extra_meta}
+          {{:ok, meta}, Map.merge(span_meta, extra_meta)}
         else
-          {:error, error} -> {{:error, error}, %{error: error.__struct__}}
+          {:error, error} -> {{:error, error}, Map.put(span_meta, :error, error.__struct__)}
         end
       end
     )
@@ -241,10 +242,11 @@ defmodule BB.Motion do
     solver_opts = extract_solver_opts(opts)
 
     {_robot_module, robot, robot_state} = extract_context(robot_or_context)
+    span_meta = %{robot: robot.name, target_link: target_link, solver: solver}
 
     :telemetry.span(
       [:bb, :motion, :solve],
-      %{robot: robot.name, target_link: target_link, solver: solver},
+      span_meta,
       fn ->
         case solver.solve(robot, robot_state, source_link, target_link, target, solver_opts) do
           {:ok, _positions, meta} = result ->
@@ -254,11 +256,10 @@ defmodule BB.Motion do
               reached: meta.reached
             }
 
-            {result, extra_meta}
+            {result, Map.merge(span_meta, extra_meta)}
 
           {:error, error} = result ->
-            extra_meta = %{error: error.__struct__}
-            {result, extra_meta}
+            {result, Map.put(span_meta, :error, error.__struct__)}
         end
       end
     )
@@ -499,14 +500,16 @@ defmodule BB.Motion do
 
     {robot_module, robot, _robot_state} = extract_context(robot_or_context)
 
+    span_meta = %{robot: robot.name, joint_count: map_size(positions), delivery: delivery}
+
     :telemetry.span(
       [:bb, :motion, :send_positions],
-      %{robot: robot.name, joint_count: map_size(positions), delivery: delivery},
+      span_meta,
       fn ->
         result =
           send_positions_to_actuators(robot_module, robot, positions, delivery, actuator_opts)
 
-        {result, %{}}
+        {result, span_meta}
       end
     )
   end

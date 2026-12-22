@@ -650,4 +650,256 @@ defmodule Mix.Tasks.Bb.UpgradeTest do
       refute resolver =~ "lib/test/server.ex:15\n"
     end
   end
+
+  describe "0.40.0" do
+    defp upgrade_to_0_40_0(files), do: upgrade(files, "0.39.0", "0.40.0")
+
+    test "changes no files, and points at the upgrade guide, in a project with no loops" do
+      igniter = upgrade_to_0_40_0(%{})
+
+      assert_unchanged(igniter)
+      assert igniter.warnings == []
+      assert_has_notice(igniter, &(&1 =~ "https://hexdocs.pm/bb/upgrade-bb.html"))
+    end
+
+    test "flags each `handle_info(:tick, ...)` in a module that uses `BB.Loop`" do
+      source = """
+      defmodule Test.Controller do
+        use BB.Controller
+
+        def init(opts), do: {:ok, %{loop: BB.Loop.new(opts[:bb], clock: {:rate, 10})}}
+
+        def handle_info(:tick, %{paused?: true} = state), do: {:noreply, state}
+
+        def handle_info(:tick, state) when is_map(state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+
+        def handle_info({:tick, _at}, state), do: {:noreply, state}
+        def handle_info(:other, state), do: {:noreply, state}
+      end
+      """
+
+      igniter = upgrade_to_0_40_0(%{"lib/test/controller.ex" => source})
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "`BB.Loop.tick/2`")
+      assert warning =~ "lib/test/controller.ex:6\n"
+      assert warning =~ "lib/test/controller.ex:8\n"
+      refute warning =~ "lib/test/controller.ex:13\n"
+      refute warning =~ "lib/test/controller.ex:14\n"
+    end
+
+    test "finds `BB.Loop` through an alias the module declares" do
+      source = """
+      defmodule Test.Sensor do
+        alias BB.{Loop, Message}
+
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      igniter = upgrade_to_0_40_0(%{"lib/test/sensor.ex" => source})
+
+      assert [warning] = warnings_matching(igniter, "`BB.Loop.tick/2`")
+      assert warning =~ "lib/test/sensor.ex:4\n"
+    end
+
+    test "flags a `handle_info/2` whose guard compares its message with `:tick`" do
+      source = """
+      defmodule Test.Hub do
+        def handle_info(tick, %{loop: nil} = state)
+            when tick == :tick
+            when is_tuple(tick) and elem(tick, 0) == :tick do
+          {:noreply, state}
+        end
+
+        def handle_info(message, state) when :tick === message do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+
+        def handle_info(message, state) when is_tuple(message), do: {:noreply, state}
+      end
+      """
+
+      igniter = upgrade_to_0_40_0(%{"lib/test/hub.ex" => source})
+
+      assert [warning] = warnings_matching(igniter, "`BB.Loop.tick/2`")
+      assert warning =~ "lib/test/hub.ex:2\n"
+      assert warning =~ "lib/test/hub.ex:8\n"
+      refute warning =~ "lib/test/hub.ex:13\n"
+    end
+
+    test "flags each call that hands `:tick` to a loop owner's `handle_info/2`" do
+      owner = """
+      defmodule Test.Servo.Controller do
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      blinker = """
+      defmodule Test.Blinker do
+        def handle_info(:tick, state), do: {:noreply, state}
+      end
+      """
+
+      test = """
+      defmodule Test.Servo.ControllerTest do
+        use ExUnit.Case
+        alias Test.Servo.Controller
+
+        test "steps" do
+          assert {:noreply, _state} = Controller.handle_info(:tick, %{})
+          Test.Servo.Controller.handle_info(:tick, %{})
+          Test.Blinker.handle_info(:tick, %{})
+          Controller.handle_info(:other, %{})
+        end
+      end
+      """
+
+      igniter =
+        upgrade_to_0_40_0(%{
+          "lib/test/servo/controller.ex" => owner,
+          "lib/test/blinker.ex" => blinker,
+          "test/test/servo/controller_test.exs" => test
+        })
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "no longer reaches its tick handler")
+      assert warning =~ "test/test/servo/controller_test.exs:6\n"
+      assert warning =~ "test/test/servo/controller_test.exs:7\n"
+      refute warning =~ "test/test/servo/controller_test.exs:8\n"
+      refute warning =~ "test/test/servo/controller_test.exs:9\n"
+    end
+
+    test "finds a loop owner a test names through an `as:` alias" do
+      owner = """
+      defmodule Test.Sensor.Imu do
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      test = """
+      defmodule Test.Sensor.ImuTest do
+        use ExUnit.Case
+        alias Test.Sensor.Imu, as: Sensor
+
+        test "steps" do
+          Sensor.handle_info(:tick, %{})
+        end
+      end
+      """
+
+      igniter =
+        upgrade_to_0_40_0(%{
+          "lib/test/sensor/imu.ex" => owner,
+          "test/test/sensor/imu_test.exs" => test
+        })
+
+      assert [warning] = warnings_matching(igniter, "no longer reaches its tick handler")
+      assert warning =~ "test/test/sensor/imu_test.exs:6\n"
+    end
+
+    test "flags each wait for a bare `:tick` in a file that refers to a loop owner" do
+      owner = """
+      defmodule Test.Sensor.Imu do
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      test = """
+      defmodule Test.Sensor.ImuTest do
+        use ExUnit.Case
+        alias Test.Sensor.Imu, as: Sensor
+
+        test "ticks" do
+          start_supervised!({Sensor, []})
+          assert_receive :tick, 50
+          assert_received :tick
+          refute_received :tick
+
+          receive do
+            :tick -> :ok
+          end
+
+          assert_receive {:timeout, _ref, :tick}
+        end
+      end
+      """
+
+      unrelated = """
+      defmodule Test.BlinkerTest do
+        use ExUnit.Case
+
+        test "blinks" do
+          assert_receive :tick
+        end
+      end
+      """
+
+      igniter =
+        upgrade_to_0_40_0(%{
+          "lib/test/sensor/imu.ex" => owner,
+          "test/test/sensor/imu_test.exs" => test,
+          "test/test/blinker_test.exs" => unrelated
+        })
+
+      assert_unchanged(igniter)
+      assert [warning] = warnings_matching(igniter, "with a bare `:tick` now times out")
+      assert warning =~ "test/test/sensor/imu_test.exs:7\n"
+      assert warning =~ "test/test/sensor/imu_test.exs:8\n"
+      assert warning =~ "test/test/sensor/imu_test.exs:9\n"
+      assert warning =~ "test/test/sensor/imu_test.exs:12\n"
+      refute warning =~ "test/test/sensor/imu_test.exs:15\n"
+      refute warning =~ "test/test/blinker_test.exs"
+    end
+
+    test "leaves `:tick` handlers in modules that don't use `BB.Loop` alone" do
+      source = """
+      defmodule Test.Blinker do
+        use GenServer
+
+        def init(state) do
+          Process.send_after(self(), :tick, 100)
+          {:ok, state}
+        end
+
+        def handle_info(:tick, state), do: {:noreply, state}
+      end
+      """
+
+      igniter = upgrade_to_0_40_0(%{"lib/test/blinker.ex" => source})
+
+      assert warnings_matching(igniter, "`BB.Loop.tick/2`") == []
+    end
+
+    test "doesn't run when upgrading to 0.39.0" do
+      source = """
+      defmodule Test.Controller do
+        def handle_info(:tick, state) do
+          {_dt, _skipped, loop} = BB.Loop.tick(state.loop)
+          {:noreply, %{state | loop: loop}}
+        end
+      end
+      """
+
+      igniter = upgrade(%{"lib/test/controller.ex" => source})
+
+      assert warnings_matching(igniter, "`BB.Loop.tick/2`") == []
+    end
+  end
 end

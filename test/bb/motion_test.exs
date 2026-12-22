@@ -707,6 +707,104 @@ defmodule BB.MotionTest do
     end
   end
 
+  describe "telemetry" do
+    setup do
+      robot = MotionTestRobot.robot()
+      {:ok, robot_state} = RobotState.new(robot)
+      handler_id = {__MODULE__, make_ref()}
+      test_pid = self()
+
+      :telemetry.attach_many(
+        handler_id,
+        [
+          [:bb, :motion, :solve, :stop],
+          [:bb, :motion, :move_to, :stop],
+          [:bb, :motion, :send_positions, :stop]
+        ],
+        fn event, _measurements, metadata, _config ->
+          send(test_pid, {:telemetry, event, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      context = %Context{
+        robot_module: MotionTestRobot,
+        robot: robot,
+        robot_state: robot_state,
+        execution_id: make_ref()
+      }
+
+      %{context: context}
+    end
+
+    test "a solve's stop metadata keeps its start metadata on success", %{context: context} do
+      MockSolver.set_result({:ok, %{}, %{iterations: 3, residual: 0.0, reached: true}})
+
+      {:ok, _positions, _meta} =
+        Motion.solve_only(context, :tip, {0.3, 0.2, 0.1},
+          source_link: :base_link,
+          solver: MockSolver
+        )
+
+      assert_receive {:telemetry, [:bb, :motion, :solve, :stop],
+                      %{
+                        robot: MotionTestRobot,
+                        target_link: :tip,
+                        solver: MockSolver,
+                        iterations: 3,
+                        reached: true
+                      }}
+    end
+
+    test "a solve's stop metadata keeps its start metadata on failure", %{context: context} do
+      MockSolver.set_result({:error, MockSolver.unreachable_error(:tip)})
+
+      {:error, %Unreachable{}} =
+        Motion.solve_only(context, :tip, {10.0, 0.0, 0.0},
+          source_link: :base_link,
+          solver: MockSolver
+        )
+
+      assert_receive {:telemetry, [:bb, :motion, :solve, :stop],
+                      %{
+                        robot: MotionTestRobot,
+                        target_link: :tip,
+                        solver: MockSolver,
+                        error: Unreachable
+                      }}
+    end
+
+    test "a move's stop metadata keeps its start metadata on failure", %{context: context} do
+      MockSolver.set_result({:error, MockSolver.unreachable_error(:tip)})
+
+      {:error, %Unreachable{}} =
+        Motion.move_to(context, :tip, {10.0, 0.0, 0.0},
+          source_link: :base_link,
+          solver: MockSolver
+        )
+
+      assert_receive {:telemetry, [:bb, :motion, :move_to, :stop],
+                      %{
+                        robot: MotionTestRobot,
+                        target_link: :tip,
+                        solver: MockSolver,
+                        error: Unreachable
+                      }}
+    end
+
+    test "a send's stop metadata keeps its start metadata", %{context: context} do
+      start_supervised!(MotionTestRobot)
+      :ok = BB.Safety.arm(MotionTestRobot)
+
+      :ok = Motion.send_positions(context, %{shoulder_joint: 0.7})
+
+      assert_receive {:telemetry, [:bb, :motion, :send_positions, :stop],
+                      %{robot: MotionTestRobot, joint_count: 1, delivery: :pubsub}}
+    end
+  end
+
   describe "with runtime" do
     test "accepts robot module and fetches robot/state from runtime" do
       start_supervised!(MotionTestRobot)

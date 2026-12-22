@@ -30,10 +30,28 @@ defmodule BB.Dsl.ParamRef do
   end
   ```
 
+  A reference can also be given as an option to a component, or to a command
+  handler:
+
+  ```elixir
+  controllers do
+    controller :position, {MyController, gain: param([:control, :gain])}
+  end
+  ```
+
   The `param/1` function creates a reference that:
-  - Is validated at compile-time to ensure the parameter exists
+  - Fails the compile if the parameter isn't declared in the `parameters`
+    section, including one a component registers at runtime with
+    `BB.Parameter.register/3`
   - Is resolved at robot startup to get the current parameter value
-  - Subscribes to parameter changes to keep the robot struct updated
+  - Subscribes to parameter changes to keep the robot struct, or the
+    component's options, updated
+
+  An option is resolved only when its value is the reference itself, not a
+  reference nested inside a list, map or tuple. Bridge options are passed to
+  the bridge as written and never resolved.
+  `BB.Dsl.ValidateParamRefsTransformer` does the compile-time check, after
+  every other transformer, so it covers components an extension adds too.
   """
 
   defstruct [:path, :expected_unit_type]
